@@ -3,6 +3,13 @@ export interface CyberLedgerMarkProps {
   showWordmark?: boolean;
 }
 
+const WORDMARK = (
+  <span>
+    <span className="text-ink-soft font-normal">cyber</span>
+    <span className="text-ink font-semibold">Ledger</span>
+  </span>
+);
+
 export function CyberLedgerMark({ size = 22, showWordmark = true }: CyberLedgerMarkProps) {
   return (
     <span className="text-ink inline-flex items-center gap-2.5 text-[15px] tracking-[-0.028em]">
@@ -14,12 +21,7 @@ export function CyberLedgerMark({ size = 22, showWordmark = true }: CyberLedgerM
         <rect x="13.2" y="5" width="13.8" height="4.6" rx="1.4" fill="#F54E00" />
         <rect x="13.2" y="13.6" width="9.8" height="4.6" rx="1.4" fill="#EDECEC" />
       </svg>
-      {showWordmark && (
-        <span>
-          <span className="text-ink-soft font-normal">cyber</span>
-          <span className="text-ink font-semibold">Ledger</span>
-        </span>
-      )}
+      {showWordmark ? WORDMARK : null}
     </span>
   );
 }
