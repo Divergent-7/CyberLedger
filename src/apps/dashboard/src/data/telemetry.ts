@@ -56,13 +56,14 @@ export interface FeedRow {
   isNew: boolean;
 }
 
-export const WWW_URL = (import.meta.env.VITE_WWW_URL ?? "http://localhost:3000").replace(
-  /\/+$/,
-  "",
-);
+const rawWwwUrl: string =
+  typeof import.meta.env?.VITE_WWW_URL === "string"
+    ? import.meta.env.VITE_WWW_URL
+    : "http://localhost:3000";
 
-export const INSTALL_CMD =
-  "curl -sSL get.cyberledger.dev | sudo sh -s -- --key=cl_live_99a8b7c6d5";
+export const WWW_URL = rawWwwUrl.replace(/\/+$/, "");
+
+export const INSTALL_CMD = "curl -sSL get.cyberledger.dev | sudo sh -s -- --key=cl_live_99a8b7c6d5";
 
 export const TRAFFIC_BY_RANGE: Record<TimeRange, TrafficPoint[]> = {
   "1h": [
