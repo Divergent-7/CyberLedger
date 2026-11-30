@@ -1,3 +1,5 @@
+import { cache } from "react";
+
 import { auth } from "@/lib/auth/server";
 import type { AuthUser } from "@/lib/auth/types";
 
@@ -13,7 +15,7 @@ function normalizeDate(value: unknown): string | null {
   return null;
 }
 
-export async function getServerUser(): Promise<AuthUser | null> {
+export const getServerUser = cache(async (): Promise<AuthUser | null> => {
   try {
     const { data: session, error } = await auth.getSession();
     if (error || !session?.user) {
@@ -30,4 +32,4 @@ export async function getServerUser(): Promise<AuthUser | null> {
   } catch {
     return null;
   }
-}
+});

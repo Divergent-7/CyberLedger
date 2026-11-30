@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
+
 import { INSTALL_CMD } from "@/data/telemetry";
 
 interface AddServerModalProps {
@@ -7,8 +8,13 @@ interface AddServerModalProps {
   onDone: () => void;
 }
 
-export function AddServerModal({ open, onClose, onDone }: AddServerModalProps) {
+export const AddServerModal = memo(function AddServerModal({
+  open,
+  onClose,
+  onDone,
+}: AddServerModalProps) {
   const copyBtnRef = useRef<HTMLButtonElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -17,16 +23,23 @@ export function AddServerModal({ open, onClose, onDone }: AddServerModalProps) {
     }
   }, [open]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   if (!open) return null;
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(INSTALL_CMD);
-    } catch {
-      // Ignore clipboard permission errors in restricted contexts.
-    }
+    await navigator.clipboard?.writeText(INSTALL_CMD).catch(() => null);
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
   };
 
   return (
@@ -82,4 +95,4 @@ export function AddServerModal({ open, onClose, onDone }: AddServerModalProps) {
       </div>
     </div>
   );
-}
+});

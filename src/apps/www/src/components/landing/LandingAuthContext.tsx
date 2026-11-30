@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 
 import type { AuthUser } from "@/lib/auth/types";
 
@@ -11,6 +11,17 @@ interface LandingAuthContextValue {
 
 const LandingAuthContext = createContext<LandingAuthContextValue | null>(null);
 
+function isSameUser(a: AuthUser | null, b: AuthUser): boolean {
+  return (
+    a !== null &&
+    a.id === b.id &&
+    a.email === b.email &&
+    a.name === b.name &&
+    a.emailVerified === b.emailVerified &&
+    a.createdAt === b.createdAt
+  );
+}
+
 export function LandingAuthProvider({
   initialUser,
   children,
@@ -19,55 +30,56 @@ export function LandingAuthProvider({
   children: ReactNode;
 }) {
   const [user, setUser] = useState<AuthUser | null>(initialUser);
+  const [prevInitialUser, setPrevInitialUser] = useState<AuthUser | null>(initialUser);
 
-  useEffect(() => {
+  if (initialUser !== prevInitialUser) {
+    setPrevInitialUser(initialUser);
     setUser(initialUser);
-  }, [initialUser]);
+  }
 
   useEffect(() => {
     let active = true;
 
     const syncSession = async () => {
-      try {
-        const res = await fetch("/api/me", {
-          credentials: "same-origin",
-          cache: "no-store",
-        });
-        if (!active) return;
+      const res = await fetch("/api/me", {
+        credentials: "same-origin",
+        cache: "no-store",
+      }).catch(() => null);
+      if (!res || !active) return;
 
-        if (res.status === 401 || res.status === 403) {
-          setUser(null);
-          return;
-        }
-        if (!res.ok) return;
+      if (res.status === 401 || res.status === 403) {
+        setUser((prev) => (prev === null ? prev : null));
+        return;
+      }
+      if (!res.ok) return;
 
-        const data = (await res.json()) as {
-          user?: {
-            id: string;
-            email: string;
-            name?: string | null;
-            emailVerified?: boolean;
-            createdAt?: string | null;
-          };
+      const data = (await res.json().catch(() => null)) as {
+        user?: {
+          id: string;
+          email: string;
+          name?: string | null;
+          emailVerified?: boolean;
+          createdAt?: string | null;
         };
+      } | null;
 
-        if (!active) return;
-        if (!data?.user) {
-          setUser(null);
-          return;
-        }
+      if (!active) return;
+      if (!data?.user) {
+        setUser((prev) => (prev === null ? prev : null));
+        return;
+      }
 
-        const nextUser = data.user;
-        setUser((prev) => ({
+      const nextUser = data.user;
+      setUser((prev) => {
+        const normalized: AuthUser = {
           id: nextUser.id,
           email: nextUser.email,
           name: nextUser.name ?? null,
           emailVerified: Boolean(nextUser.emailVerified),
           createdAt: nextUser.createdAt ?? (prev?.id === nextUser.id ? prev.createdAt : null),
-        }));
-      } catch {
-        // Keep existing state on transient network failure.
-      }
+        };
+        return isSameUser(prev, normalized) ? prev : normalized;
+      });
     };
 
     const handleVisibilityChange = () => {
@@ -91,9 +103,9 @@ export function LandingAuthProvider({
     };
   }, []);
 
-  return (
-    <LandingAuthContext.Provider value={{ user, setUser }}>{children}</LandingAuthContext.Provider>
-  );
+  const value = useMemo(() => ({ user, setUser }), [user]);
+
+  return <LandingAuthContext value={value}>{children}</LandingAuthContext>;
 }
 
 export function useLandingAuth(): LandingAuthContextValue {

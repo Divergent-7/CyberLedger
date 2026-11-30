@@ -1,9 +1,33 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, startTransition, useEffect, useMemo, useRef, useState } from "react";
+
 import type { TrafficPoint } from "@/data/telemetry";
 
 interface TrafficChartProps {
   data: TrafficPoint[];
 }
+
+const CHART_HEIGHT = 214;
+const PAD_L = 38;
+const PAD_R = 12;
+const PAD_T = 12;
+const PAD_B = 26;
+const PLOT_H = CHART_HEIGHT - PAD_T - PAD_B;
+const BASE_Y = (PAD_T + PLOT_H).toFixed(1);
+const TIP_W = 156;
+const Y_TICK_INDICES = [0, 1, 2, 3] as const;
+
+const CHART_DEFS = (
+  <defs>
+    <linearGradient id="evFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stopColor="#7B95B5" stopOpacity="0.16" />
+      <stop offset="100%" stopColor="#7B95B5" stopOpacity="0.0" />
+    </linearGradient>
+    <linearGradient id="thFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stopColor="#E06C62" stopOpacity="0.18" />
+      <stop offset="100%" stopColor="#E06C62" stopOpacity="0.0" />
+    </linearGradient>
+  </defs>
+);
 
 function smoothPath(pts: { x: number; y: number }[]): string {
   if (pts.length < 2) return "";
@@ -17,7 +41,7 @@ function smoothPath(pts: { x: number; y: number }[]): string {
   return d;
 }
 
-export function TrafficChart({ data }: TrafficChartProps) {
+export const TrafficChart = memo(function TrafficChart({ data }: TrafficChartProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const [width, setWidth] = useState(560);
@@ -26,166 +50,180 @@ export function TrafficChart({ data }: TrafficChartProps) {
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
-    const sync = () => setWidth(Math.max(el.clientWidth || 560, 280));
+    const sync = () => {
+      const next = Math.max(el.clientWidth || 560, 280);
+      startTransition(() => {
+        setWidth((prev) => (prev === next ? prev : next));
+      });
+    };
     sync();
     const ro = new ResizeObserver(sync);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
-  const height = 214;
-  const padL = 38;
-  const padR = 12;
-  const padT = 12;
-  const padB = 26;
-  const plotW = width - padL - padR;
-  const plotH = height - padT - padB;
+  const geometry = useMemo(() => {
+    const plotW = width - PAD_L - PAD_R;
 
-  const maxEv = Math.max(...data.map((d) => d.events), 10) * 1.12;
-  const maxTh = Math.max(...data.map((d) => d.threats), 5) * 1.18;
-  const stepX = data.length > 1 ? plotW / (data.length - 1) : plotW;
+    let peakEvents = 10;
+    let peakThreats = 5;
+    for (let i = 0; i < data.length; i++) {
+      const pt = data[i];
+      if (pt.events > peakEvents) peakEvents = pt.events;
+      if (pt.threats > peakThreats) peakThreats = pt.threats;
+    }
 
-  const xAt = (i: number) => padL + i * stepX;
-  const yEv = (v: number) => padT + plotH - (v / maxEv) * plotH;
-  const yTh = (v: number) => padT + plotH - (v / maxTh) * plotH;
+    const maxEv = peakEvents * 1.12;
+    const maxTh = peakThreats * 1.18;
+    const stepX = data.length > 1 ? plotW / (data.length - 1) : plotW;
 
-  const evPts = data.map((d, i) => ({ x: xAt(i), y: yEv(d.events) }));
-  const thPts = data.map((d, i) => ({ x: xAt(i), y: yTh(d.threats) }));
+    const evPts: { x: number; y: number }[] = [];
+    const thPts: { x: number; y: number }[] = [];
+    for (let i = 0; i < data.length; i++) {
+      const x = PAD_L + i * stepX;
+      evPts.push({ x, y: PAD_T + PLOT_H - (data[i].events / maxEv) * PLOT_H });
+      thPts.push({ x, y: PAD_T + PLOT_H - (data[i].threats / maxTh) * PLOT_H });
+    }
 
-  const evLine = smoothPath(evPts);
-  const thLine = smoothPath(thPts);
-  const baseY = (padT + plotH).toFixed(1);
-  const evArea =
-    evPts.length > 1
-      ? `${evLine} L ${evPts[evPts.length - 1].x.toFixed(1)} ${baseY} L ${evPts[0].x.toFixed(1)} ${baseY} Z`
-      : "";
-  const thArea =
-    thPts.length > 1
-      ? `${thLine} L ${thPts[thPts.length - 1].x.toFixed(1)} ${baseY} L ${thPts[0].x.toFixed(1)} ${baseY} Z`
-      : "";
+    const evLine = smoothPath(evPts);
+    const thLine = smoothPath(thPts);
+    const evArea =
+      evPts.length > 1
+        ? `${evLine} L ${evPts[evPts.length - 1].x.toFixed(1)} ${BASE_Y} L ${evPts[0].x.toFixed(1)} ${BASE_Y} Z`
+        : "";
+    const thArea =
+      thPts.length > 1
+        ? `${thLine} L ${thPts[thPts.length - 1].x.toFixed(1)} ${BASE_Y} L ${thPts[0].x.toFixed(1)} ${BASE_Y} Z`
+        : "";
 
-  const labelEvery = width < 440 && data.length > 7 ? 2 : 1;
+    const yTicks = Y_TICK_INDICES.map((i) => {
+      const frac = i / 3;
+      const y = PAD_T + PLOT_H * (1 - frac);
+      const val = Math.round(maxEv * frac);
+      return {
+        key: i,
+        y: y.toFixed(1),
+        labelY: (y + 3.5).toFixed(1),
+        label: val >= 1000 ? `${Math.round(val / 1000)}k` : String(val),
+      };
+    });
+
+    const labelEvery = width < 440 && data.length > 7 ? 2 : 1;
+    const xTicks: { key: string; x: string; label: string }[] = [];
+    for (let i = 0; i < data.length; i++) {
+      if (i % labelEvery !== 0 && i !== data.length - 1) continue;
+      xTicks.push({
+        key: data[i].t,
+        x: (PAD_L + i * stepX).toFixed(1),
+        label: data[i].t,
+      });
+    }
+
+    return { plotW, stepX, evPts, thPts, evLine, thLine, evArea, thArea, yTicks, xTicks };
+  }, [data, width]);
 
   const handlePointerMove = (clientX: number) => {
     const svg = svgRef.current;
     if (!svg || data.length === 0) return;
     const rect = svg.getBoundingClientRect();
     const relX = ((clientX - rect.left) / rect.width) * width;
-    const rawIdx = Math.round((relX - padL) / stepX);
-    setHoverIdx(Math.max(0, Math.min(data.length - 1, rawIdx)));
+    const rawIdx = Math.round((relX - PAD_L) / geometry.stepX);
+    const nextIdx = Math.max(0, Math.min(data.length - 1, rawIdx));
+    setHoverIdx((prev) => (prev === nextIdx ? prev : nextIdx));
   };
 
   const hovered = hoverIdx !== null ? data[hoverIdx] : null;
-  const hoveredEv = hoverIdx !== null ? evPts[hoverIdx] : null;
-  const hoveredTh = hoverIdx !== null ? thPts[hoverIdx] : null;
+  const hoveredEv = hoverIdx !== null ? geometry.evPts[hoverIdx] : null;
+  const hoveredTh = hoverIdx !== null ? geometry.thPts[hoverIdx] : null;
 
-  const tipW = 156;
   const tipLeft = hoveredEv
-    ? hoveredEv.x > width - tipW - 24
-      ? Math.max(8, hoveredEv.x - tipW - 14)
-      : Math.min(width - tipW - 8, hoveredEv.x + 14)
+    ? hoveredEv.x > width - TIP_W - 24
+      ? Math.max(8, hoveredEv.x - TIP_W - 14)
+      : Math.min(width - TIP_W - 8, hoveredEv.x + 14)
     : 0;
 
   return (
     <div ref={stageRef} className="relative h-[214px] w-full select-none">
       <svg
         ref={svgRef}
-        viewBox={`0 0 ${width} ${height}`}
+        viewBox={`0 0 ${width} ${CHART_HEIGHT}`}
         className="block h-full w-full overflow-visible"
         role="img"
         aria-label="Traffic and threat velocity over time"
       >
-        <defs>
-          <linearGradient id="evFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#7B95B5" stopOpacity="0.16" />
-            <stop offset="100%" stopColor="#7B95B5" stopOpacity="0.0" />
-          </linearGradient>
-          <linearGradient id="thFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#E06C62" stopOpacity="0.18" />
-            <stop offset="100%" stopColor="#E06C62" stopOpacity="0.0" />
-          </linearGradient>
-        </defs>
+        {CHART_DEFS}
 
         <g>
-          {[0, 1, 2, 3].map((i) => {
-            const frac = i / 3;
-            const y = padT + plotH * (1 - frac);
-            const val = Math.round(maxEv * frac);
-            const lbl = val >= 1000 ? `${Math.round(val / 1000)}k` : String(val);
-            return (
-              <g key={i}>
-                <line
-                  x1={padL}
-                  y1={y.toFixed(1)}
-                  x2={width - padR}
-                  y2={y.toFixed(1)}
-                  stroke="#26241E"
-                  strokeWidth="1"
-                />
-                <text
-                  x={padL - 8}
-                  y={(y + 3.5).toFixed(1)}
-                  textAnchor="end"
-                  fill="#6D6B65"
-                  fontFamily="Geist Mono, monospace"
-                  fontSize="10.5"
-                >
-                  {lbl}
-                </text>
-              </g>
-            );
-          })}
-        </g>
-
-        <g>
-          {data.map((d, i) => {
-            if (i % labelEvery !== 0 && i !== data.length - 1) return null;
-            return (
+          {geometry.yTicks.map((tick) => (
+            <g key={tick.key}>
+              <line
+                x1={PAD_L}
+                y1={tick.y}
+                x2={width - PAD_R}
+                y2={tick.y}
+                stroke="#26241E"
+                strokeWidth="1"
+              />
               <text
-                key={d.t}
-                x={xAt(i).toFixed(1)}
-                y={height - 6}
-                textAnchor="middle"
+                x={PAD_L - 8}
+                y={tick.labelY}
+                textAnchor="end"
                 fill="#6D6B65"
                 fontFamily="Geist Mono, monospace"
                 fontSize="10.5"
               >
-                {d.t}
+                {tick.label}
               </text>
-            );
-          })}
+            </g>
+          ))}
         </g>
 
-        {evArea && <path d={evArea} fill="url(#evFill)" />}
-        {thArea && <path d={thArea} fill="url(#thFill)" />}
-        {evLine && (
+        <g>
+          {geometry.xTicks.map((tick) => (
+            <text
+              key={tick.key}
+              x={tick.x}
+              y={CHART_HEIGHT - 6}
+              textAnchor="middle"
+              fill="#6D6B65"
+              fontFamily="Geist Mono, monospace"
+              fontSize="10.5"
+            >
+              {tick.label}
+            </text>
+          ))}
+        </g>
+
+        {geometry.evArea ? <path d={geometry.evArea} fill="url(#evFill)" /> : null}
+        {geometry.thArea ? <path d={geometry.thArea} fill="url(#thFill)" /> : null}
+        {geometry.evLine ? (
           <path
-            d={evLine}
+            d={geometry.evLine}
             fill="none"
             stroke="#7B95B5"
             strokeWidth="1.5"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-        )}
-        {thLine && (
+        ) : null}
+        {geometry.thLine ? (
           <path
-            d={thLine}
+            d={geometry.thLine}
             fill="none"
             stroke="#E06C62"
             strokeWidth="1.5"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-        )}
+        ) : null}
 
-        {hoveredEv && hoveredTh && (
+        {hoveredEv && hoveredTh ? (
           <>
             <line
               x1={hoveredEv.x.toFixed(1)}
-              y1={padT}
+              y1={PAD_T}
               x2={hoveredEv.x.toFixed(1)}
-              y2={padT + plotH}
+              y2={PAD_T + PLOT_H}
               stroke="#4A463C"
               strokeWidth="1"
               strokeDasharray="2 3"
@@ -207,13 +245,13 @@ export function TrafficChart({ data }: TrafficChartProps) {
               strokeWidth="1.75"
             />
           </>
-        )}
+        ) : null}
 
         <rect
-          x={padL}
-          y={padT}
-          width={Math.max(plotW, 1)}
-          height={Math.max(plotH, 1)}
+          x={PAD_L}
+          y={PAD_T}
+          width={Math.max(geometry.plotW, 1)}
+          height={Math.max(PLOT_H, 1)}
           fill="transparent"
           className="cursor-crosshair"
           onPointerMove={(e) => handlePointerMove(e.clientX)}
@@ -221,7 +259,7 @@ export function TrafficChart({ data }: TrafficChartProps) {
         />
       </svg>
 
-      {hovered && (
+      {hovered ? (
         <div
           style={{ left: `${tipLeft}px` }}
           className="border-line-strong bg-surface/95 pointer-events-none absolute top-2 z-10 w-[156px] rounded-md border px-2.5 py-2 text-[11.5px] shadow-lg backdrop-blur-xs"
@@ -246,7 +284,7 @@ export function TrafficChart({ data }: TrafficChartProps) {
             </span>
           </div>
         </div>
-      )}
+      ) : null}
     </div>
   );
-}
+});
