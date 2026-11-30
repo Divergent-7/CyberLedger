@@ -1,32 +1,22 @@
-"use client";
-
-import Link from "next/link";
-
-import { useLandingAuth } from "@/components/landing/LandingAuthContext";
-import { DASHBOARD_URL } from "@/lib/config";
+import { HeroAuthActions } from "@/components/landing/LandingAuthActions";
 
 export function Hero() {
-  const { user } = useLandingAuth();
-
   return (
     <section
       aria-labelledby="hero-heading"
       className="relative flex min-h-[calc(100svh-60px)] flex-col items-center justify-center overflow-hidden px-5 pt-10 pb-8 sm:px-7"
     >
-      {/* Subtle architectural grid masked toward the edges */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,rgba(237,236,236,0.03)_1px,transparent_1px),linear-gradient(to_bottom,rgba(237,236,236,0.03)_1px,transparent_1px)] [mask-image:radial-gradient(ellipse_70%_65%_at_50%_45%,#000_35%,transparent_100%)] bg-[size:64px_64px]"
       />
 
-      {/* Warm radial amber-orange glow behind the headline */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute top-[40%] left-1/2 h-[420px] w-[760px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(245,78,0,0.16)_0%,rgba(245,78,0,0.06)_42%,transparent_72%)] blur-2xl"
       />
 
       <div className="relative z-10 mx-auto flex w-full max-w-[1120px] flex-1 flex-col items-center justify-center text-center">
-        {/* Announcement pill */}
         <div className="border-line bg-panel/85 mb-8 inline-flex items-center gap-2.5 rounded-full border py-1 pr-3.5 pl-1.5 backdrop-blur-xs">
           <span className="bg-accent rounded-full px-2 py-0.5 text-[10.5px] leading-none font-semibold tracking-[0.04em] text-white uppercase">
             New
@@ -37,7 +27,6 @@ export function Hero() {
           </span>
         </div>
 
-        {/* Headline with warm-white to accent gradient on second line */}
         <h1
           id="hero-heading"
           className="text-ink max-w-[820px] text-[clamp(2.75rem,6.4vw,4.75rem)] leading-[1.06] font-semibold tracking-[-0.04em]"
@@ -53,44 +42,8 @@ export function Hero() {
           and blocks attackers automatically.
         </p>
 
-        {/* Primary & secondary CTAs */}
-        <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
-          {user ? (
-            <>
-              <a
-                href={DASHBOARD_URL}
-                className="bg-ink text-canvas inline-flex h-11 items-center gap-2 rounded-md px-6 text-[14px] font-medium transition-opacity hover:opacity-90"
-              >
-                <span>Open live dashboard</span>
-                <span aria-hidden="true">&rarr;</span>
-              </a>
-              <a
-                href="#start"
-                className="border-line bg-panel/90 text-ink hover:border-line-hover hover:bg-surface inline-flex h-11 items-center rounded-md border px-6 text-[14px] font-medium transition-colors"
-              >
-                Deploy an agent
-              </a>
-            </>
-          ) : (
-            <>
-              <Link
-                href="/signup"
-                className="bg-ink text-canvas inline-flex h-11 items-center gap-2 rounded-md px-6 text-[14px] font-medium transition-opacity hover:opacity-90"
-              >
-                <span>Start protecting</span>
-                <span aria-hidden="true">&rarr;</span>
-              </Link>
-              <a
-                href={DASHBOARD_URL}
-                className="border-line bg-panel/90 text-ink hover:border-line-hover hover:bg-surface inline-flex h-11 items-center rounded-md border px-6 text-[14px] font-medium transition-colors"
-              >
-                Open live dashboard
-              </a>
-            </>
-          )}
-        </div>
+        <HeroAuthActions />
 
-        {/* Divider + capability highlights */}
         <div className="border-line/80 mt-12 w-full max-w-[580px] border-t pt-5">
           <ul
             aria-label="Core capabilities"
@@ -152,39 +105,17 @@ export function Hero() {
         </div>
       </div>
 
-      {/* Scroll-down mouse indicator */}
       <a
         href="#product"
         aria-label="Scroll to product overview"
         className="text-ink-muted hover:text-ink-soft relative z-10 mt-8 inline-flex flex-col items-center gap-1 transition-colors"
       >
-        <svg
-          width="24"
-          height="36"
-          viewBox="0 0 24 36"
-          fill="none"
+        <span
           aria-hidden="true"
-          className="overflow-visible"
+          className="flex h-9 w-6 justify-center rounded-full border-[1.5px] border-current pt-2"
         >
-          <rect
-            x="1.5"
-            y="1.5"
-            width="21"
-            height="33"
-            rx="10.5"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          />
-          <rect
-            x="10.75"
-            y="8"
-            width="2.5"
-            height="6"
-            rx="1.25"
-            fill="currentColor"
-            className="animate-scroll-wheel motion-reduce:animate-none"
-          />
-        </svg>
+          <span className="animate-scroll-wheel h-1.5 w-[2.5px] rounded-full bg-current motion-reduce:animate-none" />
+        </span>
       </a>
     </section>
   );

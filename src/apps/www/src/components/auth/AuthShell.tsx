@@ -16,17 +16,128 @@ interface NoticeState {
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const UPPER_RE = /[A-Z]/;
+const LOWER_RE = /[a-z]/;
+const DIGIT_RE = /\d/;
+const SPECIAL_RE = /[^A-Za-z0-9]/;
+
+const STRENGTH_LABELS = ["Min. 8 chars", "Weak", "Fair", "Good", "Strong"] as const;
+const STRENGTH_BAR_INDICES = [0, 1, 2, 3] as const;
+const STRENGTH_LABEL_CLASS = [
+  "text-ink-muted",
+  "text-danger",
+  "text-warn",
+  "text-safe",
+  "text-safe",
+] as const;
+
+const NOTICE_TONE_CLASS: Record<NoticeState["tone"], string> = {
+  error: "border-danger/35 bg-danger/10 text-danger",
+  success: "border-safe/35 bg-safe/10 text-safe",
+  info: "border-line bg-well text-ink-soft",
+};
+
+const GOOGLE_ICON = (
+  <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="#EA4335"
+      d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.7-2.6C16.9 3.2 14.7 2.2 12 2.2 6.6 2.2 2.2 6.6 2.2 12s4.4 9.8 9.8 9.8c5.7 0 9.4-4 9.4-9.6 0-.6-.1-1.1-.2-1.6H12Z"
+    />
+    <path
+      fill="#34A853"
+      d="M3.3 7.4l3.2 2.3C7.4 7.7 9.5 6 12 6c1.9 0 3.1.8 3.9 1.5l2.7-2.6C16.9 3.2 14.7 2.2 12 2.2 8.2 2.2 4.9 4.3 3.3 7.4Z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M12 21.8c2.6 0 4.8-.9 6.4-2.4l-3-2.5c-.8.6-1.9 1-3.4 1-3.2 0-5.4-2.1-5.8-4.9l-3.2 2.5c1.6 3.7 5 6.3 9 6.3Z"
+    />
+    <path
+      fill="#4285F4"
+      d="M21.4 12.2c0-.6-.1-1.1-.2-1.6H12v3.9h5.5c-.3 1.4-1.1 2.5-2.1 3.2l3 2.5c1.8-1.6 3-4.1 3-8Z"
+    />
+  </svg>
+);
+
+const GITHUB_ICON = (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M12 2C6.5 2 2 6.5 2 12c0 4.4 2.9 8.2 6.8 9.5.5.1.7-.2.7-.5v-1.7c-2.8.6-3.4-1.3-3.4-1.3-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.9.8.1-.6.4-1.1.6-1.3-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.8 1a9.6 9.6 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.8-2.3 4.7-4.6 4.9.4.3.7.9.7 1.9v2.7c0 .3.2.6.7.5A10 10 0 0 0 22 12c0-5.5-4.5-10-10-10Z"
+    />
+  </svg>
+);
+
+const EYE_OFF_ICON = (
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M9.9 9.9a3 3 0 1 0 4.2 4.2" />
+    <path d="M10.7 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a13.2 13.2 0 0 1-1.7 2.7" />
+    <path d="M6.6 6.6A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6" />
+    <line x1="2" y1="2" x2="22" y2="22" />
+  </svg>
+);
+
+const EYE_ICON = (
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+    <circle cx="12" cy="12" r="3" />
+  </svg>
+);
+
+const INFO_ICON = (
+  <svg
+    width="15"
+    height="15"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className="mt-0.5 shrink-0"
+  >
+    <circle cx="12" cy="12" r="10" />
+    <path d="M12 16v-4M12 8h.01" />
+  </svg>
+);
 
 function getPasswordStrength(value: string): { score: number; label: string } {
-  if (!value) return { score: 0, label: "Min. 8 chars" };
+  if (!value) return { score: 0, label: STRENGTH_LABELS[0] };
   let score = 0;
   if (value.length >= 8) score += 1;
-  if (/[A-Z]/.test(value) && /[a-z]/.test(value)) score += 1;
-  if (/\d/.test(value)) score += 1;
-  if (/[^A-Za-z0-9]/.test(value) || value.length >= 12) score += 1;
+  if (UPPER_RE.test(value) && LOWER_RE.test(value)) score += 1;
+  if (DIGIT_RE.test(value)) score += 1;
+  if (SPECIAL_RE.test(value) || value.length >= 12) score += 1;
   const clamped = Math.max(1, Math.min(4, score));
-  const labels = ["Min. 8 chars", "Weak", "Fair", "Good", "Strong"];
-  return { score: clamped, label: labels[clamped] };
+  return { score: clamped, label: STRENGTH_LABELS[clamped] };
+}
+
+function getStrengthBarColor(score: number, barIdx: number): string {
+  if (barIdx >= score) return "bg-line";
+  if (score === 1) return "bg-danger";
+  if (score === 2) return "bg-warn";
+  return "bg-safe";
 }
 
 export function AuthShell({ mode }: { mode: AuthMode }) {
@@ -52,17 +163,13 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
 
     const redirectIfAuthenticated = async () => {
       if (redirectingToDashboardRef.current) return;
-      try {
-        const res = await fetch("/api/me", {
-          credentials: "same-origin",
-          cache: "no-store",
-        });
-        if (!active || redirectingToDashboardRef.current) return;
-        if (res.ok) {
-          window.location.replace("/");
-        }
-      } catch {
-        // Ignore transient network errors.
+      const res = await fetch("/api/me", {
+        credentials: "same-origin",
+        cache: "no-store",
+      }).catch(() => null);
+      if (!res || !active || redirectingToDashboardRef.current) return;
+      if (res.ok) {
+        window.location.replace("/");
       }
     };
 
@@ -87,7 +194,7 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
     };
   }, []);
 
-  const strength = getPasswordStrength(password);
+  const strength = isSignup ? getPasswordStrength(password) : null;
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -182,29 +289,6 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
     }
   };
 
-  const strengthBarColor = (barIdx: number) => {
-    if (barIdx >= strength.score) return "bg-line";
-    if (strength.score === 1) return "bg-danger";
-    if (strength.score === 2) return "bg-warn";
-    return "bg-safe";
-  };
-
-  const strengthLabelColor =
-    strength.score === 0
-      ? "text-ink-muted"
-      : strength.score === 1
-        ? "text-danger"
-        : strength.score === 2
-          ? "text-warn"
-          : "text-safe";
-
-  const noticeClass =
-    notice?.tone === "error"
-      ? "border-danger/35 bg-danger/10 text-danger"
-      : notice?.tone === "success"
-        ? "border-safe/35 bg-safe/10 text-safe"
-        : "border-line bg-well text-ink-soft";
-
   return (
     <div className="bg-canvas text-ink flex min-h-svh flex-col text-[14px]">
       <header className="border-line bg-canvas h-14 shrink-0 border-b">
@@ -283,24 +367,7 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                 }
                 className="border-line bg-surface text-ink hover:border-line-hover hover:bg-surface-hover flex h-10 w-full cursor-pointer items-center justify-center gap-2.5 rounded-md border px-3.5 text-[13.5px] font-medium transition-colors"
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#EA4335"
-                    d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.7-2.6C16.9 3.2 14.7 2.2 12 2.2 6.6 2.2 2.2 6.6 2.2 12s4.4 9.8 9.8 9.8c5.7 0 9.4-4 9.4-9.6 0-.6-.1-1.1-.2-1.6H12Z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M3.3 7.4l3.2 2.3C7.4 7.7 9.5 6 12 6c1.9 0 3.1.8 3.9 1.5l2.7-2.6C16.9 3.2 14.7 2.2 12 2.2 8.2 2.2 4.9 4.3 3.3 7.4Z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M12 21.8c2.6 0 4.8-.9 6.4-2.4l-3-2.5c-.8.6-1.9 1-3.4 1-3.2 0-5.4-2.1-5.8-4.9l-3.2 2.5c1.6 3.7 5 6.3 9 6.3Z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M21.4 12.2c0-.6-.1-1.1-.2-1.6H12v3.9h5.5c-.3 1.4-1.1 2.5-2.1 3.2l3 2.5c1.8-1.6 3-4.1 3-8Z"
-                  />
-                </svg>
+                {GOOGLE_ICON}
                 <span>{isSignup ? "Sign up with Google" : "Sign in with Google"}</span>
               </button>
 
@@ -316,19 +383,7 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                 }
                 className="border-line bg-surface text-ink hover:border-line-hover hover:bg-surface-hover flex h-10 w-full cursor-pointer items-center justify-center gap-2.5 rounded-md border px-3.5 text-[13.5px] font-medium transition-colors"
               >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                  aria-hidden="true"
-                >
-                  <path
-                    fillRule="evenodd"
-                    clipRule="evenodd"
-                    d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
-                  />
-                </svg>
+                {GITHUB_ICON}
                 <span>{isSignup ? "Sign up with GitHub" : "Sign in with GitHub"}</span>
               </button>
             </div>
@@ -340,7 +395,7 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
             </div>
 
             <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
-              {isSignup && (
+              {isSignup ? (
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="fullName" className="text-ink-soft text-[12.5px] font-medium">
                     Full name
@@ -363,7 +418,7 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                     }`}
                   />
                 </div>
-              )}
+              ) : null}
 
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="email" className="text-ink-soft text-[12.5px] font-medium">
@@ -395,7 +450,7 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                   <label htmlFor="password" className="text-ink-soft text-[12.5px] font-medium">
                     Password
                   </label>
-                  {!isSignup && (
+                  {!isSignup ? (
                     <button
                       type="button"
                       onClick={() =>
@@ -409,7 +464,7 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                     >
                       Forgot password?
                     </button>
-                  )}
+                  ) : null}
                 </div>
 
                 <div className="relative">
@@ -442,60 +497,30 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                     onClick={() => setShowPassword((prev) => !prev)}
                     className="text-ink-muted hover:text-ink absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center transition-colors"
                   >
-                    {showPassword ? (
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
-                        <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
-                        <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
-                        <line x1="2" y1="2" x2="22" y2="22" />
-                      </svg>
-                    ) : (
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-                        <circle cx="12" cy="12" r="3" />
-                      </svg>
-                    )}
+                    {showPassword ? EYE_OFF_ICON : EYE_ICON}
                   </button>
                 </div>
 
-                {isSignup && (
+                {strength ? (
                   <div aria-live="polite" className="mt-1 flex items-center justify-between gap-3">
                     <div aria-hidden="true" className="grid flex-1 grid-cols-4 gap-1.5">
-                      {[0, 1, 2, 3].map((idx) => (
+                      {STRENGTH_BAR_INDICES.map((idx) => (
                         <span
                           key={idx}
-                          className={`h-1 rounded-full transition-colors ${strengthBarColor(idx)}`}
+                          className={`h-1 rounded-full transition-colors ${getStrengthBarColor(strength.score, idx)}`}
                         />
                       ))}
                     </div>
-                    <span className={`font-mono text-[11px] ${strengthLabelColor}`}>
+                    <span
+                      className={`font-mono text-[11px] ${STRENGTH_LABEL_CLASS[strength.score]}`}
+                    >
                       {strength.label}
                     </span>
                   </div>
-                )}
+                ) : null}
               </div>
 
-              {!isSignup && (
+              {!isSignup ? (
                 <label className="text-ink-secondary flex cursor-pointer items-center gap-2 text-[13px]">
                   <input
                     type="checkbox"
@@ -505,7 +530,7 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                   />
                   <span>Keep me signed in for 30 days</span>
                 </label>
-              )}
+              ) : null}
 
               <button
                 type="submit"
@@ -522,30 +547,16 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
               </button>
             </form>
 
-            {notice && (
+            {notice ? (
               <div
                 role="status"
                 aria-live="polite"
-                className={`mt-4 flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-[12.5px] leading-[1.45] ${noticeClass}`}
+                className={`mt-4 flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-[12.5px] leading-[1.45] ${NOTICE_TONE_CLASS[notice.tone]}`}
               >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                  className="mt-0.5 shrink-0"
-                >
-                  <circle cx="12" cy="12" r="10" />
-                  <path d="M12 16v-4M12 8h.01" />
-                </svg>
+                {INFO_ICON}
                 <span>
                   {notice.message}
-                  {notice.link && (
+                  {notice.link ? (
                     <>
                       {" "}
                       <a
@@ -555,10 +566,10 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                         {notice.link.label}
                       </a>
                     </>
-                  )}
+                  ) : null}
                 </span>
               </div>
-            )}
+            ) : null}
 
             <div className="border-line text-ink-secondary mt-5 flex flex-wrap items-center justify-between gap-2 border-t pt-4 text-[13px]">
               <span>{isSignup ? "Already have an account?" : "New to cyberLedger?"}</span>

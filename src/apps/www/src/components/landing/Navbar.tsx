@@ -1,18 +1,25 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { startTransition, useEffect, useState } from "react";
 
 import { CyberLedgerLogo } from "@/components/brand/CyberLedgerLogo";
-import { AccountMenu } from "@/components/landing/AccountMenu";
 import { useLandingAuth } from "@/components/landing/LandingAuthContext";
+
+const AccountMenu = dynamic(() =>
+  import("@/components/landing/AccountMenu").then((m) => m.AccountMenu),
+);
 
 export function Navbar() {
   const [scrolled, setScrolled] = useState(false);
   const { user } = useLandingAuth();
 
   useEffect(() => {
-    const syncScroll = () => setScrolled(window.scrollY > 10);
+    const syncScroll = () => {
+      const next = window.scrollY > 10;
+      startTransition(() => setScrolled(next));
+    };
     syncScroll();
     window.addEventListener("scroll", syncScroll, { passive: true });
     return () => window.removeEventListener("scroll", syncScroll);

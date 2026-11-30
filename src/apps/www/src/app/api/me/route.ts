@@ -1,22 +1,14 @@
 import { auth } from "@/lib/auth/server";
 import { DASHBOARD_URL } from "@/lib/config";
 
-function getAllowedOrigins(request: Request): Set<string> {
+const STATIC_ALLOWED_ORIGINS = (() => {
   const allowed = new Set<string>([
     "https://app.cyberledger.dev",
     "https://cyber-ledger-dashboard-mohamedsayed0573s-projects.vercel.app",
   ]);
 
-  try {
-    allowed.add(new URL(request.url).origin);
-  } catch {
-    // Ignore malformed request URL.
-  }
-
-  try {
+  if (URL.canParse(DASHBOARD_URL)) {
     allowed.add(new URL(DASHBOARD_URL).origin);
-  } catch {
-    // Ignore malformed DASHBOARD_URL.
   }
 
   if (process.env.NODE_ENV !== "production") {
@@ -25,20 +17,25 @@ function getAllowedOrigins(request: Request): Set<string> {
   }
 
   return allowed;
-}
+})();
 
 function getAllowedOrigin(request: Request): string | null {
   const origin = request.headers.get("origin");
   if (!origin) return null;
-  return getAllowedOrigins(request).has(origin) ? origin : null;
+  if (STATIC_ALLOWED_ORIGINS.has(origin)) return origin;
+
+  try {
+    return new URL(request.url).origin === origin ? origin : null;
+  } catch {
+    return null;
+  }
 }
 
-function buildHeaders(request: Request): Headers {
+function buildHeaders(allowedOrigin: string | null): Headers {
   const headers = new Headers({
     "Cache-Control": "no-store",
     Vary: "Origin",
   });
-  const allowedOrigin = getAllowedOrigin(request);
   if (allowedOrigin) {
     headers.set("Access-Control-Allow-Origin", allowedOrigin);
     headers.set("Access-Control-Allow-Credentials", "true");
@@ -48,20 +45,18 @@ function buildHeaders(request: Request): Headers {
   return headers;
 }
 
-export async function OPTIONS(request: Request) {
+export function OPTIONS(request: Request) {
   const origin = request.headers.get("origin");
   const allowedOrigin = getAllowedOrigin(request);
+  const headers = buildHeaders(allowedOrigin);
   if (origin && !allowedOrigin) {
-    return new Response(null, { status: 403, headers: buildHeaders(request) });
+    return new Response(null, { status: 403, headers });
   }
-  return new Response(null, {
-    status: 204,
-    headers: buildHeaders(request),
-  });
+  return new Response(null, { status: 204, headers });
 }
 
 export async function GET(request: Request) {
-  const headers = buildHeaders(request);
+  const headers = buildHeaders(getAllowedOrigin(request));
   const { data: session, error } = await auth.getSession();
 
   if (error || !session?.user) {
@@ -83,9 +78,10 @@ export async function GET(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const headers = buildHeaders(request);
   const origin = request.headers.get("origin");
-  if (origin && !getAllowedOrigin(request)) {
+  const allowedOrigin = getAllowedOrigin(request);
+  const headers = buildHeaders(allowedOrigin);
+  if (origin && !allowedOrigin) {
     return Response.json({ error: "Forbidden origin" }, { status: 403, headers });
   }
 

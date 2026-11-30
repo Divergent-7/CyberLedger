@@ -1,23 +1,27 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useReducer } from "react";
 
 import { DASHBOARD_URL } from "@/lib/config";
+
+type EventClass = "ok" | "warn" | "bad" | "block";
+type DotTone = "safe" | "warn" | "danger";
+type TraceTone = "warn" | "bad" | "safe";
 
 interface StageInfo {
   risk: number;
   riskTone: "warn" | "crit";
   status: string;
   statusTone: "active" | "blocked";
-  dotTone: "safe" | "warn" | "danger";
-  mitre: string[];
+  dotTone: DotTone;
+  mitre: ReadonlySet<string>;
   prose: string;
   rule: string;
   blocked: boolean;
 }
 
 interface ScriptEvent {
-  cls: "ok" | "warn" | "bad" | "block";
+  cls: EventClass;
   ip: string;
   msg: string;
   tag: string;
@@ -30,6 +34,27 @@ interface StreamRow extends ScriptEvent {
   ts: string;
 }
 
+interface WorkbenchState {
+  eventIdx: number;
+  rowId: number;
+  rows: StreamRow[];
+  totalEvents: number;
+  ingestionRate: string;
+  highestStage: number;
+  selectedStage: number;
+  manualBlockOverride: boolean | null;
+  manualInspect: boolean;
+  paused: boolean;
+}
+
+type WorkbenchAction =
+  | { type: "INIT"; count: number; paused: boolean }
+  | { type: "TICK" }
+  | { type: "REPLAY" }
+  | { type: "SELECT_STAGE"; stage: number }
+  | { type: "TOGGLE_PAUSE" }
+  | { type: "TOGGLE_BLOCK" };
+
 const STAGES: StageInfo[] = [
   {
     risk: 42,
@@ -37,7 +62,7 @@ const STAGES: StageInfo[] = [
     status: "Tracking",
     statusTone: "active",
     dotTone: "warn",
-    mitre: ["T1046"],
+    mitre: new Set(["T1046"]),
     prose:
       "External IP 185.220.101.42 swept 1,024 TCP ports on web-prod-02 in 1.4 seconds. Local scoring raised risk to 42 and opened behavioral memory for this source.",
     rule: "Allowlist verified; monitoring for follow-on attempts",
@@ -49,7 +74,7 @@ const STAGES: StageInfo[] = [
     status: "Escalating",
     statusTone: "active",
     dotTone: "warn",
-    mitre: ["T1046", "T1110"],
+    mitre: new Set(["T1046", "T1110"]),
     prose:
       "The same source pivoted directly to sshd with 412 failed password attempts for root. All 412 lines merged into INC-4092 without triggering alert spam.",
     rule: "Auto-block threshold armed at risk >= 85",
@@ -61,7 +86,7 @@ const STAGES: StageInfo[] = [
     status: "Critical",
     statusTone: "active",
     dotTone: "danger",
-    mitre: ["T1046", "T1110", "T1190"],
+    mitre: new Set(["T1046", "T1110", "T1190"]),
     prose:
       "After SSH failures, 185.220.101.42 sent a UNION SELECT SQL injection payload to POST /login. Local risk reached 94; AI briefing confirmed active multi-stage intrusion.",
     rule: "Dispatching signed nftables drop rule to web-prod-02",
@@ -73,7 +98,7 @@ const STAGES: StageInfo[] = [
     status: "Blocked",
     statusTone: "blocked",
     dotTone: "safe",
-    mitre: ["T1046", "T1110", "T1190"],
+    mitre: new Set(["T1046", "T1110", "T1190"]),
     prose:
       "Verified 185.220.101.42 is outside trusted subnets and applied a signed firewall drop rule in 38 ms. Subsequent traffic is dropped cleanly and expires automatically in 4 hours.",
     rule: "nft add element inet cyberledger blocked { 185.220.101.42 timeout 4h }",
@@ -81,30 +106,32 @@ const STAGES: StageInfo[] = [
   },
 ];
 
-const TRACE_ITEMS = [
+const EMPTY_MITRE = new Set<string>();
+
+const TRACE_ITEMS: { num: string; label: string; score: string; tone: TraceTone }[] = [
   {
     num: "01",
     label: "SYN port sweep across 1,024 ports",
     score: "Risk 42",
-    tone: "warn" as const,
+    tone: "warn",
   },
   {
     num: "02",
     label: "SSH brute force (412 failed root logins)",
     score: "Risk 74",
-    tone: "warn" as const,
+    tone: "warn",
   },
   {
     num: "03",
     label: "SQL injection payload on POST /login",
     score: "Risk 94",
-    tone: "bad" as const,
+    tone: "bad",
   },
   {
     num: "04",
     label: "Signed firewall drop applied automatically",
     score: "Blocked",
-    tone: "safe" as const,
+    tone: "safe",
   },
 ];
 
@@ -221,139 +248,236 @@ const EVENT_SCRIPT: ScriptEvent[] = [
   },
 ];
 
-function formatNow() {
+const ROW_BG_CLASS: Record<EventClass, string> = {
+  bad: "bg-danger/10 text-ink",
+  block: "bg-safe/10 text-ink",
+  warn: "bg-warn/8 text-ink-soft",
+  ok: "text-ink-muted",
+};
+
+const TAG_STYLE_CLASS: Record<EventClass, string> = {
+  bad: "border-danger/30 bg-danger/12 text-danger",
+  block: "border-safe/30 bg-safe/12 text-safe",
+  warn: "border-warn/30 bg-warn/12 text-warn",
+  ok: "border-line bg-panel text-ink-muted",
+};
+
+const TRACE_DOT_CLASS: Record<TraceTone, string> = {
+  bad: "bg-danger",
+  safe: "bg-safe",
+  warn: "bg-warn",
+};
+
+const HOST_DOT_CLASS: Record<DotTone, string> = {
+  danger: "bg-danger",
+  warn: "bg-warn",
+  safe: "bg-safe",
+};
+
+const SHIELD_ICON = (
+  <svg
+    width="13"
+    height="13"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2.2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+  </svg>
+);
+
+const CHECK_ICON = (
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2.2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className="text-safe mt-0.5 shrink-0"
+  >
+    <path d="m5 12 5 5L20 7" />
+  </svg>
+);
+
+const CAPABILITY_POINTS = [
+  "Every event scored in milliseconds by local models before hitting an LLM.",
+  "Suspicious IPs tracked across auth, web, and firewall logs over time.",
+  "Attackers blocked automatically before lateral movement or data loss.",
+];
+
+const INITIAL_STATE: WorkbenchState = {
+  eventIdx: 0,
+  rowId: 0,
+  rows: [],
+  totalEvents: 0,
+  ingestionRate: "4.1 ms avg ingest",
+  highestStage: -1,
+  selectedStage: -1,
+  manualBlockOverride: null,
+  manualInspect: false,
+  paused: false,
+};
+
+function padTwo(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function formatNow(): string {
   const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return `${padTwo(d.getHours())}:${padTwo(d.getMinutes())}:${padTwo(d.getSeconds())}`;
+}
+
+function advanceSteps(state: WorkbenchState, count: number): WorkbenchState {
+  let {
+    eventIdx,
+    rowId,
+    totalEvents,
+    ingestionRate,
+    highestStage,
+    selectedStage,
+    manualBlockOverride,
+  } = state;
+
+  const ts = formatNow();
+  const nextRows = [...state.rows];
+
+  for (let i = 0; i < count; i += 1) {
+    const item = EVENT_SCRIPT[eventIdx % EVENT_SCRIPT.length];
+    eventIdx += 1;
+    rowId += 1;
+
+    if (eventIdx % EVENT_SCRIPT.length === 1 && eventIdx > 1) {
+      highestStage = -1;
+      manualBlockOverride = null;
+    }
+
+    nextRows.push({ ...item, id: rowId, ts });
+    totalEvents += 1;
+    ingestionRate = `${item.ms} ingest`;
+
+    if (item.stage > highestStage) {
+      highestStage = item.stage;
+    }
+
+    if (!state.manualInspect) {
+      selectedStage = highestStage;
+    }
+  }
+
+  return {
+    ...state,
+    eventIdx,
+    rowId,
+    rows: nextRows.length > 11 ? nextRows.slice(-11) : nextRows,
+    totalEvents,
+    ingestionRate,
+    highestStage,
+    selectedStage,
+    manualBlockOverride,
+  };
+}
+
+function workbenchReducer(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
+  switch (action.type) {
+    case "INIT": {
+      const seeded = advanceSteps({ ...INITIAL_STATE, paused: action.paused }, action.count);
+      return seeded;
+    }
+    case "TICK":
+      return advanceSteps(state, 1);
+    case "REPLAY":
+      return advanceSteps({ ...INITIAL_STATE, rowId: state.rowId }, 4);
+    case "SELECT_STAGE":
+      return {
+        ...state,
+        manualInspect: true,
+        manualBlockOverride: null,
+        selectedStage: action.stage,
+        highestStage: Math.max(state.highestStage, action.stage),
+      };
+    case "TOGGLE_PAUSE":
+      return { ...state, paused: !state.paused };
+    case "TOGGLE_BLOCK": {
+      const effectiveIdx = state.selectedStage < 0 ? 0 : state.selectedStage;
+      const currentBlocked =
+        state.manualBlockOverride !== null
+          ? state.manualBlockOverride
+          : STAGES[effectiveIdx].blocked;
+      const nextBlocked = !currentBlocked;
+      const nextRowId = state.rowId + 1;
+      const manualEvent: StreamRow = nextBlocked
+        ? {
+            id: nextRowId,
+            ts: formatNow(),
+            cls: "block",
+            ip: "185.220.101.42",
+            msg: "manual firewall drop applied",
+            tag: "blocked",
+            stage: 3,
+            ms: "3.6 ms",
+          }
+        : {
+            id: nextRowId,
+            ts: formatNow(),
+            cls: "warn",
+            ip: "185.220.101.42",
+            msg: "firewall rule lifted manually",
+            tag: "lifted",
+            stage: 2,
+            ms: "3.4 ms",
+          };
+      return {
+        ...state,
+        rowId: nextRowId,
+        manualInspect: true,
+        manualBlockOverride: nextBlocked,
+        selectedStage: state.selectedStage < 0 ? 2 : state.selectedStage,
+        rows: [...state.rows.slice(-10), manualEvent],
+        totalEvents: state.totalEvents + 1,
+      };
+    }
+  }
 }
 
 export function WorkbenchPreview() {
-  const [rows, setRows] = useState<StreamRow[]>([]);
-  const [totalEvents, setTotalEvents] = useState(0);
-  const [ingestionRate, setIngestionRate] = useState("4.1 ms avg ingest");
-  const [highestStage, setHighestStage] = useState(-1);
-  const [selectedStage, setSelectedStage] = useState(-1);
-  const [manualBlockOverride, setManualBlockOverride] = useState<boolean | null>(null);
-  const [paused, setPaused] = useState(false);
-
-  const eventIdxRef = useRef(0);
-  const rowIdRef = useRef(0);
-  const highestStageRef = useRef(-1);
-  const manualInspectRef = useRef(false);
-
-  const stepStream = useCallback(() => {
-    const idx = eventIdxRef.current;
-    const item = EVENT_SCRIPT[idx % EVENT_SCRIPT.length];
-    eventIdxRef.current = idx + 1;
-    rowIdRef.current += 1;
-
-    if (eventIdxRef.current % EVENT_SCRIPT.length === 1 && eventIdxRef.current > 1) {
-      highestStageRef.current = -1;
-      setHighestStage(-1);
-      setManualBlockOverride(null);
-    }
-
-    const nextRow: StreamRow = {
-      ...item,
-      id: rowIdRef.current,
-      ts: formatNow(),
-    };
-    setRows((prev) => [...prev.slice(-10), nextRow]);
-    setTotalEvents((prev) => prev + 1);
-    setIngestionRate(`${item.ms} ingest`);
-
-    if (item.stage > highestStageRef.current) {
-      highestStageRef.current = item.stage;
-      setHighestStage(item.stage);
-    }
-
-    if (!manualInspectRef.current) {
-      setSelectedStage(highestStageRef.current);
-    }
-  }, []);
+  const [state, dispatch] = useReducer(workbenchReducer, INITIAL_STATE);
 
   useEffect(() => {
     const reducedMotion =
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    const initialCount = reducedMotion ? 11 : 6;
-    for (let i = 0; i < initialCount; i += 1) {
-      stepStream();
-    }
-    if (reducedMotion) {
-      setPaused(true);
-    }
-  }, [stepStream]);
+    dispatch({ type: "INIT", count: reducedMotion ? 11 : 6, paused: reducedMotion });
+  }, []);
 
   useEffect(() => {
-    if (paused) return;
-    const id = window.setInterval(stepStream, 1350);
+    if (state.paused) return;
+    const id = window.setInterval(() => {
+      startTransition(() => dispatch({ type: "TICK" }));
+    }, 1350);
     return () => window.clearInterval(id);
-  }, [paused, stepStream]);
+  }, [state.paused]);
 
-  const handleReplay = () => {
-    eventIdxRef.current = 0;
-    highestStageRef.current = -1;
-    manualInspectRef.current = false;
-    setRows([]);
-    setTotalEvents(0);
-    setHighestStage(-1);
-    setSelectedStage(-1);
-    setManualBlockOverride(null);
-    for (let i = 0; i < 4; i += 1) {
-      stepStream();
-    }
-    setPaused(false);
-  };
-
-  const handleSelectStage = (stage: number) => {
-    manualInspectRef.current = true;
-    setManualBlockOverride(null);
-    setSelectedStage(stage);
-    if (stage > highestStageRef.current) {
-      highestStageRef.current = stage;
-      setHighestStage(stage);
-    }
-  };
+  const {
+    rows,
+    totalEvents,
+    ingestionRate,
+    highestStage,
+    selectedStage,
+    manualBlockOverride,
+    paused,
+  } = state;
 
   const effectiveIdx = selectedStage < 0 ? 0 : selectedStage;
   const stageData = STAGES[effectiveIdx];
   const isBlocked = manualBlockOverride !== null ? manualBlockOverride : stageData.blocked;
-
-  const handleToggleBlock = () => {
-    const nextBlocked = !isBlocked;
-    manualInspectRef.current = true;
-    setManualBlockOverride(nextBlocked);
-    if (selectedStage < 0) {
-      setSelectedStage(2);
-    }
-    rowIdRef.current += 1;
-    const manualEvent: StreamRow = nextBlocked
-      ? {
-          id: rowIdRef.current,
-          ts: formatNow(),
-          cls: "block",
-          ip: "185.220.101.42",
-          msg: "manual firewall drop applied",
-          tag: "blocked",
-          stage: 3,
-          ms: "3.6 ms",
-        }
-      : {
-          id: rowIdRef.current,
-          ts: formatNow(),
-          cls: "warn",
-          ip: "185.220.101.42",
-          msg: "firewall rule lifted manually",
-          tag: "lifted",
-          stage: 2,
-          ms: "3.4 ms",
-        };
-    setRows((prev) => [...prev.slice(-10), manualEvent]);
-    setTotalEvents((prev) => prev + 1);
-  };
-
   const isObserving = selectedStage < 0 && manualBlockOverride === null;
 
   const riskLabel = selectedStage < 0 ? "Risk 14" : `Risk ${stageData.risk}`;
@@ -384,12 +508,7 @@ export function WorkbenchPreview() {
     } else {
       statusLabel = manualBlockOverride === false ? "Rule lifted" : stageData.status;
       statusChipClass = "border-accent/35 bg-accent/12 text-accent";
-      hostDotClass =
-        stageData.dotTone === "danger"
-          ? "bg-danger"
-          : stageData.dotTone === "warn"
-            ? "bg-warn"
-            : "bg-safe";
+      hostDotClass = HOST_DOT_CLASS[stageData.dotTone];
       prose =
         manualBlockOverride === false
           ? "Firewall block for 185.220.101.42 was lifted manually. cyberLedger continues monitoring the source with active behavioral memory."
@@ -401,7 +520,7 @@ export function WorkbenchPreview() {
     }
   }
 
-  const activeMitre = selectedStage < 0 ? [] : stageData.mitre;
+  const activeMitre = selectedStage < 0 ? EMPTY_MITRE : stageData.mitre;
 
   return (
     <section
@@ -419,8 +538,8 @@ export function WorkbenchPreview() {
               Thousands of logs. Only what matters.
             </h2>
             <p className="text-ink-secondary mt-3 text-[15px] leading-[1.6]">
-              cyberLedger reads every line your servers produce, ignores the noise, and acts the moment
-              something turns dangerous. Watch a single attacker unfold on{" "}
+              cyberLedger reads every line your servers produce, ignores the noise, and acts the
+              moment something turns dangerous. Watch a single attacker unfold on{" "}
               <span className="text-ink-soft font-mono text-[13.5px]">web-prod-02</span> below.
             </p>
           </div>
@@ -453,14 +572,14 @@ export function WorkbenchPreview() {
               <button
                 type="button"
                 aria-pressed={paused}
-                onClick={() => setPaused((p) => !p)}
+                onClick={() => dispatch({ type: "TOGGLE_PAUSE" })}
                 className="border-line bg-panel text-ink-soft hover:border-line-hover hover:bg-surface hover:text-ink inline-flex h-7 cursor-pointer items-center rounded-md border px-2.5 text-[12px] font-medium transition-colors"
               >
                 {paused ? "Resume stream" : "Pause stream"}
               </button>
               <button
                 type="button"
-                onClick={handleReplay}
+                onClick={() => dispatch({ type: "REPLAY" })}
                 className="border-line bg-panel text-ink-soft hover:border-line-hover hover:bg-surface hover:text-ink inline-flex h-7 cursor-pointer items-center rounded-md border px-2.5 text-[12px] font-medium transition-colors"
               >
                 Replay sequence
@@ -481,41 +600,21 @@ export function WorkbenchPreview() {
                 aria-live="off"
                 className="bg-well flex min-h-[340px] flex-1 flex-col justify-end gap-1 p-3 font-mono text-[11.5px] tabular-nums"
               >
-                {rows.map((row) => {
-                  const rowBg =
-                    row.cls === "bad"
-                      ? "bg-danger/10 text-ink"
-                      : row.cls === "block"
-                        ? "bg-safe/10 text-ink"
-                        : row.cls === "warn"
-                          ? "bg-warn/8 text-ink-soft"
-                          : "text-ink-muted";
-
-                  const tagStyle =
-                    row.cls === "bad"
-                      ? "border-danger/30 bg-danger/12 text-danger"
-                      : row.cls === "block"
-                        ? "border-safe/30 bg-safe/12 text-safe"
-                        : row.cls === "warn"
-                          ? "border-warn/30 bg-warn/12 text-warn"
-                          : "border-line bg-panel text-ink-muted";
-
-                  return (
-                    <div
-                      key={row.id}
-                      className={`grid grid-cols-[62px_112px_1fr_auto] items-center gap-2 rounded px-2 py-1 ${rowBg}`}
+                {rows.map((row) => (
+                  <div
+                    key={row.id}
+                    className={`grid grid-cols-[62px_112px_1fr_auto] items-center gap-2 rounded px-2 py-1 ${ROW_BG_CLASS[row.cls]}`}
+                  >
+                    <span className="text-ink-muted">{row.ts}</span>
+                    <span className="text-ink-secondary truncate">{row.ip}</span>
+                    <span className="truncate">{row.msg}</span>
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10.5px] leading-none ${TAG_STYLE_CLASS[row.cls]}`}
                     >
-                      <span className="text-ink-muted">{row.ts}</span>
-                      <span className="text-ink-secondary truncate">{row.ip}</span>
-                      <span className="truncate">{row.msg}</span>
-                      <span
-                        className={`rounded border px-1.5 py-0.5 text-[10.5px] leading-none ${tagStyle}`}
-                      >
-                        {row.tag}
-                      </span>
-                    </div>
-                  );
-                })}
+                      {row.tag}
+                    </span>
+                  </div>
+                ))}
               </div>
 
               <div className="border-line bg-panel text-ink-muted flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-[12px]">
@@ -538,18 +637,7 @@ export function WorkbenchPreview() {
                     aria-hidden="true"
                     className="border-line bg-surface text-ink-soft flex h-7 w-7 items-center justify-center rounded-md border"
                   >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
-                    </svg>
+                    {SHIELD_ICON}
                   </div>
                   <div className="flex flex-col leading-tight">
                     <span className="text-ink text-[13px] font-semibold">Incident INC-4092</span>
@@ -574,7 +662,7 @@ export function WorkbenchPreview() {
 
                 <div aria-label="Mapped MITRE ATT&CK techniques" className="flex flex-wrap gap-1.5">
                   {MITRE_CHIPS.map((chip) => {
-                    const matched = activeMitre.includes(chip.id);
+                    const matched = activeMitre.has(chip.id);
                     return (
                       <span
                         key={chip.id}
@@ -598,18 +686,12 @@ export function WorkbenchPreview() {
                     {TRACE_ITEMS.map((step, idx) => {
                       const reached = idx <= highestStage || (isBlocked && idx === 3);
                       const selected = idx === selectedStage;
-                      const dotColor =
-                        step.tone === "bad"
-                          ? "bg-danger"
-                          : step.tone === "safe"
-                            ? "bg-safe"
-                            : "bg-warn";
 
                       return (
                         <li key={step.num}>
                           <button
                             type="button"
-                            onClick={() => handleSelectStage(idx)}
+                            onClick={() => dispatch({ type: "SELECT_STAGE", stage: idx })}
                             aria-current={selected ? "step" : undefined}
                             className={`flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-md border px-3 py-2 text-left text-[12.5px] transition-colors ${
                               selected
@@ -623,7 +705,9 @@ export function WorkbenchPreview() {
                               <span
                                 aria-hidden="true"
                                 className={`h-2 w-2 shrink-0 rounded-full ${
-                                  reached || selected ? dotColor : "bg-line-strong"
+                                  reached || selected
+                                    ? TRACE_DOT_CLASS[step.tone]
+                                    : "bg-line-strong"
                                 }`}
                               />
                               <span className="text-ink-muted font-mono text-[11px]">
@@ -648,7 +732,7 @@ export function WorkbenchPreview() {
                 </span>
                 <button
                   type="button"
-                  onClick={handleToggleBlock}
+                  onClick={() => dispatch({ type: "TOGGLE_BLOCK" })}
                   className={`inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md border px-2.5 text-[12px] font-medium transition-colors ${
                     isBlocked
                       ? "border-safe/30 bg-safe/12 text-safe hover:bg-safe/20"
@@ -663,26 +747,9 @@ export function WorkbenchPreview() {
         </div>
 
         <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-3">
-          {[
-            "Every event scored in milliseconds by local models before hitting an LLM.",
-            "Suspicious IPs tracked across auth, web, and firewall logs over time.",
-            "Attackers blocked automatically before lateral movement or data loss.",
-          ].map((point) => (
+          {CAPABILITY_POINTS.map((point) => (
             <div key={point} className="text-ink-secondary flex items-start gap-2.5 text-[13.5px]">
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-                className="text-safe mt-0.5 shrink-0"
-              >
-                <path d="m5 12 5 5L20 7" />
-              </svg>
+              {CHECK_ICON}
               <span>{point}</span>
             </div>
           ))}

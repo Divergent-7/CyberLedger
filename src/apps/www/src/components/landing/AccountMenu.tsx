@@ -7,15 +7,71 @@ import { useLandingAuth } from "@/components/landing/LandingAuthContext";
 import { authClient } from "@/lib/auth/client";
 import { type AuthUser, getUserDisplayName, getUserInitials } from "@/lib/auth/types";
 
+const MEMBER_SINCE_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+
+const CHEVRON_ICON = (
+  <svg
+    width="13"
+    height="13"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="m6 9 6 6 6-6" />
+  </svg>
+);
+
+const SIGN_OUT_ICON = (
+  <svg
+    width="15"
+    height="15"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className="text-ink-muted shrink-0"
+  >
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+  </svg>
+);
+
+const TRASH_ICON = (
+  <svg
+    width="15"
+    height="15"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className="shrink-0"
+  >
+    <path d="M3 6h18" />
+    <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+    <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+    <line x1="10" y1="11" x2="10" y2="17" />
+    <line x1="14" y1="11" x2="14" y2="17" />
+  </svg>
+);
+
 function formatMemberSince(iso: string | null): string | null {
   if (!iso) return null;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
+  return MEMBER_SINCE_FORMATTER.format(date);
 }
 
 export function AccountMenu({ user }: { user: AuthUser }) {
@@ -34,12 +90,23 @@ export function AccountMenu({ user }: { user: AuthUser }) {
   const initials = getUserInitials(user.name, user.email);
   const memberSince = formatMemberSince(user.createdAt);
   const isBusy = busyAction !== null;
+  const isBusyRef = useRef(isBusy);
+  isBusyRef.current = isBusy;
+
+  const closeMenu = (restoreFocus: boolean) => {
+    setOpen(false);
+    setConfirmingDelete(false);
+    setErrorMessage(null);
+    if (restoreFocus) {
+      triggerRef.current?.focus();
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
 
     const handlePointerDown = (event: PointerEvent) => {
-      if (isBusy) return;
+      if (isBusyRef.current) return;
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setOpen(false);
         setConfirmingDelete(false);
@@ -48,7 +115,7 @@ export function AccountMenu({ user }: { user: AuthUser }) {
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isBusy) {
+      if (event.key === "Escape" && !isBusyRef.current) {
         setOpen(false);
         setConfirmingDelete(false);
         setErrorMessage(null);
@@ -62,18 +129,15 @@ export function AccountMenu({ user }: { user: AuthUser }) {
       document.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open, isBusy]);
+  }, [open]);
 
   const handleToggle = () => {
     if (isBusy) return;
-    setOpen((prev) => {
-      const next = !prev;
-      if (!next) {
-        setConfirmingDelete(false);
-        setErrorMessage(null);
-      }
-      return next;
-    });
+    if (open) {
+      closeMenu(false);
+    } else {
+      setOpen(true);
+    }
   };
 
   const handleSignOut = async () => {
@@ -111,14 +175,8 @@ export function AccountMenu({ user }: { user: AuthUser }) {
       });
 
       if (!res.ok) {
-        let message = "Unable to delete your account right now.";
-        try {
-          const data = (await res.json()) as { error?: string };
-          if (data?.error) message = data.error;
-        } catch {
-          // Ignore non-JSON error bodies.
-        }
-        setErrorMessage(message);
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        setErrorMessage(data?.error || "Unable to delete your account right now.");
         return;
       }
 
@@ -159,32 +217,23 @@ export function AccountMenu({ user }: { user: AuthUser }) {
           {initials}
         </span>
         <span className="hidden max-w-[140px] truncate sm:inline">{displayName}</span>
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+        <span
           aria-hidden="true"
-          className={`text-ink-muted shrink-0 transition-transform duration-150 ${
+          className={`text-ink-muted inline-flex shrink-0 transition-transform duration-150 ${
             open ? "rotate-180" : ""
           }`}
         >
-          <path d="m6 9 6 6 6-6" />
-        </svg>
+          {CHEVRON_ICON}
+        </span>
       </button>
 
-      {open && (
+      {open ? (
         <div
           id="account-menu-panel"
           role="dialog"
           aria-label="Account details"
           className="border-line bg-panel absolute top-[calc(100%+8px)] right-0 z-50 w-[296px] overflow-hidden rounded-lg border shadow-[0_18px_48px_rgba(0,0,0,0.55)] sm:w-[316px]"
         >
-          {/* Account info header */}
           <div className="p-4">
             <div className="flex items-center gap-3">
               <div
@@ -211,12 +260,12 @@ export function AccountMenu({ user }: { user: AuthUser }) {
                   Signed in
                 </span>
               </div>
-              {memberSince && (
+              {memberSince ? (
                 <div className="border-line flex items-center justify-between gap-2 border-t pt-1.5">
                   <span className="text-ink-muted">Member since</span>
                   <span className="text-ink-soft">{memberSince}</span>
                 </div>
-              )}
+              ) : null}
               <div className="border-line flex items-center justify-between gap-2 border-t pt-1.5">
                 <span className="text-ink-muted">Email</span>
                 <span className={user.emailVerified ? "text-safe" : "text-ink-secondary"}>
@@ -226,14 +275,14 @@ export function AccountMenu({ user }: { user: AuthUser }) {
             </div>
           </div>
 
-          {errorMessage && (
+          {errorMessage ? (
             <div
               role="alert"
               className="border-danger/35 bg-danger/10 text-danger mx-4 mb-3 rounded-md border px-3 py-2 text-[12px] leading-[1.45]"
             >
               {errorMessage}
             </div>
-          )}
+          ) : null}
 
           {!confirmingDelete ? (
             <div className="border-line flex flex-col gap-1 border-t p-2">
@@ -243,20 +292,7 @@ export function AccountMenu({ user }: { user: AuthUser }) {
                 disabled={isBusy}
                 className="text-ink-soft hover:bg-surface hover:text-ink flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60"
               >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                  className="text-ink-muted shrink-0"
-                >
-                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
-                </svg>
+                {SIGN_OUT_ICON}
                 <span>{busyAction === "signout" ? "Signing out..." : "Sign out"}</span>
               </button>
 
@@ -269,24 +305,7 @@ export function AccountMenu({ user }: { user: AuthUser }) {
                 disabled={isBusy}
                 className="text-danger hover:bg-danger/10 flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60"
               >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                  className="shrink-0"
-                >
-                  <path d="M3 6h18" />
-                  <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-                  <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-                  <line x1="10" y1="11" x2="10" y2="17" />
-                  <line x1="14" y1="11" x2="14" y2="17" />
-                </svg>
+                {TRASH_ICON}
                 <span>Delete account</span>
               </button>
             </div>
@@ -322,7 +341,7 @@ export function AccountMenu({ user }: { user: AuthUser }) {
             </div>
           )}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
