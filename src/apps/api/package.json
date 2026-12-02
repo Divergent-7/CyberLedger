@@ -10,6 +10,7 @@
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
     "dev": "bun --watch src/main.ts",
+    "keys:create": "bun src/scripts/create-api-key.ts",
     "start": "node dist/main.js"
   },
   "dependencies": {
