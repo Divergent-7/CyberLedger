@@ -1,0 +1,54 @@
+name: Production DB Migrate
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/apps/api/drizzle/**"
+      - "src/apps/api/drizzle.config.ts"
+      - ".github/workflows/db-migrate.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: db-migrate-production
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    name: Apply Drizzle migrations to production
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify production database secret
+        env:
+          DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
+        run: |
+          if [ -z "$DATABASE_URL_UNPOOLED" ]; then
+            echo "::error::Missing repository secret DATABASE_URL_UNPOOLED. Add the Neon production direct (unpooled) connection string under Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+          case "$DATABASE_URL_UNPOOLED" in
+            *-pooler*)
+              echo "::error::DATABASE_URL_UNPOOLED appears to be a pooled (-pooler) connection string. Use Neon's direct (unpooled) connection string for migrations."
+              exit 1
+              ;;
+          esac
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: canary
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run Drizzle migrations
+        env:
+          DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
+        run: bun run --filter @cyberledger/api db:migrate
