@@ -33,3 +33,4 @@ printWidth = 100
 sortTailwindcss = true
 sortImports = true
 sortPackageJson = true
+ignorePatterns = ["**/drizzle/meta/**"]
