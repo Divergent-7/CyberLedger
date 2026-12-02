@@ -5,12 +5,12 @@ export default defineConfig({
   auth: true,
   // Branch policy: per-branch tuning
   branch: (branch) => {
-    if (branch.isDefault) {
-      // Default branch: no overrides, uses project defaults
+    if (branch.isDefault || branch.name === "staging") {
+      // Default & staging branches: permanent, no auto-expiry
       return {};
     }
     if (!branch.exists) {
-      // New non-default branches: auto-expire
+      // New ephemeral branches: auto-expire
       // Run `neon checkout <name>` to create a new branch with these settings
       return { ttl: "7d" };
     }
