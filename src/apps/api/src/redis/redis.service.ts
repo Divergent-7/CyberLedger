@@ -1,8 +1,8 @@
 import { Injectable, Logger, type OnModuleDestroy } from "@nestjs/common";
 import type { ConnectionOptions } from "bullmq";
-import Redis, { type RedisOptions as IoRedisOptions } from "ioredis";
+import { Redis, type RedisOptions as IoRedisOptions } from "ioredis";
 
-import { loadMonorepoEnv } from "../database/env";
+import { loadMonorepoEnv } from "../database/env.js";
 
 export type RedisHealthStatus = "ok" | "unconfigured" | "error";
 

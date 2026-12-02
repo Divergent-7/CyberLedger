@@ -2,9 +2,9 @@ import { describe, expect, it } from "bun:test";
 
 import { ServiceUnavailableException } from "@nestjs/common";
 
-import type { DatabaseService } from "../database/database.service";
-import type { RedisHealthStatus, RedisService } from "../redis/redis.service";
-import { HealthController } from "./health.controller";
+import type { DatabaseService } from "../database/database.service.js";
+import type { RedisHealthStatus, RedisService } from "../redis/redis.service.js";
+import { HealthController } from "./health.controller.js";
 
 function createHealthController(options: {
   dbResult?: { rows: Array<Record<string, unknown>> };

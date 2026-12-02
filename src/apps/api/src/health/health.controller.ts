@@ -1,8 +1,8 @@
 import { Controller, Get, ServiceUnavailableException } from "@nestjs/common";
 import { sql } from "drizzle-orm";
 
-import { DatabaseService } from "../database/database.service";
-import { RedisService } from "../redis/redis.service";
+import { DatabaseService } from "../database/database.service.js";
+import { RedisService } from "../redis/redis.service.js";
 
 interface HealthRow extends Record<string, unknown> {
   server_time: Date | string;

@@ -1,9 +1,9 @@
 import { Module } from "@nestjs/common";
 
-import { AuthModule } from "../auth/auth.module";
-import { ApiKeysController } from "./api-keys.controller";
-import { DrizzleApiKeysRepository } from "./api-keys.repository";
-import { ApiKeysService } from "./api-keys.service";
+import { AuthModule } from "../auth/auth.module.js";
+import { ApiKeysController } from "./api-keys.controller.js";
+import { DrizzleApiKeysRepository } from "./api-keys.repository.js";
+import { ApiKeysService } from "./api-keys.service.js";
 
 @Module({
   imports: [AuthModule],

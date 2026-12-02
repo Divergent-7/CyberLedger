@@ -1,8 +1,8 @@
 import { Injectable } from "@nestjs/common";
 import { sql } from "drizzle-orm";
 
-import { DatabaseService } from "../database/database.service";
-import type { OrgRole } from "./auth.types";
+import { DatabaseService } from "../database/database.service.js";
+import type { OrgRole } from "./auth.types.js";
 
 export interface OrgMembership {
   readonly organizationId: string;

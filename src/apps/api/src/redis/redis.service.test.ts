@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from "bun:test";
 
-import { DEFAULT_INGEST_JOB_OPTIONS, INGEST_DLQ_NAME, INGEST_QUEUE_NAME } from "./bullmq.constants";
-import { parseRedisConnectionOptions, RedisService } from "./redis.service";
+import {
+  DEFAULT_INGEST_JOB_OPTIONS,
+  INGEST_DLQ_NAME,
+  INGEST_QUEUE_NAME,
+} from "./bullmq.constants.js";
+import { parseRedisConnectionOptions, RedisService } from "./redis.service.js";
 
 describe("parseRedisConnectionOptions", () => {
   it("parses a standard redis:// URL with BullMQ-safe defaults", () => {

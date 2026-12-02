@@ -7,17 +7,17 @@ import {
   InternalServerErrorException,
   UnauthorizedException,
 } from "@nestjs/common";
-import { createLocalJWKSet, exportJWK, generateKeyPair, type KeyLike, SignJWT } from "jose";
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 
-import { type AuthenticatedRequest, getAttachedUserAuth } from "./auth.types";
-import { NeonAuthGuard } from "./neon-auth.guard";
+import { type AuthenticatedRequest, getAttachedUserAuth } from "./auth.types.js";
+import { NeonAuthGuard } from "./neon-auth.guard.js";
 import {
   AuthConfigurationError,
   createJwtVerifier,
   deriveNeonIssuers,
   type TokenVerifier,
-} from "./neon-jwks.verifier";
-import type { OrgMembership, OrgMembershipLookup } from "./org-membership.service";
+} from "./neon-jwks.verifier.js";
+import type { OrgMembership, OrgMembershipLookup } from "./org-membership.service.js";
 
 const NEON_BASE_URL = "https://ep-test-123.neonauth.us-east-1.aws.neon.tech/neondb/auth";
 const NEON_ORIGIN = "https://ep-test-123.neonauth.us-east-1.aws.neon.tech";
@@ -43,8 +43,8 @@ function createMembershipLookup(rows: OrgMembership[]): OrgMembershipLookup {
 }
 
 describe("NeonAuthGuard", () => {
-  let privateKey: KeyLike;
-  let roguePrivateKey: KeyLike;
+  let privateKey: CryptoKey;
+  let roguePrivateKey: CryptoKey;
   let verifier: TokenVerifier;
 
   beforeAll(async () => {
@@ -68,7 +68,7 @@ describe("NeonAuthGuard", () => {
       issuer?: string;
       activeOrganizationId?: string;
       expiresIn?: string;
-      key?: KeyLike;
+      key?: CryptoKey;
     } = {},
   ): Promise<string> {
     const payload: Record<string, unknown> = {};

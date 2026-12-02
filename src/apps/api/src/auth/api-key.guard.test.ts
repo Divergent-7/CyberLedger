@@ -2,8 +2,8 @@ import { describe, expect, it } from "bun:test";
 
 import { type ExecutionContext, UnauthorizedException } from "@nestjs/common";
 
-import { type ApiKeyHash, generateApiKey } from "./api-key.crypto";
-import { type ActiveApiKeyRecord, ApiKeyGuard, type ApiKeyLookup } from "./api-key.guard";
+import { type ApiKeyHash, generateApiKey } from "./api-key.crypto.js";
+import { type ActiveApiKeyRecord, ApiKeyGuard, type ApiKeyLookup } from "./api-key.guard.js";
 import {
   API_KEY_CACHE_TTL_SEC,
   API_KEY_INVALID_TTL_SEC,
@@ -11,7 +11,7 @@ import {
   type AuthenticatedRequest,
   type CachedApiKeyEntry,
   getAttachedApiKeyAuth,
-} from "./auth.types";
+} from "./auth.types.js";
 
 const ORG_ID = "22222222-2222-4222-8222-222222222222";
 const KEY_ID = "55555555-5555-4555-8555-555555555555";

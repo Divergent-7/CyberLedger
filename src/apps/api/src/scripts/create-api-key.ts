@@ -1,10 +1,13 @@
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { z } from "zod";
 
-import { generateApiKey } from "../auth/api-key.crypto";
-import { loadMonorepoEnv } from "../database/env";
-import * as schema from "../database/schema";
+import { generateApiKey } from "../auth/api-key.crypto.js";
+import { loadMonorepoEnv } from "../database/env.js";
+import * as schema from "../database/schema.js";
 
 export interface CreateApiKeyCliOptions {
   readonly organizationId: string;
@@ -167,7 +170,15 @@ async function runCli(argv: readonly string[]): Promise<void> {
   }
 }
 
-if (typeof require !== "undefined" && require.main === module) {
+function isDirectExecution(): boolean {
+  const entrypoint = process.argv[1];
+  if (!entrypoint) {
+    return false;
+  }
+  return import.meta.url === pathToFileURL(path.resolve(entrypoint)).href;
+}
+
+if (isDirectExecution()) {
   void runCli(process.argv.slice(2)).catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`Error: ${message}`);

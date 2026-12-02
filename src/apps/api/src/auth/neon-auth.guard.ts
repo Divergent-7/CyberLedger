@@ -11,18 +11,18 @@ import {
 } from "@nestjs/common";
 import { z } from "zod";
 
-import { attachUserAuth, type AuthenticatedRequest, extractSingleHeader } from "./auth.types";
+import { attachUserAuth, type AuthenticatedRequest, extractSingleHeader } from "./auth.types.js";
 import {
   AuthConfigurationError,
   NeonJwksVerifier,
   type TokenVerifier,
   type VerifiedJwtClaims,
-} from "./neon-jwks.verifier";
+} from "./neon-jwks.verifier.js";
 import {
   type OrgMembership,
   type OrgMembershipLookup,
   OrgMembershipService,
-} from "./org-membership.service";
+} from "./org-membership.service.js";
 
 const UuidSchema = z.string().uuid();
 const BEARER_HEADER_PATTERN = /^Bearer\s+(\S+)$/i;

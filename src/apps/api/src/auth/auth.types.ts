@@ -1,4 +1,4 @@
-import type { ApiKeyHash, ApiKeyPrefix } from "./api-key.crypto";
+import type { ApiKeyHash, ApiKeyPrefix } from "./api-key.crypto.js";
 
 export type OrgRole = "owner" | "admin" | "member" | (string & {});
 

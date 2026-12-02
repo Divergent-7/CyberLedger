@@ -1,14 +1,14 @@
 import { Injectable } from "@nestjs/common";
 
-import { RedisService } from "../redis/redis.service";
-import type { ApiKeyHash, ApiKeyPrefix } from "./api-key.crypto";
+import { RedisService } from "../redis/redis.service.js";
+import type { ApiKeyHash, ApiKeyPrefix } from "./api-key.crypto.js";
 import {
   API_KEY_TOUCH_TTL_SEC,
   type ApiKeyCache,
   apiKeyCacheKey,
   apiKeyTouchKey,
   type CachedApiKeyEntry,
-} from "./auth.types";
+} from "./auth.types.js";
 
 function parseCachedApiKeyEntry(raw: unknown): CachedApiKeyEntry | null {
   if (typeof raw !== "object" || raw === null || !("status" in raw)) {

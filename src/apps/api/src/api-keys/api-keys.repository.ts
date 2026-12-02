@@ -1,9 +1,9 @@
 import { Injectable } from "@nestjs/common";
 import { and, desc, eq, isNull } from "drizzle-orm";
 
-import type { ApiKeyHash, ApiKeyPrefix } from "../auth/api-key.crypto";
-import { DatabaseService } from "../database/database.service";
-import { apiKeys } from "../database/schema";
+import type { ApiKeyHash, ApiKeyPrefix } from "../auth/api-key.crypto.js";
+import { DatabaseService } from "../database/database.service.js";
+import { apiKeys } from "../database/schema.js";
 
 export interface ApiKeyMetadata {
   readonly id: string;

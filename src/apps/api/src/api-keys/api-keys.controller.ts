@@ -10,12 +10,12 @@ import {
   UseGuards,
 } from "@nestjs/common";
 
-import { CurrentUser } from "../auth/auth.decorators";
-import type { VerifiedUserAuth } from "../auth/auth.types";
-import { NeonAuthGuard } from "../auth/neon-auth.guard";
-import type { ApiKeyMetadata } from "./api-keys.repository";
-import { ApiKeysService, type CreatedApiKeyResponse } from "./api-keys.service";
-import { CreateApiKeySchema, parseOrThrowBadRequest, UuidSchema } from "./api-keys.validation";
+import { CurrentUser } from "../auth/auth.decorators.js";
+import type { VerifiedUserAuth } from "../auth/auth.types.js";
+import { NeonAuthGuard } from "../auth/neon-auth.guard.js";
+import type { ApiKeyMetadata } from "./api-keys.repository.js";
+import { ApiKeysService, type CreatedApiKeyResponse } from "./api-keys.service.js";
+import { CreateApiKeySchema, parseOrThrowBadRequest, UuidSchema } from "./api-keys.validation.js";
 
 @Controller("api/v1/api-keys")
 @UseGuards(NeonAuthGuard)

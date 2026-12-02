@@ -8,9 +8,14 @@ import {
 } from "@nestjs/common";
 import { and, eq, isNull } from "drizzle-orm";
 
-import { DatabaseService } from "../database/database.service";
-import { apiKeys } from "../database/schema";
-import { type ApiKeyHash, type ApiKeyPrefix, hashApiKey, parseRawApiKey } from "./api-key.crypto";
+import { DatabaseService } from "../database/database.service.js";
+import { apiKeys } from "../database/schema.js";
+import {
+  type ApiKeyHash,
+  type ApiKeyPrefix,
+  hashApiKey,
+  parseRawApiKey,
+} from "./api-key.crypto.js";
 import {
   API_KEY_CACHE_TTL_SEC,
   API_KEY_INVALID_TTL_SEC,
@@ -19,8 +24,8 @@ import {
   type AuthenticatedRequest,
   type CachedApiKeyEntry,
   extractSingleHeader,
-} from "./auth.types";
-import { RedisApiKeyCache } from "./redis-api-key.cache";
+} from "./auth.types.js";
+import { RedisApiKeyCache } from "./redis-api-key.cache.js";
 
 export interface ActiveApiKeyRecord {
   readonly id: string;

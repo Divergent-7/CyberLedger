@@ -2,7 +2,7 @@ import { Injectable } from "@nestjs/common";
 import { createRemoteJWKSet, type JWTPayload, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { z } from "zod";
 
-import { loadMonorepoEnv } from "../database/env";
+import { loadMonorepoEnv } from "../database/env.js";
 
 export interface VerifiedJwtClaims {
   readonly userId: string;

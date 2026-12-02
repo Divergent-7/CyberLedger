@@ -6,7 +6,7 @@ import {
   generateApiKey,
   hashApiKey,
   parseRawApiKey,
-} from "./api-key.crypto";
+} from "./api-key.crypto.js";
 
 describe("api-key.crypto", () => {
   it("generates a 72-char cl_live key with 16-char prefix and 64-char SHA-256 hash", () => {

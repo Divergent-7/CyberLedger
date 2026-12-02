@@ -6,7 +6,7 @@ import {
   getAttachedUserAuth,
   type VerifiedApiKeyAuth,
   type VerifiedUserAuth,
-} from "./auth.types";
+} from "./auth.types.js";
 
 export const CurrentUser = createParamDecorator(
   (_data: unknown, context: ExecutionContext): VerifiedUserAuth => {

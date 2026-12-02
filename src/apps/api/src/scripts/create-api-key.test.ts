@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { parseCreateApiKeyArgs } from "./create-api-key";
+import { parseCreateApiKeyArgs } from "./create-api-key.js";
 
 const VALID_ORG = "22222222-2222-4222-8222-222222222222";
 

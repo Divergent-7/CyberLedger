@@ -2,16 +2,16 @@ import { describe, expect, it } from "bun:test";
 
 import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
 
-import { type ApiKeyHash, hashApiKey, parseRawApiKey } from "../auth/api-key.crypto";
-import type { ApiKeyCache, CachedApiKeyEntry, VerifiedUserAuth } from "../auth/auth.types";
-import { ApiKeysController } from "./api-keys.controller";
+import { type ApiKeyHash, hashApiKey, parseRawApiKey } from "../auth/api-key.crypto.js";
+import type { ApiKeyCache, CachedApiKeyEntry, VerifiedUserAuth } from "../auth/auth.types.js";
+import { ApiKeysController } from "./api-keys.controller.js";
 import type {
   ApiKeyMetadata,
   ApiKeysRepository,
   CreateApiKeyInsert,
   RevocableApiKeyRecord,
-} from "./api-keys.repository";
-import { ApiKeysService } from "./api-keys.service";
+} from "./api-keys.repository.js";
+import { ApiKeysService } from "./api-keys.service.js";
 
 const ORG_A = "22222222-2222-4222-8222-222222222222";
 const ORG_B = "33333333-3333-4333-8333-333333333333";

@@ -1,13 +1,13 @@
 import { ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 
-import { type ApiKeyPrefix, generateApiKey, type RawApiKey } from "../auth/api-key.crypto";
-import type { ApiKeyCache, VerifiedUserAuth } from "../auth/auth.types";
-import { RedisApiKeyCache } from "../auth/redis-api-key.cache";
+import { type ApiKeyPrefix, generateApiKey, type RawApiKey } from "../auth/api-key.crypto.js";
+import type { ApiKeyCache, VerifiedUserAuth } from "../auth/auth.types.js";
+import { RedisApiKeyCache } from "../auth/redis-api-key.cache.js";
 import {
   type ApiKeyMetadata,
   type ApiKeysRepository,
   DrizzleApiKeysRepository,
-} from "./api-keys.repository";
+} from "./api-keys.repository.js";
 
 export interface CreatedApiKeyResponse {
   readonly id: string;
