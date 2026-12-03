@@ -31,3 +31,44 @@ jobs:
 
       - name: Run repository verification
         run: bun run verify
+
+  verify-cyber-agent:
+    name: Verify Python SOAR agent (services/cyber/agent)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate installer script syntax
+        run: bash -n services/cyber/scripts/install-agent.sh
+
+      - name: Run SOAR agent pytest suite
+        working-directory: services/cyber/agent
+        run: uv run --with pytest pytest -v
+
+  verify-ai-service:
+    name: Verify Python AI triage service (services/ai)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run AI triage pytest suite
+        working-directory: services/ai
+        run: uv run --with pytest pytest -v
