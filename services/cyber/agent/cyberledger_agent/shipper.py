@@ -1,0 +1,192 @@
+"""Local HTTP relay that wraps Fluent Bit JSON arrays into CyberLedger's /api/v1/ingest envelope."""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable
+
+from .config import AgentConfig
+
+logger = logging.getLogger(__name__)
+
+MAX_EVENTS_PER_BATCH = 500
+MAX_REQUEST_BYTES = 1_048_576
+SAFE_ENVELOPE_BYTES = 900_000
+VALID_LAYERS = frozenset({"firewall", "nginx", "custom_app", "linux_auth"})
+
+
+def normalize_fluent_records(raw_payload: object) -> list[dict[str, Any]]:
+    """Extract event objects from either a Fluent Bit JSON array or single JSON object."""
+    if isinstance(raw_payload, list):
+        records = [item for item in raw_payload if isinstance(item, dict)]
+    elif isinstance(raw_payload, dict):
+        if isinstance(raw_payload.get("events"), list):
+            records = [item for item in raw_payload["events"] if isinstance(item, dict)]
+        else:
+            records = [raw_payload]
+    else:
+        return []
+
+    cleaned: list[dict[str, Any]] = []
+    for record in records:
+        layer = record.get("source_layer")
+        if not isinstance(layer, str) or layer not in VALID_LAYERS:
+            continue
+        cleaned.append(record)
+    return cleaned
+
+
+def build_ingest_envelopes(
+    config: AgentConfig,
+    records: list[dict[str, Any]],
+    *,
+    max_events: int = MAX_EVENTS_PER_BATCH,
+    max_bytes: int = SAFE_ENVELOPE_BYTES,
+) -> list[bytes]:
+    """Chunk records into valid JSON-encoded POST /api/v1/ingest batch envelopes."""
+    if not records:
+        return []
+
+    base_envelope: dict[str, Any] = {
+        "hostname": config.hostname,
+        "host_key": config.host_key,
+        "agent_version": config.agent_version,
+    }
+    if config.host_ip:
+        base_envelope["host_ip"] = config.host_ip
+    if config.os_info:
+        base_envelope["os_info"] = config.os_info
+
+    envelopes: list[bytes] = []
+    current_chunk: list[dict[str, Any]] = []
+    current_size = 256
+
+    for record in records:
+        encoded_record = json.dumps(record, separators=(",", ":")).encode("utf-8")
+        if current_chunk and (
+            len(current_chunk) >= max_events or current_size + len(encoded_record) + 2 > max_bytes
+        ):
+            payload = {**base_envelope, "events": current_chunk}
+            envelopes.append(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+            current_chunk = []
+            current_size = 256
+
+        current_chunk.append(record)
+        current_size += len(encoded_record) + 2
+
+    if current_chunk:
+        payload = {**base_envelope, "events": current_chunk}
+        envelopes.append(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+
+    return envelopes
+
+
+def post_ingest_envelope(config: AgentConfig, body: bytes, *, timeout_s: float = 10.0) -> int:
+    """POST a single JSON envelope to /api/v1/ingest with x-api-key auth."""
+    url = f"{config.api_url}/api/v1/ingest"
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "x-api-key": config.api_key,
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        return int(resp.status)
+
+
+class FluentBitRelayServer:
+    """Loopback-only HTTP server bridging Fluent Bit out_http arrays to /api/v1/ingest."""
+
+    def __init__(
+        self,
+        config: AgentConfig,
+        *,
+        forwarder: Callable[[AgentConfig, bytes], int] = post_ingest_envelope,
+    ) -> None:
+        self.config = config
+        self._forwarder = forwarder
+        self._server = ThreadingHTTPServer(
+            (config.fluent_relay_host, config.fluent_relay_port),
+            self._build_handler(),
+        )
+        self._thread: threading.Thread | None = None
+
+    @property
+    def port(self) -> int:
+        return int(self._server.server_address[1])
+
+    def _build_handler(self) -> type[BaseHTTPRequestHandler]:
+        config = self.config
+        forwarder = self._forwarder
+
+        class RelayHandler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                if self.path not in ("/ingest", "/"):
+                    self.send_error(404, "Not Found")
+                    return
+
+                content_length = int(self.headers.get("Content-Length", "0"))
+                if content_length <= 0 or content_length > MAX_REQUEST_BYTES:
+                    self.send_error(413, "Payload empty or exceeds 1 MiB")
+                    return
+
+                raw = self.rfile.read(content_length)
+                try:
+                    decoded = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    self.send_error(400, "Invalid JSON payload")
+                    return
+
+                records = normalize_fluent_records(decoded)
+                if not records:
+                    self.send_response(202)
+                    self.end_headers()
+                    return
+
+                envelopes = build_ingest_envelopes(config, records)
+                try:
+                    for envelope in envelopes:
+                        forwarder(config, envelope)
+                except urllib.error.HTTPError as exc:
+                    logger.warning("Upstream /api/v1/ingest returned HTTP %s", exc.code)
+                    self.send_error(502, f"Upstream rejected batch ({exc.code})")
+                    return
+                except Exception as exc:
+                    logger.warning("Failed forwarding batch to /api/v1/ingest: %s", exc)
+                    self.send_error(503, "Upstream ingest unavailable")
+                    return
+
+                self.send_response(202)
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                logger.debug("fluent-relay: " + format, *args)
+
+        return RelayHandler
+
+    def start(self) -> None:
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            name="cyberledger-fluent-relay",
+            daemon=True,
+        )
+        self._thread.start()
+        logger.info(
+            "Fluent Bit batch relay listening on http://%s:%d/ingest",
+            self.config.fluent_relay_host,
+            self.port,
+        )
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)

@@ -1,0 +1,8 @@
+# Least-privilege sudoers policy for the CyberLedger SOAR responder agent.
+# Install with: install -m 0440 cyberledger-ufw.sudoers /etc/sudoers.d/cyberledger-ufw
+# Validate with: visudo -cf /etc/sudoers.d/cyberledger-ufw
+
+Defaults:cyberledger !requiretty
+cyberledger ALL=(root) NOPASSWD: /usr/sbin/ufw insert 1 deny from * comment cyberledger-soar
+cyberledger ALL=(root) NOPASSWD: /usr/sbin/ufw --force delete deny from *
+cyberledger ALL=(root) NOPASSWD: /usr/sbin/ufw status

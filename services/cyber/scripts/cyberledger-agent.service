@@ -1,0 +1,28 @@
+[Unit]
+Description=CyberLedger Zero-Inbound SOAR Responder Agent
+Documentation=https://github.com/Divergent-7/CyberLedger
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cyberledger
+Group=cyberledger
+EnvironmentFile=/etc/cyberledger/agent.env
+ExecStart=/opt/cyberledger-agent/.venv/bin/cyberledger-agent --enable-fluent-relay
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+
+# Filesystem & kernel hardening (sudo -n ufw requires NoNewPrivileges=no)
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+ReadOnlyPaths=/etc/cyberledger
+
+[Install]
+WantedBy=multi-user.target
