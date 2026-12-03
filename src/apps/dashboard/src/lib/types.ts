@@ -196,7 +196,7 @@ export interface ApiKeyMetadata {
 }
 
 export interface ApiCreatedKey extends ApiKeyMetadata {
-  key: string;
+  apiKey: string;
 }
 
 export type CustomFieldMappings = Partial<

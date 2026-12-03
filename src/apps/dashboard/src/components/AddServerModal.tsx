@@ -63,7 +63,7 @@ export const AddServerModal = memo(function AddServerModal({
     try {
       const result = await onCreateKey(trimmed);
       if (result) {
-        setCreatedKey(result.key);
+        setCreatedKey(result.apiKey);
       }
     } finally {
       setCreating(false);
