@@ -1,0 +1,129 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cyberledger}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cyberledger}
+      POSTGRES_DB: ${POSTGRES_DB:-cyberledger}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - cyberledger_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cyberledger} -d ${POSTGRES_DB:-cyberledger}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - cyberledger_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ai:
+    build:
+      context: ./services/ai
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "8000"
+      AI_INTERNAL_TOKEN: ${AI_INTERNAL_TOKEN:-local-dev-ai-token}
+      AI_STAGE2_THRESHOLD: ${AI_STAGE2_THRESHOLD:-75}
+      AI_LLM_BASE_URL: ${AI_LLM_BASE_URL:-}
+      AI_LLM_API_KEY: ${AI_LLM_API_KEY:-}
+      AI_LLM_MODEL: ${AI_LLM_MODEL:-gpt-4o-mini}
+      AI_LLM_TIMEOUT_S: ${AI_LLM_TIMEOUT_S:-3.0}
+    ports:
+      - "${AI_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: src/apps/api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      ai:
+        condition: service_healthy
+    environment:
+      PORT: "4000"
+      HOST: "0.0.0.0"
+      DATABASE_URL: ${DATABASE_URL:-postgres://cyberledger:cyberledger@postgres:5432/cyberledger}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      NEON_AUTH_BASE_URL: ${NEON_AUTH_BASE_URL:-}
+      NEON_AUTH_JWKS_URL: ${NEON_AUTH_JWKS_URL:-}
+    ports:
+      - "${API_PORT:-4000}:4000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "const r = await fetch('http://127.0.0.1:4000/health'); if (!r.ok) process.exit(1);",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    build:
+      context: .
+      dockerfile: src/apps/api/Dockerfile
+    command: ["bun", "src/apps/api/dist/worker.js"]
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      ai:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://cyberledger:cyberledger@postgres:5432/cyberledger}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      AI_SERVICE_URL: http://ai:8000
+      AI_INTERNAL_TOKEN: ${AI_INTERNAL_TOKEN:-local-dev-ai-token}
+      AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-5000}
+
+  # Optional dry-run SOAR responder agent (enable with: docker compose --profile agent up)
+  agent:
+    profiles: ["agent"]
+    build:
+      context: ./services/cyber/agent
+      dockerfile: Dockerfile
+    command: ["--dry-run", "--enable-fluent-relay"]
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      CYBERLEDGER_API_URL: http://api:4000
+      CYBERLEDGER_API_KEY: ${CYBERLEDGER_API_KEY:?Set CYBERLEDGER_API_KEY before starting the agent profile}
+      CYBERLEDGER_HOSTNAME: ${CYBERLEDGER_HOSTNAME:-compose-edge-01}
+      CYBERLEDGER_DRY_RUN: "true"
+
+volumes:
+  cyberledger_pgdata:
+  cyberledger_redisdata:

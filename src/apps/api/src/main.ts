@@ -14,7 +14,12 @@ async function bootstrap() {
     AppModule,
     new FastifyAdapter({ bodyLimit: INGEST_BODY_LIMIT_BYTES }),
   );
-  app.enableCors();
+  app.enableCors({
+    origin: true,
+    credentials: true,
+    methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "x-organization-id", "x-api-key"],
+  });
   app.enableShutdownHooks();
 
   const port = Number(process.env.PORT ?? 4000);

@@ -41,7 +41,7 @@ export const ApiKeysPanel = memo(function ApiKeysPanel({
 
   const handleCopy = async () => {
     if (!latestCreated) return;
-    await navigator.clipboard?.writeText(latestCreated.key).catch(() => null);
+    await navigator.clipboard?.writeText(latestCreated.apiKey).catch(() => null);
     setCopied(true);
   };
 
@@ -124,7 +124,7 @@ export const ApiKeysPanel = memo(function ApiKeysPanel({
           </div>
           <div className="border-line bg-canvas flex items-center justify-between gap-2 rounded border px-2.5 py-2">
             <code className="text-ink overflow-x-auto font-mono text-[12px] whitespace-nowrap">
-              {latestCreated.key}
+              {latestCreated.apiKey}
             </code>
             <button
               type="button"
