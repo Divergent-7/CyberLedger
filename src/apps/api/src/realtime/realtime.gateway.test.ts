@@ -187,7 +187,6 @@ describe("RealtimeGatewayService (Socket.io /dashboard & /agent)", () => {
     } as unknown as MitigationsService;
 
     const gateway = new RealtimeGatewayService(
-      undefined,
       neonAuthGuard,
       apiKeyGuard,
       database,
