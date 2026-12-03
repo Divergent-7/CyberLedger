@@ -112,7 +112,7 @@ export class ApiKeyGuard implements CanActivate {
 
     const record = await this.lookup.findActiveByHash(keyHash);
     if (!record) {
-      await this.cache.set(keyHash, { status: "invalid" }, API_KEY_INVALID_TTL_SEC);
+      this.cacheInBackground(keyHash, { status: "invalid" }, API_KEY_INVALID_TTL_SEC);
       throw new UnauthorizedException("Invalid API key");
     }
 
@@ -122,7 +122,7 @@ export class ApiKeyGuard implements CanActivate {
       organizationId: record.organizationId,
       keyPrefix: record.keyPrefix,
     };
-    await this.cache.set(keyHash, activeEntry, API_KEY_CACHE_TTL_SEC);
+    this.cacheInBackground(keyHash, activeEntry, API_KEY_CACHE_TTL_SEC);
 
     attachApiKeyAuth(request, {
       keyId: record.id,
@@ -131,6 +131,17 @@ export class ApiKeyGuard implements CanActivate {
     });
     this.scheduleTouch(record.id);
     return true;
+  }
+
+  private cacheInBackground(
+    keyHash: ApiKeyHash,
+    entry: CachedApiKeyEntry,
+    ttlSeconds: number,
+  ): void {
+    void this.cache.set(keyHash, entry, ttlSeconds).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Failed to populate API key cache: ${message}`);
+    });
   }
 
   private scheduleTouch(keyId: string): void {

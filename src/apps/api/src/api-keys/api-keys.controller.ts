@@ -9,13 +9,18 @@ import {
   Post,
   UseGuards,
 } from "@nestjs/common";
+import { z } from "zod";
 
 import { CurrentUser } from "../auth/auth.decorators.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { NeonAuthGuard } from "../auth/neon-auth.guard.js";
+import { ApiKeyNameSchema, parseOrThrowBadRequest, UuidSchema } from "../common/validation.js";
 import type { ApiKeyMetadata } from "./api-keys.repository.js";
 import { ApiKeysService, type CreatedApiKeyResponse } from "./api-keys.service.js";
-import { CreateApiKeySchema, parseOrThrowBadRequest, UuidSchema } from "./api-keys.validation.js";
+
+const CreateApiKeySchema = z.object({
+  name: ApiKeyNameSchema,
+});
 
 @Controller("api/v1/api-keys")
 @UseGuards(NeonAuthGuard)

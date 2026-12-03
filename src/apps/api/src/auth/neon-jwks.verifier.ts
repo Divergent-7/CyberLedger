@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { createRemoteJWKSet, type JWTPayload, jwtVerify, type JWTVerifyGetKey } from "jose";
-import { z } from "zod";
 
+import { UuidSchema } from "../common/validation.js";
 import { loadMonorepoEnv } from "../database/env.js";
 
 export interface VerifiedJwtClaims {
@@ -17,22 +17,33 @@ export class AuthConfigurationError extends Error {
   }
 }
 
+export class InvalidJwtClaimsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidJwtClaimsError";
+  }
+}
+
 export interface TokenVerifier {
   verify(token: string): Promise<VerifiedJwtClaims>;
 }
 
-const UuidSchema = z.string().uuid();
-
 export function deriveNeonIssuers(baseUrl: string): string[] {
   const normalizedBase = baseUrl.replace(/\/+$/, "");
-  const origin = new URL(normalizedBase).origin;
+  let parsed: URL;
+  try {
+    parsed = new URL(normalizedBase);
+  } catch {
+    throw new AuthConfigurationError("NEON_AUTH_BASE_URL must be a valid http:// or https:// URL.");
+  }
+  const origin = parsed.origin;
   return origin === normalizedBase ? [origin] : [origin, normalizedBase];
 }
 
 export function extractVerifiedJwtClaims(payload: JWTPayload): VerifiedJwtClaims {
   const parsedSub = UuidSchema.safeParse(payload.sub);
   if (!parsedSub.success) {
-    throw new Error("JWT subject (sub) must be a valid UUID");
+    throw new InvalidJwtClaimsError("JWT subject (sub) must be a valid UUID");
   }
 
   const rawEmail = payload.email;
@@ -92,7 +103,16 @@ export class NeonJwksVerifier implements TokenVerifier {
       );
     }
 
-    const remoteJwks = createRemoteJWKSet(new URL(jwksUrl));
+    let parsedJwksUrl: URL;
+    try {
+      parsedJwksUrl = new URL(jwksUrl);
+    } catch {
+      throw new AuthConfigurationError(
+        "NEON_AUTH_JWKS_URL must be a valid http:// or https:// URL.",
+      );
+    }
+
+    const remoteJwks = createRemoteJWKSet(parsedJwksUrl);
     const issuers = deriveNeonIssuers(baseUrl);
     this.verifier = createJwtVerifier(remoteJwks, issuers);
     return this.verifier;

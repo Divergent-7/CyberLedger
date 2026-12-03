@@ -1,23 +1,11 @@
 import { Injectable, Logger, type OnModuleDestroy } from "@nestjs/common";
-import type { ConnectionOptions } from "bullmq";
-import { Redis, type RedisOptions as IoRedisOptions } from "ioredis";
+import { Redis } from "ioredis";
 
 import { loadMonorepoEnv } from "../database/env.js";
 
 export type RedisHealthStatus = "ok" | "unconfigured" | "error";
 
-export interface ParsedRedisConnection {
-  host: string;
-  port: number;
-  username?: string;
-  password?: string;
-  db?: number;
-  tls?: { servername: string };
-  maxRetriesPerRequest: null;
-  enableReadyCheck: false;
-}
-
-export function parseRedisConnectionOptions(redisUrl: string): ParsedRedisConnection {
+export function validateRedisUrl(redisUrl: string): string {
   let parsed: URL;
   try {
     parsed = new URL(redisUrl);
@@ -35,48 +23,7 @@ export function parseRedisConnectionOptions(redisUrl: string): ParsedRedisConnec
     throw new Error("Invalid REDIS_URL: hostname is required.");
   }
 
-  let port = 6379;
-  if (parsed.port) {
-    const parsedPort = Number(parsed.port);
-    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-      throw new Error(`Invalid REDIS_URL port "${parsed.port}".`);
-    }
-    port = parsedPort;
-  }
-
-  let db: number | undefined;
-  const rawDb = parsed.pathname.replace(/^\/+/, "");
-  if (rawDb.length > 0) {
-    if (!/^\d+$/.test(rawDb)) {
-      throw new Error(`Invalid REDIS_URL database index "${rawDb}".`);
-    }
-    db = Number(rawDb);
-  }
-
-  const options: ParsedRedisConnection = {
-    host: parsed.hostname,
-    port,
-    maxRetriesPerRequest: null,
-    enableReadyCheck: false,
-  };
-
-  if (parsed.username) {
-    options.username = decodeURIComponent(parsed.username);
-  }
-
-  if (parsed.password) {
-    options.password = decodeURIComponent(parsed.password);
-  }
-
-  if (db !== undefined) {
-    options.db = db;
-  }
-
-  if (parsed.protocol === "rediss:") {
-    options.tls = { servername: parsed.hostname };
-  }
-
-  return options;
+  return redisUrl;
 }
 
 @Injectable()
@@ -88,7 +35,7 @@ export class RedisService implements OnModuleDestroy {
   constructor() {
     loadMonorepoEnv("REDIS_URL");
     const raw = process.env.REDIS_URL?.trim();
-    this.redisUrl = raw && raw.length > 0 ? raw : null;
+    this.redisUrl = raw && raw.length > 0 ? validateRedisUrl(raw) : null;
   }
 
   isConfigured(): boolean {
@@ -101,13 +48,12 @@ export class RedisService implements OnModuleDestroy {
     }
 
     if (!this.client) {
-      const options: IoRedisOptions = {
-        ...parseRedisConnectionOptions(this.redisUrl),
+      const client = new Redis(this.redisUrl, {
         maxRetriesPerRequest: 1,
+        enableReadyCheck: false,
         connectTimeout: 3_000,
         commandTimeout: 2_000,
-      };
-      const client = new Redis(options);
+      });
       client.on("error", (error: Error) => {
         this.logger.warn(`Redis client error: ${error.message}`);
       });
@@ -115,14 +61,6 @@ export class RedisService implements OnModuleDestroy {
     }
 
     return this.client;
-  }
-
-  getBullMqConnection(): ConnectionOptions {
-    if (!this.redisUrl) {
-      throw new Error("REDIS_URL is not set. Configure REDIS_URL before using BullMQ queues.");
-    }
-
-    return parseRedisConnectionOptions(this.redisUrl);
   }
 
   async ping(): Promise<RedisHealthStatus> {

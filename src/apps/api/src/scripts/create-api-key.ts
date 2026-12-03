@@ -1,11 +1,14 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 
+import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { z } from "zod";
 
 import { generateApiKey } from "../auth/api-key.crypto.js";
+import { ApiKeyNameSchema, UuidSchema } from "../common/validation.js";
 import { loadMonorepoEnv } from "../database/env.js";
 import * as schema from "../database/schema.js";
 
@@ -16,76 +19,35 @@ export interface CreateApiKeyCliOptions {
 }
 
 const CliOptionsSchema = z.object({
-  organizationId: z.string().uuid("--org must be a valid UUID"),
-  name: z
-    .string()
-    .trim()
-    .min(1, "--name must not be empty")
-    .max(120, "--name must be at most 120 characters"),
+  organizationId: UuidSchema,
+  name: ApiKeyNameSchema,
   json: z.boolean(),
 });
 
 export function parseCreateApiKeyArgs(argv: readonly string[]): CreateApiKeyCliOptions {
-  let org: string | undefined;
-  let name: string | undefined;
-  let json = false;
+  const { values } = parseArgs({
+    args: [...argv],
+    options: {
+      org: { type: "string" },
+      name: { type: "string" },
+      json: { type: "boolean", default: false },
+    },
+    strict: true,
+    allowPositionals: false,
+  });
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) {
-      continue;
-    }
-
-    if (arg === "--json") {
-      json = true;
-      continue;
-    }
-
-    if (arg === "--org") {
-      const value = argv[i + 1];
-      if (!value || value.startsWith("--")) {
-        throw new Error("Missing value for --org");
-      }
-      org = value;
-      i += 1;
-      continue;
-    }
-
-    if (arg.startsWith("--org=")) {
-      org = arg.slice("--org=".length);
-      continue;
-    }
-
-    if (arg === "--name") {
-      const value = argv[i + 1];
-      if (!value || value.startsWith("--")) {
-        throw new Error("Missing value for --name");
-      }
-      name = value;
-      i += 1;
-      continue;
-    }
-
-    if (arg.startsWith("--name=")) {
-      name = arg.slice("--name=".length);
-      continue;
-    }
-
-    throw new Error(`Unknown argument: ${arg}`);
-  }
-
-  if (org === undefined) {
+  if (values.org === undefined) {
     throw new Error("Missing required flag: --org <uuid>");
   }
 
-  if (name === undefined) {
+  if (values.name === undefined) {
     throw new Error("Missing required flag: --name <string>");
   }
 
   const parsed = CliOptionsSchema.safeParse({
-    organizationId: org,
-    name,
-    json,
+    organizationId: values.org,
+    name: values.name,
+    json: values.json,
   });
 
   if (!parsed.success) {
@@ -115,8 +77,14 @@ async function runCli(argv: readonly string[]): Promise<void> {
 
   try {
     const db = drizzle(pool, { schema });
-    const generated = generateApiKey();
+    const orgCheck = await db.execute(
+      sql`SELECT 1 FROM neon_auth.organization WHERE id = ${options.organizationId} LIMIT 1`,
+    );
+    if (orgCheck.rows.length === 0) {
+      throw new Error(`Organization ${options.organizationId} does not exist`);
+    }
 
+    const generated = generateApiKey();
     const [inserted] = await db
       .insert(schema.apiKeys)
       .values({

@@ -7,13 +7,16 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
-import { z } from "zod";
+import { errors as joseErrors } from "jose";
 
+import { UuidSchema } from "../common/validation.js";
 import { attachUserAuth, type AuthenticatedRequest, extractSingleHeader } from "./auth.types.js";
 import {
   AuthConfigurationError,
+  InvalidJwtClaimsError,
   NeonJwksVerifier,
   type TokenVerifier,
   type VerifiedJwtClaims,
@@ -24,7 +27,6 @@ import {
   OrgMembershipService,
 } from "./org-membership.service.js";
 
-const UuidSchema = z.string().uuid();
 const BEARER_HEADER_PATTERN = /^Bearer\s+(\S+)$/i;
 
 function extractBearerToken(authorizationHeader: string | null): string | null {
@@ -59,6 +61,15 @@ export class NeonAuthGuard implements CanActivate {
       if (error instanceof AuthConfigurationError) {
         this.logger.error(error.message);
         throw new InternalServerErrorException("Authentication service is not configured");
+      }
+      if (
+        error instanceof joseErrors.JWKSTimeout ||
+        error instanceof joseErrors.JWKSInvalid ||
+        (!(error instanceof joseErrors.JOSEError) && !(error instanceof InvalidJwtClaimsError))
+      ) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.error(`JWKS verification unavailable: ${message}`);
+        throw new ServiceUnavailableException("Authentication service unavailable");
       }
       throw new UnauthorizedException("Invalid or expired token");
     }
