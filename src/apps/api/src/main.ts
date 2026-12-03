@@ -4,9 +4,11 @@ import { Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 
-import { AppModule } from "./app.module";
+import { AppModule } from "./app.module.js";
+import { loadMonorepoEnv } from "./database/env.js";
 
 async function bootstrap() {
+  loadMonorepoEnv();
   const app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter());
   app.enableCors();
   app.enableShutdownHooks();

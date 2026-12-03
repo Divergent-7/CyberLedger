@@ -2,14 +2,16 @@
   "name": "@cyberledger/api",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
     "dev": "bun --watch src/main.ts",
+    "keys:create": "bun src/scripts/create-api-key.ts",
     "start": "node dist/main.js"
   },
   "dependencies": {
@@ -17,11 +19,15 @@
     "@nestjs/core": "^11.1.0",
     "@nestjs/platform-fastify": "^11.1.0",
     "drizzle-orm": "^0.45.4",
+    "ioredis": "^6.1.1",
+    "jose": "^6.2.19",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.2"
+    "rxjs": "^7.8.2",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/bun": "^1.4.5",
     "@types/node": "^22.0.0",
     "@types/pg": "^8.23.1",
     "drizzle-kit": "^0.31.11",

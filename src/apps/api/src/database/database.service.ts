@@ -2,8 +2,8 @@ import { Injectable, type OnModuleDestroy } from "@nestjs/common";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 
-import { loadMonorepoEnv } from "./env";
-import * as schema from "./schema";
+import { loadMonorepoEnv } from "./env.js";
+import * as schema from "./schema.js";
 
 export type DrizzleDb = NodePgDatabase<typeof schema>;
 

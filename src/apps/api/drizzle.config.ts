@@ -1,6 +1,6 @@
 import { defineConfig } from "drizzle-kit";
 
-import { loadMonorepoEnv } from "./src/database/env";
+import { loadMonorepoEnv } from "./src/database/env.js";
 
 // Use the direct (unpooled) Neon connection string for schema migrations.
 loadMonorepoEnv("DATABASE_URL_UNPOOLED");

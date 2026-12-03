@@ -1,7 +1,8 @@
 import { Controller, Get, ServiceUnavailableException } from "@nestjs/common";
 import { sql } from "drizzle-orm";
 
-import { DatabaseService } from "../database/database.service";
+import { DatabaseService } from "../database/database.service.js";
+import { RedisService } from "../redis/redis.service.js";
 
 interface HealthRow extends Record<string, unknown> {
   server_time: Date | string;
@@ -11,27 +12,19 @@ interface HealthRow extends Record<string, unknown> {
 
 @Controller("health")
 export class HealthController {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly redis: RedisService,
+  ) {}
 
   @Get()
   async getHealth() {
+    let row: HealthRow | undefined;
     try {
       const result = await this.database.db.execute<HealthRow>(
         sql`SELECT now() AS server_time, current_database() AS database, version() AS version`,
       );
-      const row = result.rows[0];
-      const serverTime =
-        row?.server_time instanceof Date
-          ? row.server_time.toISOString()
-          : (row?.server_time ?? null);
-
-      return {
-        status: "ok",
-        database: row?.database ?? null,
-        serverTime,
-        postgresVersion: row?.version ?? null,
-        branch: process.env.NEON_BRANCH ?? null,
-      };
+      row = result.rows[0];
     } catch (error) {
       console.error("Database health check failed:", error);
       throw new ServiceUnavailableException({
@@ -39,5 +32,26 @@ export class HealthController {
         message: "Database connection failed",
       });
     }
+
+    const redisStatus = await this.redis.ping();
+    if (redisStatus === "error") {
+      throw new ServiceUnavailableException({
+        status: "error",
+        message: "Redis connection failed",
+        redis: redisStatus,
+      });
+    }
+
+    const serverTime =
+      row?.server_time instanceof Date ? row.server_time.toISOString() : (row?.server_time ?? null);
+
+    return {
+      status: "ok",
+      database: row?.database ?? null,
+      serverTime,
+      postgresVersion: row?.version ?? null,
+      branch: process.env.NEON_BRANCH ?? null,
+      redis: redisStatus,
+    };
   }
 }
