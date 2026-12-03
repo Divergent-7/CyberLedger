@@ -24,10 +24,6 @@ export class InvalidJwtClaimsError extends Error {
   }
 }
 
-export interface TokenVerifier {
-  verify(token: string): Promise<VerifiedJwtClaims>;
-}
-
 export function deriveNeonIssuers(baseUrl: string): string[] {
   const normalizedBase = baseUrl.replace(/\/+$/, "");
   let parsed: URL;
@@ -60,38 +56,32 @@ export function extractVerifiedJwtClaims(payload: JWTPayload): VerifiedJwtClaims
   };
 }
 
-export function createJwtVerifier(
-  keySet: JWTVerifyGetKey,
-  expectedIssuers: readonly string[],
-): TokenVerifier {
-  const issuers = [...expectedIssuers];
-
-  return {
-    async verify(token: string): Promise<VerifiedJwtClaims> {
-      const { payload } = await jwtVerify(token, keySet, {
-        issuer: issuers,
-      });
-      return extractVerifiedJwtClaims(payload);
-    },
-  };
-}
-
 @Injectable()
-export class NeonJwksVerifier implements TokenVerifier {
-  private verifier: TokenVerifier | null = null;
+export class NeonJwksVerifier {
+  private keySet: JWTVerifyGetKey | null = null;
+  private issuers: string[] | null = null;
 
   constructor() {
     loadMonorepoEnv("NEON_AUTH_JWKS_URL");
     loadMonorepoEnv("NEON_AUTH_BASE_URL");
   }
 
-  async verify(token: string): Promise<VerifiedJwtClaims> {
-    return this.getVerifier().verify(token);
+  static fromKeySet(keySet: JWTVerifyGetKey, expectedIssuers: readonly string[]): NeonJwksVerifier {
+    const verifier = new NeonJwksVerifier();
+    verifier.keySet = keySet;
+    verifier.issuers = [...expectedIssuers];
+    return verifier;
   }
 
-  private getVerifier(): TokenVerifier {
-    if (this.verifier) {
-      return this.verifier;
+  async verify(token: string): Promise<VerifiedJwtClaims> {
+    const { keySet, issuers } = this.resolveConfig();
+    const { payload } = await jwtVerify(token, keySet, { issuer: issuers });
+    return extractVerifiedJwtClaims(payload);
+  }
+
+  private resolveConfig(): { keySet: JWTVerifyGetKey; issuers: string[] } {
+    if (this.keySet && this.issuers) {
+      return { keySet: this.keySet, issuers: this.issuers };
     }
 
     const jwksUrl = process.env.NEON_AUTH_JWKS_URL?.trim();
@@ -112,9 +102,8 @@ export class NeonJwksVerifier implements TokenVerifier {
       );
     }
 
-    const remoteJwks = createRemoteJWKSet(parsedJwksUrl);
-    const issuers = deriveNeonIssuers(baseUrl);
-    this.verifier = createJwtVerifier(remoteJwks, issuers);
-    return this.verifier;
+    this.keySet = createRemoteJWKSet(parsedJwksUrl);
+    this.issuers = deriveNeonIssuers(baseUrl);
+    return { keySet: this.keySet, issuers: this.issuers };
   }
 }

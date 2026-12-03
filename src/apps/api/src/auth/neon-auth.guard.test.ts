@@ -9,15 +9,14 @@ import {
 } from "@nestjs/common";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 
-import { type AuthenticatedRequest, getAttachedUserAuth } from "./auth.types.js";
+import type { AuthenticatedRequest } from "./auth.types.js";
 import { NeonAuthGuard } from "./neon-auth.guard.js";
 import {
   AuthConfigurationError,
-  createJwtVerifier,
   deriveNeonIssuers,
-  type TokenVerifier,
+  NeonJwksVerifier,
 } from "./neon-jwks.verifier.js";
-import type { OrgMembership, OrgMembershipLookup } from "./org-membership.service.js";
+import type { OrgMembership, OrgMembershipService } from "./org-membership.service.js";
 
 const NEON_BASE_URL = "https://ep-test-123.neonauth.us-east-1.aws.neon.tech/neondb/auth";
 const NEON_ORIGIN = "https://ep-test-123.neonauth.us-east-1.aws.neon.tech";
@@ -34,18 +33,18 @@ function createHttpContext(request: AuthenticatedRequest): ExecutionContext {
   } as unknown as ExecutionContext;
 }
 
-function createMembershipLookup(rows: OrgMembership[]): OrgMembershipLookup {
+function createMembershipService(rows: OrgMembership[]): OrgMembershipService {
   return {
-    findMembership: (_userId, organizationId) =>
+    findMembership: (_userId: string, organizationId: string) =>
       Promise.resolve(rows.find((row) => row.organizationId === organizationId) ?? null),
     listMemberships: () => Promise.resolve([...rows]),
-  };
+  } as unknown as OrgMembershipService;
 }
 
 describe("NeonAuthGuard", () => {
   let privateKey: CryptoKey;
   let roguePrivateKey: CryptoKey;
-  let verifier: TokenVerifier;
+  let verifier: NeonJwksVerifier;
 
   beforeAll(async () => {
     const primary = await generateKeyPair("EdDSA");
@@ -58,7 +57,7 @@ describe("NeonAuthGuard", () => {
     publicJwk.alg = "EdDSA";
 
     const jwks = createLocalJWKSet({ keys: [publicJwk] });
-    verifier = createJwtVerifier(jwks, deriveNeonIssuers(NEON_BASE_URL));
+    verifier = NeonJwksVerifier.fromKeySet(jwks, deriveNeonIssuers(NEON_BASE_URL));
   });
 
   async function signToken(
@@ -103,7 +102,7 @@ describe("NeonAuthGuard", () => {
     const token = await signToken({ email: "alice@example.com", issuer: NEON_ORIGIN });
     const guard = new NeonAuthGuard(
       verifier,
-      createMembershipLookup([
+      createMembershipService([
         { organizationId: ORG_A, role: "owner" },
         { organizationId: ORG_B, role: "member" },
       ]),
@@ -118,7 +117,7 @@ describe("NeonAuthGuard", () => {
     const allowed = await guard.canActivate(createHttpContext(request));
 
     expect(allowed).toBe(true);
-    expect(getAttachedUserAuth(request)).toEqual({
+    expect(request.cyberledgerUser).toEqual({
       userId: USER_ID,
       email: "alice@example.com",
       organizationId: ORG_A,
@@ -134,7 +133,7 @@ describe("NeonAuthGuard", () => {
     });
     const guard = new NeonAuthGuard(
       verifier,
-      createMembershipLookup([
+      createMembershipService([
         { organizationId: ORG_A, role: "owner" },
         { organizationId: ORG_B, role: "admin" },
       ]),
@@ -146,7 +145,7 @@ describe("NeonAuthGuard", () => {
     const allowed = await guard.canActivate(createHttpContext(request));
 
     expect(allowed).toBe(true);
-    expect(getAttachedUserAuth(request)).toEqual({
+    expect(request.cyberledgerUser).toEqual({
       userId: USER_ID,
       email: "bob@example.com",
       organizationId: ORG_B,
@@ -158,7 +157,7 @@ describe("NeonAuthGuard", () => {
     const token = await signToken();
     const guard = new NeonAuthGuard(
       verifier,
-      createMembershipLookup([{ organizationId: ORG_A, role: "member" }]),
+      createMembershipService([{ organizationId: ORG_A, role: "member" }]),
     );
     const request: AuthenticatedRequest = {
       headers: { authorization: `Bearer ${token}` },
@@ -167,7 +166,7 @@ describe("NeonAuthGuard", () => {
     const allowed = await guard.canActivate(createHttpContext(request));
 
     expect(allowed).toBe(true);
-    expect(getAttachedUserAuth(request)).toEqual({
+    expect(request.cyberledgerUser).toEqual({
       userId: USER_ID,
       email: null,
       organizationId: ORG_A,
@@ -179,7 +178,7 @@ describe("NeonAuthGuard", () => {
     const token = await signToken();
     const guard = new NeonAuthGuard(
       verifier,
-      createMembershipLookup([
+      createMembershipService([
         { organizationId: ORG_A, role: "owner" },
         { organizationId: ORG_B, role: "member" },
       ]),
@@ -195,7 +194,7 @@ describe("NeonAuthGuard", () => {
 
   it("throws 403 when a user has no organization memberships", async () => {
     const token = await signToken();
-    const guard = new NeonAuthGuard(verifier, createMembershipLookup([]));
+    const guard = new NeonAuthGuard(verifier, createMembershipService([]));
     const request: AuthenticatedRequest = {
       headers: { authorization: `Bearer ${token}` },
     };
@@ -209,7 +208,7 @@ describe("NeonAuthGuard", () => {
     const token = await signToken();
     const guard = new NeonAuthGuard(
       verifier,
-      createMembershipLookup([{ organizationId: ORG_A, role: "owner" }]),
+      createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
     );
     const request: AuthenticatedRequest = {
       headers: {
@@ -227,7 +226,7 @@ describe("NeonAuthGuard", () => {
     const token = await signToken();
     const guard = new NeonAuthGuard(
       verifier,
-      createMembershipLookup([{ organizationId: ORG_A, role: "owner" }]),
+      createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
     );
     const request: AuthenticatedRequest = {
       headers: {
@@ -244,7 +243,7 @@ describe("NeonAuthGuard", () => {
   it("throws 401 when Authorization header is missing or malformed", async () => {
     const guard = new NeonAuthGuard(
       verifier,
-      createMembershipLookup([{ organizationId: ORG_A, role: "owner" }]),
+      createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
     );
 
     await expect(guard.canActivate(createHttpContext({ headers: {} }))).rejects.toBeInstanceOf(
@@ -259,7 +258,7 @@ describe("NeonAuthGuard", () => {
   it("throws 401 for expired tokens, bad signatures, wrong issuers, and non-UUID subjects", async () => {
     const guard = new NeonAuthGuard(
       verifier,
-      createMembershipLookup([{ organizationId: ORG_A, role: "owner" }]),
+      createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
     );
 
     const expired = await signToken({ expiresIn: "-1m" });
@@ -278,12 +277,12 @@ describe("NeonAuthGuard", () => {
   });
 
   it("throws 500 instead of 401 when auth verifier configuration is missing", async () => {
-    const misconfiguredVerifier: TokenVerifier = {
+    const misconfiguredVerifier = {
       verify: () => Promise.reject(new AuthConfigurationError("NEON_AUTH_JWKS_URL missing")),
-    };
+    } as unknown as NeonJwksVerifier;
     const guard = new NeonAuthGuard(
       misconfiguredVerifier,
-      createMembershipLookup([{ organizationId: ORG_A, role: "owner" }]),
+      createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
     );
 
     const request: AuthenticatedRequest = {

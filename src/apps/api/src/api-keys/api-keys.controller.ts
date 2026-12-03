@@ -15,8 +15,11 @@ import { CurrentUser } from "../auth/auth.decorators.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { NeonAuthGuard } from "../auth/neon-auth.guard.js";
 import { ApiKeyNameSchema, parseOrThrowBadRequest, UuidSchema } from "../common/validation.js";
-import type { ApiKeyMetadata } from "./api-keys.repository.js";
-import { ApiKeysService, type CreatedApiKeyResponse } from "./api-keys.service.js";
+import {
+  type ApiKeyMetadata,
+  ApiKeysService,
+  type CreatedApiKeyResponse,
+} from "./api-keys.service.js";
 
 const CreateApiKeySchema = z.object({
   name: ApiKeyNameSchema,
@@ -29,7 +32,7 @@ export class ApiKeysController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  create(
+  async create(
     @CurrentUser() auth: VerifiedUserAuth,
     @Body() body: unknown,
   ): Promise<CreatedApiKeyResponse> {
@@ -44,7 +47,7 @@ export class ApiKeysController {
   }
 
   @Delete(":id")
-  revoke(
+  async revoke(
     @CurrentUser() auth: VerifiedUserAuth,
     @Param("id") rawId: string,
   ): Promise<ApiKeyMetadata> {

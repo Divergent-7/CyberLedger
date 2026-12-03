@@ -9,18 +9,13 @@ export interface OrgMembership {
   readonly role: OrgRole;
 }
 
-export interface OrgMembershipLookup {
-  findMembership(userId: string, organizationId: string): Promise<OrgMembership | null>;
-  listMemberships(userId: string): Promise<OrgMembership[]>;
-}
-
 interface MembershipRow extends Record<string, unknown> {
   organization_id: string;
   role: string;
 }
 
 @Injectable()
-export class OrgMembershipService implements OrgMembershipLookup {
+export class OrgMembershipService {
   constructor(private readonly database: DatabaseService) {}
 
   async findMembership(userId: string, organizationId: string): Promise<OrgMembership | null> {
@@ -40,7 +35,7 @@ export class OrgMembershipService implements OrgMembershipLookup {
 
   async listMemberships(userId: string): Promise<OrgMembership[]> {
     const result = await this.database.db.execute<MembershipRow>(
-      sql`SELECT "organizationId" AS organization_id, role FROM neon_auth.member WHERE "userId" = ${userId}`,
+      sql`SELECT "organizationId" AS organization_id, role FROM neon_auth.member WHERE "userId" = ${userId} LIMIT 2`,
     );
 
     return result.rows.map((row) => ({

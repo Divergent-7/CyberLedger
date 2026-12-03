@@ -2,13 +2,29 @@ import { Injectable } from "@nestjs/common";
 
 import { RedisService } from "../redis/redis.service.js";
 import type { ApiKeyHash, ApiKeyPrefix } from "./api-key.crypto.js";
-import {
-  API_KEY_TOUCH_TTL_SEC,
-  type ApiKeyCache,
-  apiKeyCacheKey,
-  apiKeyTouchKey,
-  type CachedApiKeyEntry,
-} from "./auth.types.js";
+
+export const API_KEY_CACHE_TTL_SEC = 60;
+export const API_KEY_INVALID_TTL_SEC = 15;
+export const API_KEY_TOUCH_TTL_SEC = 300;
+
+export type CachedApiKeyEntry =
+  | {
+      readonly status: "active";
+      readonly keyId: string;
+      readonly organizationId: string;
+      readonly keyPrefix: ApiKeyPrefix;
+    }
+  | {
+      readonly status: "invalid";
+    };
+
+function apiKeyCacheKey(keyHash: ApiKeyHash): string {
+  return `apikey:${keyHash}`;
+}
+
+function apiKeyTouchKey(keyId: string): string {
+  return `apikey:touch:${keyId}`;
+}
 
 function parseCachedApiKeyEntry(raw: unknown): CachedApiKeyEntry | null {
   if (typeof raw !== "object" || raw === null || !("status" in raw)) {
@@ -38,7 +54,7 @@ function parseCachedApiKeyEntry(raw: unknown): CachedApiKeyEntry | null {
 }
 
 @Injectable()
-export class RedisApiKeyCache implements ApiKeyCache {
+export class RedisApiKeyCache {
   constructor(private readonly redis: RedisService) {}
 
   async get(keyHash: ApiKeyHash): Promise<CachedApiKeyEntry | null> {

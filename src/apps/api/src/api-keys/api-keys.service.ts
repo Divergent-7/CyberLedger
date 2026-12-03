@@ -1,13 +1,20 @@
-import { ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { and, desc, eq, sql } from "drizzle-orm";
 
-import { type ApiKeyPrefix, generateApiKey, type RawApiKey } from "../auth/api-key.crypto.js";
-import type { ApiKeyCache, VerifiedUserAuth } from "../auth/auth.types.js";
-import { RedisApiKeyCache } from "../auth/redis-api-key.cache.js";
 import {
-  type ApiKeyMetadata,
-  type ApiKeysRepository,
-  DrizzleApiKeysRepository,
-} from "./api-keys.repository.js";
+  type ApiKeyHash,
+  type ApiKeyPrefix,
+  generateApiKey,
+  type RawApiKey,
+} from "../auth/api-key.crypto.js";
+import type { VerifiedUserAuth } from "../auth/auth.types.js";
+import { RedisApiKeyCache } from "../auth/redis-api-key.cache.js";
+import { DatabaseService } from "../database/database.service.js";
+import { type ApiKeyRow, apiKeys } from "../database/schema.js";
+
+export type ApiKeyMetadata = Omit<ApiKeyRow, "keyHash" | "keyPrefix"> & {
+  readonly keyPrefix: ApiKeyPrefix;
+};
 
 export interface CreatedApiKeyResponse {
   readonly id: string;
@@ -21,6 +28,17 @@ export interface CreatedApiKeyResponse {
 
 const API_KEY_ADMIN_ROLES = new Set<string>(["owner", "admin"]);
 
+const SAFE_API_KEY_COLUMNS = {
+  id: apiKeys.id,
+  organizationId: apiKeys.organizationId,
+  name: apiKeys.name,
+  keyPrefix: apiKeys.keyPrefix,
+  lastUsedAt: apiKeys.lastUsedAt,
+  revokedAt: apiKeys.revokedAt,
+  createdBy: apiKeys.createdBy,
+  createdAt: apiKeys.createdAt,
+};
+
 function assertCanManageApiKeys(auth: VerifiedUserAuth): void {
   if (!API_KEY_ADMIN_ROLES.has(auth.role)) {
     throw new ForbiddenException("Only organization owners and admins can manage API keys");
@@ -30,27 +48,34 @@ function assertCanManageApiKeys(auth: VerifiedUserAuth): void {
 @Injectable()
 export class ApiKeysService {
   constructor(
-    @Inject(DrizzleApiKeysRepository) private readonly repository: ApiKeysRepository,
-    @Inject(RedisApiKeyCache) private readonly cache: ApiKeyCache,
+    private readonly database: DatabaseService,
+    private readonly cache: RedisApiKeyCache,
   ) {}
 
   async create(auth: VerifiedUserAuth, name: string): Promise<CreatedApiKeyResponse> {
     assertCanManageApiKeys(auth);
 
     const generated = generateApiKey();
-    const inserted = await this.repository.insert({
-      organizationId: auth.organizationId,
-      name,
-      keyPrefix: generated.keyPrefix,
-      keyHash: generated.keyHash,
-      createdBy: auth.userId,
-    });
+    const [inserted] = await this.database.db
+      .insert(apiKeys)
+      .values({
+        organizationId: auth.organizationId,
+        name,
+        keyPrefix: generated.keyPrefix,
+        keyHash: generated.keyHash,
+        createdBy: auth.userId,
+      })
+      .returning(SAFE_API_KEY_COLUMNS);
+
+    if (!inserted) {
+      throw new Error("Failed to insert API key");
+    }
 
     return {
       id: inserted.id,
       organizationId: inserted.organizationId,
       name: inserted.name,
-      keyPrefix: inserted.keyPrefix,
+      keyPrefix: inserted.keyPrefix as ApiKeyPrefix,
       apiKey: generated.rawKey,
       createdBy: inserted.createdBy,
       createdAt: inserted.createdAt,
@@ -58,33 +83,33 @@ export class ApiKeysService {
   }
 
   async list(organizationId: string): Promise<ApiKeyMetadata[]> {
-    return this.repository.listByOrganization(organizationId);
+    const rows = await this.database.db
+      .select(SAFE_API_KEY_COLUMNS)
+      .from(apiKeys)
+      .where(eq(apiKeys.organizationId, organizationId))
+      .orderBy(desc(apiKeys.createdAt));
+
+    return rows.map((row) => ({ ...row, keyPrefix: row.keyPrefix as ApiKeyPrefix }));
   }
 
   async revoke(auth: VerifiedUserAuth, id: string): Promise<ApiKeyMetadata> {
     assertCanManageApiKeys(auth);
 
-    const existing = await this.repository.findByIdForOrg(id, auth.organizationId);
-    if (!existing) {
+    const [row] = await this.database.db
+      .update(apiKeys)
+      .set({ revokedAt: sql`COALESCE(${apiKeys.revokedAt}, NOW())` })
+      .where(and(eq(apiKeys.id, id), eq(apiKeys.organizationId, auth.organizationId)))
+      .returning({
+        ...SAFE_API_KEY_COLUMNS,
+        keyHash: apiKeys.keyHash,
+      });
+
+    if (!row) {
       throw new NotFoundException("API key not found");
     }
 
-    if (existing.metadata.revokedAt !== null) {
-      await this.cache.del(existing.keyHash);
-      return existing.metadata;
-    }
-
-    const revoked = await this.repository.markRevoked(id, auth.organizationId, new Date());
-    await this.cache.del(existing.keyHash);
-
-    if (revoked) {
-      return revoked;
-    }
-
-    const latest = await this.repository.findByIdForOrg(id, auth.organizationId);
-    if (!latest) {
-      throw new NotFoundException("API key not found");
-    }
-    return latest.metadata;
+    const { keyHash, ...metadata } = row;
+    await this.cache.del(keyHash as ApiKeyHash);
+    return { ...metadata, keyPrefix: metadata.keyPrefix as ApiKeyPrefix };
   }
 }

@@ -3,7 +3,6 @@ import {
   type CanActivate,
   type ExecutionContext,
   ForbiddenException,
-  Inject,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -13,19 +12,14 @@ import {
 import { errors as joseErrors } from "jose";
 
 import { UuidSchema } from "../common/validation.js";
-import { attachUserAuth, type AuthenticatedRequest, extractSingleHeader } from "./auth.types.js";
+import { type AuthenticatedRequest, extractSingleHeader } from "./auth.types.js";
 import {
   AuthConfigurationError,
   InvalidJwtClaimsError,
   NeonJwksVerifier,
-  type TokenVerifier,
   type VerifiedJwtClaims,
 } from "./neon-jwks.verifier.js";
-import {
-  type OrgMembership,
-  type OrgMembershipLookup,
-  OrgMembershipService,
-} from "./org-membership.service.js";
+import { type OrgMembership, OrgMembershipService } from "./org-membership.service.js";
 
 const BEARER_HEADER_PATTERN = /^Bearer\s+(\S+)$/i;
 
@@ -43,8 +37,8 @@ export class NeonAuthGuard implements CanActivate {
   private readonly logger = new Logger(NeonAuthGuard.name);
 
   constructor(
-    @Inject(NeonJwksVerifier) private readonly tokenVerifier: TokenVerifier,
-    @Inject(OrgMembershipService) private readonly memberships: OrgMembershipLookup,
+    private readonly tokenVerifier: NeonJwksVerifier,
+    private readonly memberships: OrgMembershipService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -76,12 +70,12 @@ export class NeonAuthGuard implements CanActivate {
 
     const membership = await this.resolveMembership(request, claims);
 
-    attachUserAuth(request, {
+    request.cyberledgerUser = {
       userId: claims.userId,
       email: claims.email,
       organizationId: membership.organizationId,
       role: membership.role,
-    });
+    };
 
     return true;
   }

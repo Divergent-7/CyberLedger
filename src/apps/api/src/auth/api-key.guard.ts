@@ -1,7 +1,6 @@
 import {
   type CanActivate,
   type ExecutionContext,
-  Inject,
   Injectable,
   Logger,
   UnauthorizedException,
@@ -16,70 +15,21 @@ import {
   hashApiKey,
   parseRawApiKey,
 } from "./api-key.crypto.js";
+import { type AuthenticatedRequest, extractSingleHeader } from "./auth.types.js";
 import {
   API_KEY_CACHE_TTL_SEC,
   API_KEY_INVALID_TTL_SEC,
-  type ApiKeyCache,
-  attachApiKeyAuth,
-  type AuthenticatedRequest,
   type CachedApiKeyEntry,
-  extractSingleHeader,
-} from "./auth.types.js";
-import { RedisApiKeyCache } from "./redis-api-key.cache.js";
-
-export interface ActiveApiKeyRecord {
-  readonly id: string;
-  readonly organizationId: string;
-  readonly keyPrefix: ApiKeyPrefix;
-}
-
-export interface ApiKeyLookup {
-  findActiveByHash(keyHash: ApiKeyHash): Promise<ActiveApiKeyRecord | null>;
-  touchLastUsedAt(keyId: string): Promise<void>;
-}
-
-@Injectable()
-export class DrizzleApiKeyLookup implements ApiKeyLookup {
-  constructor(private readonly database: DatabaseService) {}
-
-  async findActiveByHash(keyHash: ApiKeyHash): Promise<ActiveApiKeyRecord | null> {
-    const rows = await this.database.db
-      .select({
-        id: apiKeys.id,
-        organizationId: apiKeys.organizationId,
-        keyPrefix: apiKeys.keyPrefix,
-      })
-      .from(apiKeys)
-      .where(and(eq(apiKeys.keyHash, keyHash), isNull(apiKeys.revokedAt)))
-      .limit(1);
-
-    const row = rows[0];
-    if (!row) {
-      return null;
-    }
-
-    return {
-      id: row.id,
-      organizationId: row.organizationId,
-      keyPrefix: row.keyPrefix as ApiKeyPrefix,
-    };
-  }
-
-  async touchLastUsedAt(keyId: string): Promise<void> {
-    await this.database.db
-      .update(apiKeys)
-      .set({ lastUsedAt: new Date() })
-      .where(eq(apiKeys.id, keyId));
-  }
-}
+  RedisApiKeyCache,
+} from "./redis-api-key.cache.js";
 
 @Injectable()
 export class ApiKeyGuard implements CanActivate {
   private readonly logger = new Logger(ApiKeyGuard.name);
 
   constructor(
-    @Inject(RedisApiKeyCache) private readonly cache: ApiKeyCache,
-    @Inject(DrizzleApiKeyLookup) private readonly lookup: ApiKeyLookup,
+    private readonly cache: RedisApiKeyCache,
+    private readonly database: DatabaseService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -101,34 +51,44 @@ export class ApiKeyGuard implements CanActivate {
         throw new UnauthorizedException("Invalid API key");
       }
 
-      attachApiKeyAuth(request, {
+      request.cyberledgerApiKey = {
         keyId: cached.keyId,
         organizationId: cached.organizationId,
         keyPrefix: cached.keyPrefix,
-      });
+      };
       this.scheduleTouch(cached.keyId);
       return true;
     }
 
-    const record = await this.lookup.findActiveByHash(keyHash);
+    const [record] = await this.database.db
+      .select({
+        id: apiKeys.id,
+        organizationId: apiKeys.organizationId,
+        keyPrefix: apiKeys.keyPrefix,
+      })
+      .from(apiKeys)
+      .where(and(eq(apiKeys.keyHash, keyHash), isNull(apiKeys.revokedAt)))
+      .limit(1);
+
     if (!record) {
       this.cacheInBackground(keyHash, { status: "invalid" }, API_KEY_INVALID_TTL_SEC);
       throw new UnauthorizedException("Invalid API key");
     }
 
+    const keyPrefix = record.keyPrefix as ApiKeyPrefix;
     const activeEntry: CachedApiKeyEntry = {
       status: "active",
       keyId: record.id,
       organizationId: record.organizationId,
-      keyPrefix: record.keyPrefix,
+      keyPrefix,
     };
     this.cacheInBackground(keyHash, activeEntry, API_KEY_CACHE_TTL_SEC);
 
-    attachApiKeyAuth(request, {
+    request.cyberledgerApiKey = {
       keyId: record.id,
       organizationId: record.organizationId,
-      keyPrefix: record.keyPrefix,
-    });
+      keyPrefix,
+    };
     this.scheduleTouch(record.id);
     return true;
   }
@@ -156,6 +116,9 @@ export class ApiKeyGuard implements CanActivate {
     if (!acquired) {
       return;
     }
-    await this.lookup.touchLastUsedAt(keyId);
+    await this.database.db
+      .update(apiKeys)
+      .set({ lastUsedAt: new Date() })
+      .where(eq(apiKeys.id, keyId));
   }
 }
