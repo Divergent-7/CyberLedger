@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from urllib.parse import unquote_plus
 
 from .mitre_kb import MITRE_BY_ID, MitreRagRetriever, MitreTechniqueEntry
 from .schemas import AnalyzeRequest, IncidentSeverity
@@ -48,18 +49,33 @@ def severity_from_risk_score(score: int) -> IncidentSeverity:
     return "low"
 
 
+def _expand_decoded_variants(raw: str) -> list[str]:
+    variants = [raw]
+    once = unquote_plus(raw)
+    if once != raw:
+        variants.append(once)
+        twice = unquote_plus(once)
+        if twice != once:
+            variants.append(twice)
+    return variants
+
+
 def _collect_text_corpus(req: AnalyzeRequest) -> list[str]:
-    texts: list[str] = list(req.profile.targetedPaths)
+    raw_texts: list[str] = list(req.profile.targetedPaths)
     for event in req.events:
         if event.endpoint:
-            texts.append(event.endpoint)
+            raw_texts.append(event.endpoint)
         if event.raw_message:
-            texts.append(event.raw_message)
+            raw_texts.append(event.raw_message)
     for entry in req.profile.timeline:
         if entry.endpoint:
-            texts.append(entry.endpoint)
+            raw_texts.append(entry.endpoint)
         if entry.summary:
-            texts.append(entry.summary)
+            raw_texts.append(entry.summary)
+
+    texts: list[str] = []
+    for item in raw_texts:
+        texts.extend(_expand_decoded_variants(item))
     return texts
 
 

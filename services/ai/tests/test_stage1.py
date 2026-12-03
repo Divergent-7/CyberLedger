@@ -110,3 +110,29 @@ def test_stage1_detects_rce_and_sudo_escalation() -> None:
     technique_ids = {entry.technique_id for entry in res.mitre_entries}
     assert "T1190" in technique_ids
     assert "T1548" in technique_ids
+
+
+def test_stage1_url_decodes_single_and_double_encoded_attack_payloads() -> None:
+    req = _make_request(
+        counters=IpProfileCounters(http4xx=4, http5xx=2),
+        layers=["nginx"],
+        paths=["/login?u=1%20UNION%20SELECT%20password", "/files/%252e%252e%252fetc/passwd"],
+        events=[
+            AnalyzeEvent(
+                timestamp="2026-12-03T18:10:00.000Z",
+                source_layer="nginx",
+                http_method="POST",
+                endpoint="/api/export?file=a%3Bwhoami",
+                status_code=500,
+                outcome="failure",
+            )
+        ],
+    )
+    res = evaluate_stage1(req)
+    assert res.risk_score >= 90
+    technique_ids = {entry.technique_id for entry in res.mitre_entries}
+    assert "T1190" in technique_ids
+    assert "T1083" in technique_ids
+    assert any("SQL injection" in f for f in res.findings)
+    assert any("command injection" in f for f in res.findings)
+    assert any("path traversal" in f for f in res.findings)

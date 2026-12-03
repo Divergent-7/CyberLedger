@@ -90,12 +90,12 @@ export class RealtimeGatewayService implements OnApplicationBootstrap, OnModuleD
   private unsubscribeBus: (() => void) | null = null;
 
   constructor(
-    @Optional() private readonly httpAdapterHost: HttpAdapterHost | undefined,
     private readonly neonAuthGuard: NeonAuthGuard,
     private readonly apiKeyGuard: ApiKeyGuard,
     private readonly database: DatabaseService,
     private readonly mitigations: MitigationsService,
     private readonly realtimeBus: RealtimeBusService,
+    @Optional() private readonly httpAdapterHost?: HttpAdapterHost,
   ) {}
 
   onApplicationBootstrap(): void {
