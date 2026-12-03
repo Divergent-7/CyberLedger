@@ -1,0 +1,44 @@
+import { Body, Controller, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
+
+import { ApiKeyGuard } from "../auth/api-key.guard.js";
+import { CurrentApiKey } from "../auth/auth.decorators.js";
+import type { VerifiedApiKeyAuth } from "../auth/auth.types.js";
+import { parseOrThrowBadRequest } from "../common/validation.js";
+import { IngestQueueService } from "./ingest.queue.js";
+import {
+  type IngestAcceptedResponse,
+  type IngestBatchJobData,
+  IngestBatchSchema,
+} from "./ingest.schema.js";
+
+@Controller("api/v1/ingest")
+@UseGuards(ApiKeyGuard)
+export class IngestController {
+  constructor(private readonly ingestQueue: IngestQueueService) {}
+
+  @Post()
+  @HttpCode(HttpStatus.ACCEPTED)
+  async ingest(
+    @CurrentApiKey() apiKey: VerifiedApiKeyAuth,
+    @Body() body: unknown,
+  ): Promise<IngestAcceptedResponse> {
+    const parsed = parseOrThrowBadRequest(IngestBatchSchema, body);
+    const receivedAt = new Date().toISOString();
+
+    const jobData: IngestBatchJobData = {
+      ...parsed,
+      organizationId: apiKey.organizationId,
+      apiKeyId: apiKey.keyId,
+      receivedAt,
+    };
+
+    const jobId = await this.ingestQueue.enqueueBatch(jobData);
+
+    return {
+      status: "accepted",
+      job_id: jobId,
+      accepted: parsed.events.length,
+      received_at: receivedAt,
+    };
+  }
+}

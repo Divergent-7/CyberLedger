@@ -6,10 +6,14 @@ import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fa
 
 import { AppModule } from "./app.module.js";
 import { loadMonorepoEnv } from "./database/env.js";
+import { INGEST_BODY_LIMIT_BYTES } from "./ingest/ingest.schema.js";
 
 async function bootstrap() {
   loadMonorepoEnv();
-  const app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter());
+  const app = await NestFactory.create<NestFastifyApplication>(
+    AppModule,
+    new FastifyAdapter({ bodyLimit: INGEST_BODY_LIMIT_BYTES }),
+  );
   app.enableCors();
   app.enableShutdownHooks();
 
