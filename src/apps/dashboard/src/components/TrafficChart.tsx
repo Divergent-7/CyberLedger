@@ -1,6 +1,6 @@
 import { memo, startTransition, useEffect, useMemo, useRef, useState } from "react";
 
-import type { TrafficPoint } from "@/data/telemetry";
+import type { TrafficPoint } from "@/lib/types";
 
 interface TrafficChartProps {
   data: TrafficPoint[];
