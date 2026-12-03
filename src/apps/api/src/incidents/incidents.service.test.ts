@@ -1,0 +1,284 @@
+import { describe, expect, it } from "bun:test";
+
+import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
+import { drizzle } from "drizzle-orm/node-postgres";
+import type { Pool } from "pg";
+
+import type { VerifiedUserAuth } from "../auth/auth.types.js";
+import type { ThreatAssessment } from "../correlation/fallback-scorer.js";
+import type { IpProfileService } from "../correlation/ip-profile.service.js";
+import type { IpProfile } from "../correlation/ip-profile.types.js";
+import type { DatabaseService } from "../database/database.service.js";
+import * as schema from "../database/schema.js";
+import { IncidentsController } from "./incidents.controller.js";
+import { IncidentsService } from "./incidents.service.js";
+
+const ORG_ID = "22222222-2222-4222-8222-222222222222";
+const USER_ID = "33333333-3333-4333-8333-333333333333";
+const INCIDENT_ID = "019a4f30-7c1b-7000-8000-000000000010";
+const LOG_ID_1 = "019a4f30-7c1b-7000-8000-000000000101";
+
+interface RecordedQuery {
+  readonly text: string;
+  readonly values: unknown[];
+}
+
+function makeIncidentTuple(overrides: Partial<schema.IncidentRow> = {}): unknown[] {
+  const row: schema.IncidentRow = {
+    id: INCIDENT_ID,
+    organizationId: ORG_ID,
+    attackerIp: "203.0.113.45",
+    status: "open",
+    riskScore: 75,
+    severity: "high",
+    layersTouched: ["linux_auth"],
+    mitreTactics: ["TA0006"],
+    mitreTechniques: ["T1110"],
+    title: "Credential brute-force attempts from 203.0.113.45",
+    aiStoryline: "Observed 6 SSH auth failures.",
+    remediationSteps: ["Block 203.0.113.45"],
+    timelineDigest: [],
+    eventCount: 6,
+    firstSeenAt: new Date("2026-12-03T18:08:00.000Z"),
+    lastSeenAt: new Date("2026-12-03T18:09:00.000Z"),
+    resolvedAt: null,
+    resolvedBy: null,
+    createdAt: new Date("2026-12-03T18:09:00.000Z"),
+    updatedAt: new Date("2026-12-03T18:09:00.000Z"),
+    ...overrides,
+  };
+
+  return [
+    row.id,
+    row.organizationId,
+    row.attackerIp,
+    row.status,
+    row.riskScore,
+    row.severity,
+    row.layersTouched,
+    row.mitreTactics,
+    row.mitreTechniques,
+    row.title,
+    row.aiStoryline,
+    row.remediationSteps,
+    row.timelineDigest,
+    row.eventCount,
+    row.firstSeenAt,
+    row.lastSeenAt,
+    row.resolvedAt,
+    row.resolvedBy,
+    row.createdAt,
+    row.updatedAt,
+  ];
+}
+
+function makeProfile(): IpProfile {
+  return {
+    organizationId: ORG_ID,
+    ip: "203.0.113.45",
+    firstSeenAt: "2026-12-03T18:08:00.000Z",
+    lastSeenAt: "2026-12-03T18:10:00.000Z",
+    totalEvents: 10,
+    counters: { firewallBlocks: 4, http4xx: 0, http5xx: 0, authFailures: 6, appErrors: 0 },
+    layersTouched: ["firewall", "linux_auth"],
+    targetedPorts: [22, 80, 443],
+    targetedPaths: [],
+    targetedUsernames: ["root", "admin"],
+    targetedHosts: ["host-1"],
+    timeline: [],
+  };
+}
+
+function makeAssessment(overrides: Partial<ThreatAssessment> = {}): ThreatAssessment {
+  return {
+    riskScore: 88,
+    severity: "critical",
+    title: "Multi-layer attack activity from 203.0.113.45",
+    mitreTactics: ["TA0043", "TA0006"],
+    mitreTechniques: ["T1595", "T1110"],
+    aiStoryline: "Escalated across firewall and SSH.",
+    remediationSteps: ["Block 203.0.113.45"],
+    analysisSource: "heuristic_fallback",
+    ...overrides,
+  };
+}
+
+function createIncidentsHarness(
+  options: {
+    existingIncident?: unknown[] | null;
+    listRows?: unknown[][];
+    updatedRow?: unknown[] | null;
+    ipProfile?: IpProfile | null;
+  } = {},
+) {
+  const queries: RecordedQuery[] = [];
+
+  const fakePool = {
+    query(queryConfig: { text: string }, values: unknown[] = []) {
+      queries.push({ text: queryConfig.text, values });
+
+      if (queryConfig.text.includes('from "incidents"')) {
+        if (options.listRows !== undefined) {
+          return Promise.resolve({ rows: options.listRows, fields: [] });
+        }
+        return Promise.resolve({
+          rows: options.existingIncident ? [options.existingIncident] : [],
+          fields: [],
+        });
+      }
+
+      if (queryConfig.text.startsWith('insert into "incidents"')) {
+        return Promise.resolve({
+          rows: [makeIncidentTuple({ riskScore: 88, severity: "critical" })],
+          fields: [],
+        });
+      }
+
+      if (queryConfig.text.startsWith('update "incidents"')) {
+        return Promise.resolve({
+          rows:
+            options.updatedRow === null
+              ? []
+              : [options.updatedRow ?? makeIncidentTuple({ riskScore: 88, severity: "critical" })],
+          fields: [],
+        });
+      }
+
+      return Promise.resolve({ rows: [], fields: [] });
+    },
+  } as unknown as Pool;
+
+  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+  const ipProfiles = {
+    getProfile: () => Promise.resolve(options.ipProfile ?? null),
+  } as unknown as IpProfileService;
+
+  const service = new IncidentsService(database, ipProfiles);
+  const controller = new IncidentsController(service);
+
+  return { service, controller, queries };
+}
+
+describe("IncidentsService & IncidentsController", () => {
+  it("inserts a new open incident when none is active and links normalized_logs", async () => {
+    const { service, queries } = createIncidentsHarness({ existingIncident: null });
+
+    const result = await service.correlateAndUpsertIncident({
+      organizationId: ORG_ID,
+      attackerIp: "203.0.113.45",
+      profile: makeProfile(),
+      assessment: makeAssessment(),
+      logIds: [LOG_ID_1],
+      batchEventCount: 1,
+    });
+
+    expect(result.created).toBe(true);
+    expect(result.incident.id).toBe(INCIDENT_ID);
+    expect(queries).toHaveLength(3);
+    expect(queries[0]?.text).toContain('from "incidents"');
+    expect(queries[1]?.text).toContain('insert into "incidents"');
+    expect(queries[2]?.text).toContain('update "normalized_logs" set "incident_id"');
+    expect(queries[2]?.values).toEqual([INCIDENT_ID, ORG_ID, LOG_ID_1]);
+  });
+
+  it("updates an existing active incident by merging layers, MITRE arrays, and event_count atomically", async () => {
+    const { service, queries } = createIncidentsHarness({
+      existingIncident: makeIncidentTuple(),
+    });
+
+    const result = await service.correlateAndUpsertIncident({
+      organizationId: ORG_ID,
+      attackerIp: "203.0.113.45",
+      profile: makeProfile(),
+      assessment: makeAssessment(),
+      logIds: [LOG_ID_1],
+      batchEventCount: 4,
+    });
+
+    expect(result.created).toBe(false);
+    expect(queries[1]?.text).toContain('update "incidents" set');
+    expect(queries[1]?.text).toContain('"event_count" = "incidents"."event_count" +');
+    expect(queries[1]?.text).toContain('LEAST("incidents"."first_seen_at"');
+    expect(queries[1]?.text).toContain('GREATEST("incidents"."last_seen_at"');
+    expect(queries[1]?.values).toContain('{"linux_auth","firewall"}');
+    expect(queries[1]?.values).toContain('{"TA0006","TA0043"}');
+  });
+
+  it("lists incidents filtered by org, status, severity, and attacker_ip ordered by risk_score DESC", async () => {
+    const { controller, queries } = createIncidentsHarness({
+      listRows: [makeIncidentTuple()],
+    });
+    const auth: VerifiedUserAuth = {
+      userId: USER_ID,
+      email: "analyst@cyberledger.dev",
+      organizationId: ORG_ID,
+      role: "analyst",
+    };
+
+    const response = await controller.list(auth, {
+      status: "open",
+      severity: "high",
+      attacker_ip: "203.0.113.45",
+      limit: "20",
+      offset: "10",
+    });
+
+    expect(response.incidents).toHaveLength(1);
+    expect(queries[0]?.text).toContain(
+      'order by "incidents"."risk_score" desc, "incidents"."last_seen_at" desc',
+    );
+    expect(queries[0]?.values).toEqual([ORG_ID, "open", "high", "203.0.113.45", 20, 10]);
+  });
+
+  it("returns incident detail with linked logs and live Redis IP profile, and 404 when missing", async () => {
+    const profile = makeProfile();
+    const { service, queries } = createIncidentsHarness({
+      existingIncident: makeIncidentTuple(),
+      ipProfile: profile,
+    });
+
+    const detail = await service.getById(ORG_ID, INCIDENT_ID);
+    expect(detail.incident.id).toBe(INCIDENT_ID);
+    expect(detail.ipProfile).toEqual(profile);
+    expect(queries[1]?.text).toContain('from "normalized_logs"');
+
+    const missing = createIncidentsHarness({ existingIncident: null });
+    await expect(missing.service.getById(ORG_ID, INCIDENT_ID)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it("updates incident status with COALESCE(resolved_at, NOW()), blocks viewers, and validates inputs", async () => {
+    const { controller, queries } = createIncidentsHarness({
+      updatedRow: makeIncidentTuple({ status: "resolved", resolvedBy: USER_ID }),
+    });
+    const analyst: VerifiedUserAuth = {
+      userId: USER_ID,
+      email: "analyst@cyberledger.dev",
+      organizationId: ORG_ID,
+      role: "analyst",
+    };
+
+    const resolved = await controller.updateStatus(analyst, INCIDENT_ID, { status: "resolved" });
+    expect(resolved.status).toBe("resolved");
+    expect(queries[0]?.text).toContain('COALESCE("incidents"."resolved_at", NOW())');
+
+    const viewer: VerifiedUserAuth = { ...analyst, role: "viewer" };
+    await expect(
+      controller.updateStatus(viewer, INCIDENT_ID, { status: "resolved" }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    await expect(controller.list(analyst, { attacker_ip: "not-an-ip" })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+
+    await expect(
+      controller.updateStatus(analyst, "not-a-uuid", { status: "resolved" }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    const crossOrg = createIncidentsHarness({ updatedRow: null });
+    await expect(
+      crossOrg.service.updateStatus(analyst, INCIDENT_ID, "resolved"),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+});

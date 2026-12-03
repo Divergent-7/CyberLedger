@@ -1,6 +1,9 @@
 import { Injectable } from "@nestjs/common";
 import { eq, sql } from "drizzle-orm";
 
+import { AiTriageService } from "../correlation/ai-triage.service.js";
+import { INCIDENT_CREATION_THRESHOLD } from "../correlation/fallback-scorer.js";
+import { IpProfileService } from "../correlation/ip-profile.service.js";
 import { DatabaseService } from "../database/database.service.js";
 import {
   type CustomFieldMappings,
@@ -10,15 +13,18 @@ import {
   normalizedLogs,
   organizationSettings,
 } from "../database/schema.js";
+import { IncidentsService } from "../incidents/incidents.service.js";
 import type { IngestBatchJobData } from "./ingest.schema.js";
 import { shouldDropNormalizedLog } from "./normalizer/noise-filter.js";
-import { normalizeEvent } from "./normalizer/parsers.js";
+import { type NormalizedEventFields, normalizeEvent } from "./normalizer/parsers.js";
 
 export interface IngestBatchResult {
   readonly hostId: string;
   readonly receivedCount: number;
   readonly droppedCount: number;
   readonly insertedCount: number;
+  readonly correlatedIps: number;
+  readonly incidentsTouched: string[];
 }
 
 interface EffectiveOrgIngestSettings {
@@ -35,7 +41,12 @@ const DEFAULT_ORG_INGEST_SETTINGS: EffectiveOrgIngestSettings = {
 
 @Injectable()
 export class IngestProcessorService {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly ipProfiles: IpProfileService,
+    private readonly aiTriage: AiTriageService,
+    private readonly incidents: IncidentsService,
+  ) {}
 
   async processBatch(jobData: IngestBatchJobData): Promise<IngestBatchResult> {
     const receivedAt = new Date(jobData.receivedAt);
@@ -43,7 +54,7 @@ export class IngestProcessorService {
     const settings = await this.loadOrgSettings(jobData.organizationId);
 
     let latestLogAt = fallbackTimestamp;
-    const survivingEvents = [];
+    const survivingEvents: NormalizedEventFields[] = [];
     let droppedCount = 0;
 
     for (const rawEvent of jobData.events) {
@@ -66,6 +77,8 @@ export class IngestProcessorService {
     }
 
     const hostId = await this.upsertHost(jobData, latestLogAt);
+    const incidentsTouched: string[] = [];
+    let correlatedIps = 0;
 
     if (survivingEvents.length > 0) {
       const rows: NewNormalizedLogRow[] = survivingEvents.map((event) => ({
@@ -74,7 +87,65 @@ export class IngestProcessorService {
         hostId,
         incidentId: null,
       }));
-      await this.database.db.insert(normalizedLogs).values(rows);
+      const insertedLogs = await this.database.db
+        .insert(normalizedLogs)
+        .values(rows)
+        .returning({ id: normalizedLogs.id, srcIp: normalizedLogs.srcIp });
+
+      const eventsByIp = new Map<string, NormalizedEventFields[]>();
+      for (const event of survivingEvents) {
+        if (!event.srcIp) {
+          continue;
+        }
+        const list = eventsByIp.get(event.srcIp);
+        if (list) {
+          list.push(event);
+        } else {
+          eventsByIp.set(event.srcIp, [event]);
+        }
+      }
+
+      const logIdsByIp = new Map<string, string[]>();
+      for (const inserted of insertedLogs) {
+        if (!inserted.srcIp) {
+          continue;
+        }
+        const ids = logIdsByIp.get(inserted.srcIp);
+        if (ids) {
+          ids.push(inserted.id);
+        } else {
+          logIdsByIp.set(inserted.srcIp, [inserted.id]);
+        }
+      }
+
+      const profiles = await this.ipProfiles.recordBatchEvents(
+        jobData.organizationId,
+        hostId,
+        survivingEvents,
+      );
+      correlatedIps = profiles.size;
+
+      for (const [ip, profile] of profiles) {
+        const ipEvents = eventsByIp.get(ip) ?? [];
+        const assessment = await this.aiTriage.analyzeIp(
+          jobData.organizationId,
+          ip,
+          profile,
+          ipEvents,
+        );
+
+        if (assessment.riskScore >= INCIDENT_CREATION_THRESHOLD) {
+          const { incident } = await this.incidents.correlateAndUpsertIncident({
+            organizationId: jobData.organizationId,
+            attackerIp: ip,
+            profile,
+            assessment,
+            logIds: logIdsByIp.get(ip) ?? [],
+            batchEventCount: ipEvents.length,
+          });
+          incidentsTouched.push(incident.id);
+        }
+      }
     }
 
     return {
@@ -82,6 +153,8 @@ export class IngestProcessorService {
       receivedCount: jobData.events.length,
       droppedCount,
       insertedCount: survivingEvents.length,
+      correlatedIps,
+      incidentsTouched,
     };
   }
 

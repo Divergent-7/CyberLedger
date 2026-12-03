@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   char,
+  cidr,
   index,
   inet,
   integer,
@@ -40,6 +41,20 @@ export interface NoiseFilterRules {
   dropLevels?: string[];
 }
 
+export type LogSourceLayer = "firewall" | "nginx" | "custom_app" | "linux_auth";
+
+export interface TimelineDigestEntry {
+  timestamp: string;
+  layer: LogSourceLayer;
+  serviceName: string | null;
+  action: string | null;
+  outcome: string | null;
+  statusCode: number | null;
+  dstPort: number | null;
+  endpoint: string | null;
+  summary: string;
+}
+
 export const hostStatusEnum = pgEnum("host_status", ["online", "offline"]);
 
 export const logSourceLayerEnum = pgEnum("log_source_layer", [
@@ -47,6 +62,34 @@ export const logSourceLayerEnum = pgEnum("log_source_layer", [
   "nginx",
   "custom_app",
   "linux_auth",
+]);
+
+export const incidentStatusEnum = pgEnum("incident_status", [
+  "open",
+  "mitigated",
+  "resolved",
+  "false_positive",
+]);
+
+export const incidentSeverityEnum = pgEnum("incident_severity", [
+  "low",
+  "medium",
+  "high",
+  "critical",
+]);
+
+export const mitigationActionEnum = pgEnum("mitigation_action", ["block", "unblock"]);
+
+export const mitigationTriggerSourceEnum = pgEnum("mitigation_trigger_source", [
+  "auto_soar",
+  "manual_operator",
+  "auto_expiry",
+]);
+
+export const mitigationDeliveryStatusEnum = pgEnum("mitigation_delivery_status", [
+  "pending",
+  "applied",
+  "failed",
 ]);
 
 export const organizationSettings = pgTable("organization_settings", {
@@ -111,6 +154,76 @@ export const hosts = pgTable(
   ],
 );
 
+export const allowlists = pgTable(
+  "allowlists",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`uuidv7()`),
+    organizationId: uuid("organization_id").notNull(),
+    cidr: cidr("cidr").notNull(),
+    label: text("label").notNull(),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique("allowlists_org_cidr_unique").on(table.organizationId, table.cidr)],
+);
+
+export const incidents = pgTable(
+  "incidents",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`uuidv7()`),
+    organizationId: uuid("organization_id").notNull(),
+    attackerIp: inet("attacker_ip").notNull(),
+    status: incidentStatusEnum("status").notNull().default("open"),
+    riskScore: smallint("risk_score").notNull(),
+    severity: incidentSeverityEnum("severity").notNull(),
+    layersTouched: text("layers_touched")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
+    mitreTactics: text("mitre_tactics")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
+    mitreTechniques: text("mitre_techniques")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
+    title: text("title").notNull(),
+    aiStoryline: text("ai_storyline"),
+    remediationSteps: jsonb("remediation_steps")
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    timelineDigest: jsonb("timeline_digest")
+      .$type<TimelineDigestEntry[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    eventCount: integer("event_count").notNull().default(0),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedBy: uuid("resolved_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("incidents_org_status_risk_idx").on(
+      table.organizationId,
+      table.status,
+      table.riskScore.desc(),
+    ),
+    index("incidents_org_attacker_status_idx").on(
+      table.organizationId,
+      table.attackerIp,
+      table.status,
+    ),
+  ],
+);
+
 export const normalizedLogs = pgTable(
   "normalized_logs",
   {
@@ -119,7 +232,7 @@ export const normalizedLogs = pgTable(
       .default(sql`uuidv7()`),
     organizationId: uuid("organization_id").notNull(),
     hostId: uuid("host_id").references(() => hosts.id, { onDelete: "set null" }),
-    incidentId: uuid("incident_id"),
+    incidentId: uuid("incident_id").references(() => incidents.id, { onDelete: "set null" }),
     timestamp: timestamp("timestamp", { withTimezone: true }).notNull(),
     ingestedAt: timestamp("ingested_at", { withTimezone: true }).notNull().defaultNow(),
     sourceLayer: logSourceLayerEnum("source_layer").notNull(),
@@ -151,11 +264,70 @@ export const normalizedLogs = pgTable(
   ],
 );
 
+export const mitigations = pgTable(
+  "mitigations",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`uuidv7()`),
+    organizationId: uuid("organization_id").notNull(),
+    incidentId: uuid("incident_id").references(() => incidents.id, { onDelete: "set null" }),
+    targetIp: inet("target_ip").notNull(),
+    action: mitigationActionEnum("action").notNull(),
+    triggerSource: mitigationTriggerSourceEnum("trigger_source").notNull(),
+    durationMinutes: integer("duration_minutes"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    triggeredBy: uuid("triggered_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("mitigations_org_target_created_idx").on(
+      table.organizationId,
+      table.targetIp,
+      table.createdAt.desc(),
+    ),
+    index("mitigations_org_expires_idx").on(table.organizationId, table.expiresAt),
+  ],
+);
+
+export const mitigationDeliveries = pgTable(
+  "mitigation_deliveries",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`uuidv7()`),
+    mitigationId: uuid("mitigation_id")
+      .notNull()
+      .references(() => mitigations.id, { onDelete: "cascade" }),
+    hostId: uuid("host_id")
+      .notNull()
+      .references(() => hosts.id, { onDelete: "cascade" }),
+    status: mitigationDeliveryStatusEnum("status").notNull().default("pending"),
+    errorMessage: text("error_message"),
+    appliedAt: timestamp("applied_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("mitigation_deliveries_mitigation_host_unique").on(table.mitigationId, table.hostId),
+    index("mitigation_deliveries_host_status_idx").on(table.hostId, table.status),
+  ],
+);
+
 export type OrganizationSettingsRow = typeof organizationSettings.$inferSelect;
 export type NewOrganizationSettingsRow = typeof organizationSettings.$inferInsert;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type NewApiKeyRow = typeof apiKeys.$inferInsert;
 export type HostRow = typeof hosts.$inferSelect;
 export type NewHostRow = typeof hosts.$inferInsert;
+export type AllowlistRow = typeof allowlists.$inferSelect;
+export type NewAllowlistRow = typeof allowlists.$inferInsert;
+export type IncidentRow = typeof incidents.$inferSelect;
+export type NewIncidentRow = typeof incidents.$inferInsert;
+export type IncidentStatus = IncidentRow["status"];
+export type IncidentSeverity = IncidentRow["severity"];
 export type NormalizedLogRow = typeof normalizedLogs.$inferSelect;
 export type NewNormalizedLogRow = typeof normalizedLogs.$inferInsert;
+export type MitigationRow = typeof mitigations.$inferSelect;
+export type NewMitigationRow = typeof mitigations.$inferInsert;
+export type MitigationDeliveryRow = typeof mitigationDeliveries.$inferSelect;
+export type NewMitigationDeliveryRow = typeof mitigationDeliveries.$inferInsert;
