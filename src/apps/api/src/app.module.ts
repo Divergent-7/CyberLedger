@@ -6,9 +6,11 @@ import { DatabaseModule } from "./database/database.module.js";
 import { HealthController } from "./health/health.controller.js";
 import { IncidentsModule } from "./incidents/incidents.module.js";
 import { IngestModule } from "./ingest/ingest.module.js";
+import { LogsModule } from "./logs/logs.module.js";
 import { RealtimeBusModule } from "./realtime/realtime-bus.module.js";
 import { RealtimeModule } from "./realtime/realtime.module.js";
 import { RedisModule } from "./redis/redis.module.js";
+import { SettingsModule } from "./settings/settings.module.js";
 import { SoarModule } from "./soar/soar.module.js";
 
 @Module({
@@ -19,6 +21,8 @@ import { SoarModule } from "./soar/soar.module.js";
     ApiKeysModule,
     AllowlistsModule,
     IncidentsModule,
+    LogsModule,
+    SettingsModule,
     SoarModule,
     IngestModule,
     RealtimeModule,

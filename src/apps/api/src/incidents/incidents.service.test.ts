@@ -10,6 +10,8 @@ import type { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { IpProfile } from "../correlation/ip-profile.types.js";
 import type { DatabaseService } from "../database/database.service.js";
 import * as schema from "../database/schema.js";
+import type { RealtimeBusService } from "../realtime/realtime-bus.service.js";
+import type { RealtimeEvent } from "../realtime/realtime.events.js";
 import { IncidentsController } from "./incidents.controller.js";
 import { IncidentsService } from "./incidents.service.js";
 
@@ -153,10 +155,18 @@ function createIncidentsHarness(
     getProfile: () => Promise.resolve(options.ipProfile ?? null),
   } as unknown as IpProfileService;
 
-  const service = new IncidentsService(database, ipProfiles);
+  const publishedEvents: RealtimeEvent[] = [];
+  const realtimeBus = {
+    publish: (event: RealtimeEvent) => {
+      publishedEvents.push(event);
+      return Promise.resolve();
+    },
+  } as unknown as RealtimeBusService;
+
+  const service = new IncidentsService(database, ipProfiles, realtimeBus);
   const controller = new IncidentsController(service);
 
-  return { service, controller, queries };
+  return { service, controller, queries, publishedEvents };
 }
 
 describe("IncidentsService & IncidentsController", () => {
@@ -248,8 +258,8 @@ describe("IncidentsService & IncidentsController", () => {
     );
   });
 
-  it("updates incident status with COALESCE(resolved_at, NOW()), blocks viewers, and validates inputs", async () => {
-    const { controller, queries } = createIncidentsHarness({
+  it("updates incident status with COALESCE(resolved_at, NOW()), publishes realtime update, blocks viewers, and validates inputs", async () => {
+    const { controller, queries, publishedEvents } = createIncidentsHarness({
       updatedRow: makeIncidentTuple({ status: "resolved", resolvedBy: USER_ID }),
     });
     const analyst: VerifiedUserAuth = {
@@ -262,6 +272,12 @@ describe("IncidentsService & IncidentsController", () => {
     const resolved = await controller.updateStatus(analyst, INCIDENT_ID, { status: "resolved" });
     expect(resolved.status).toBe("resolved");
     expect(queries[0]?.text).toContain('COALESCE("incidents"."resolved_at", NOW())');
+    expect(publishedEvents).toHaveLength(1);
+    expect(publishedEvents[0]).toMatchObject({
+      type: "incident:upserted",
+      organizationId: ORG_ID,
+      created: false,
+    });
 
     const viewer: VerifiedUserAuth = { ...analyst, role: "viewer" };
     await expect(

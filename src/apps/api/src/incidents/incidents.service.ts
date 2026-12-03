@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
@@ -14,6 +14,7 @@ import {
   type NormalizedLogRow,
   normalizedLogs,
 } from "../database/schema.js";
+import { RealtimeBusService } from "../realtime/realtime-bus.service.js";
 
 export interface ListIncidentsFilter {
   readonly status?: IncidentStatus;
@@ -74,6 +75,7 @@ export class IncidentsService {
   constructor(
     private readonly database: DatabaseService,
     private readonly ipProfiles: IpProfileService,
+    @Optional() private readonly realtimeBus?: RealtimeBusService,
   ) {}
 
   async correlateAndUpsertIncident(
@@ -264,6 +266,13 @@ export class IncidentsService {
     if (!updated) {
       throw new NotFoundException("Incident not found");
     }
+
+    await this.realtimeBus?.publish({
+      type: "incident:upserted",
+      organizationId: auth.organizationId,
+      created: false,
+      incident: updated,
+    });
 
     return updated;
   }
