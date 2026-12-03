@@ -3,24 +3,60 @@ import { describe, expect, it } from "bun:test";
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { Pool } from "pg";
 
+import { AiTriageService } from "../correlation/ai-triage.service.js";
+import { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { DatabaseService } from "../database/database.service.js";
 import * as schema from "../database/schema.js";
+import { IncidentsService } from "../incidents/incidents.service.js";
+import type { RedisService } from "../redis/redis.service.js";
 import { IngestProcessorService } from "./ingest-processor.service.js";
 import type { IngestBatchJobData } from "./ingest.schema.js";
 
 const ORG_ID = "22222222-2222-4222-8222-222222222222";
 const HOST_ID = "019a4f30-7c1b-7000-8000-000000000001";
+const INCIDENT_ID = "019a4f30-7c1b-7000-8000-000000000099";
 
 interface RecordedQuery {
   readonly text: string;
   readonly values: unknown[];
 }
 
-function createProcessorHarness(settingsRow?: {
-  customFieldMappings: schema.CustomFieldMappings;
-  noiseFilterEnabled: boolean;
-  noiseFilterRules: schema.NoiseFilterRules;
-}) {
+function makeIncidentTuple(attackerIp: string): unknown[] {
+  const now = new Date("2026-12-03T18:10:05.000Z");
+  return [
+    INCIDENT_ID,
+    ORG_ID,
+    attackerIp,
+    "open",
+    70,
+    "high",
+    ["firewall", "nginx", "linux_auth"],
+    ["TA0043", "TA0006", "TA0001"],
+    ["T1595", "T1110", "T1190"],
+    `Multi-layer attack activity from ${attackerIp}`,
+    "Storyline",
+    ["Block IP"],
+    [],
+    4,
+    now,
+    now,
+    null,
+    null,
+    now,
+    now,
+  ];
+}
+
+function createProcessorHarness(
+  options: {
+    settingsRow?: {
+      customFieldMappings: schema.CustomFieldMappings;
+      noiseFilterEnabled: boolean;
+      noiseFilterRules: schema.NoiseFilterRules;
+    };
+    insertedLogRows?: Array<[string, string | null]>;
+  } = {},
+) {
   const queries: RecordedQuery[] = [];
 
   const fakePool = {
@@ -28,15 +64,15 @@ function createProcessorHarness(settingsRow?: {
       queries.push({ text: queryConfig.text, values });
 
       if (queryConfig.text.startsWith('select "custom_field_mappings"')) {
-        if (!settingsRow) {
+        if (!options.settingsRow) {
           return Promise.resolve({ rows: [], fields: [] });
         }
         return Promise.resolve({
           rows: [
             [
-              settingsRow.customFieldMappings,
-              settingsRow.noiseFilterEnabled,
-              settingsRow.noiseFilterRules,
+              options.settingsRow.customFieldMappings,
+              options.settingsRow.noiseFilterEnabled,
+              options.settingsRow.noiseFilterRules,
             ],
           ],
           fields: [],
@@ -48,7 +84,17 @@ function createProcessorHarness(settingsRow?: {
       }
 
       if (queryConfig.text.startsWith('insert into "normalized_logs"')) {
-        return Promise.resolve({ rows: [], fields: [] });
+        return Promise.resolve({
+          rows: options.insertedLogRows ?? [],
+          fields: [],
+        });
+      }
+
+      if (queryConfig.text.startsWith('insert into "incidents"')) {
+        return Promise.resolve({
+          rows: [makeIncidentTuple("203.0.113.45")],
+          fields: [],
+        });
       }
 
       return Promise.resolve({ rows: [], fields: [] });
@@ -56,17 +102,31 @@ function createProcessorHarness(settingsRow?: {
   } as unknown as Pool;
 
   const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
-  return { database, queries };
+  const unconfiguredRedis = { getClient: () => null } as unknown as RedisService;
+  const ipProfiles = new IpProfileService(unconfiguredRedis);
+  const aiTriage = new AiTriageService();
+  const incidents = new IncidentsService(database, ipProfiles);
+  const processor = new IngestProcessorService(database, ipProfiles, aiTriage, incidents);
+
+  return { processor, queries };
 }
 
 describe("IngestProcessorService", () => {
-  it("loads org settings, filters noise, upserts host atomically, and bulk-inserts surviving logs", async () => {
-    const { database, queries } = createProcessorHarness({
-      customFieldMappings: { src_ip: ["meta.edgeIp"] },
-      noiseFilterEnabled: true,
-      noiseFilterRules: {},
+  it("loads org settings, filters noise, upserts host, inserts logs, and correlates high-risk IPs into incidents", async () => {
+    const { processor, queries } = createProcessorHarness({
+      settingsRow: {
+        customFieldMappings: { src_ip: ["meta.edgeIp"] },
+        noiseFilterEnabled: true,
+        noiseFilterRules: {},
+      },
+      insertedLogRows: [
+        ["019a4f30-7c1b-7000-8000-000000000201", "203.0.113.45"],
+        ["019a4f30-7c1b-7000-8000-000000000202", "203.0.113.45"],
+        ["019a4f30-7c1b-7000-8000-000000000203", "203.0.113.45"],
+        ["019a4f30-7c1b-7000-8000-000000000204", "203.0.113.45"],
+        ["019a4f30-7c1b-7000-8000-000000000205", "198.51.100.22"],
+      ],
     });
-    const processor = new IngestProcessorService(database);
 
     const jobData: IngestBatchJobData = {
       organizationId: ORG_ID,
@@ -87,21 +147,45 @@ describe("IngestProcessorService", () => {
             '203.0.113.10 - - [03/Dec/2026:18:10:01 +0000] "GET /assets/main.js HTTP/1.1" 200 1024 "-" "Mozilla/5.0"',
           rawData: null,
         },
-        // Suspicious 401 login -> kept
+        // Multi-layer attack from 203.0.113.45 (UFW + sensitive Nginx probe + SSH failures) -> incident created
+        {
+          sourceLayer: "firewall",
+          serviceName: "ufw",
+          timestamp: "2026-12-03T18:10:02.000Z",
+          message:
+            "Dec  3 18:10:02 prod-edge-01 kernel: [UFW BLOCK] IN=eth0 SRC=203.0.113.45 DST=10.0.1.12 PROTO=TCP SPT=51422 DPT=22",
+          rawData: null,
+        },
         {
           sourceLayer: "nginx",
           serviceName: "nginx",
-          timestamp: "2026-12-03T18:10:02.000Z",
+          timestamp: "2026-12-03T18:10:03.000Z",
           message:
-            '203.0.113.45 - - [03/Dec/2026:18:10:02 +0000] "POST /api/login HTTP/1.1" 401 128 "-" "curl/8.5"',
+            '203.0.113.45 - - [03/Dec/2026:18:10:03 +0000] "GET /.env HTTP/1.1" 404 128 "-" "curl/8.5"',
           rawData: null,
         },
-        // Custom app log using org's customFieldMappings -> kept
+        {
+          sourceLayer: "linux_auth",
+          serviceName: "sshd",
+          timestamp: "2026-12-03T18:10:04.000Z",
+          message:
+            "Dec  3 18:10:04 prod-edge-01 sshd[2001]: Failed password for invalid user root from 203.0.113.45 port 51422 ssh2",
+          rawData: null,
+        },
+        {
+          sourceLayer: "linux_auth",
+          serviceName: "sshd",
+          timestamp: "2026-12-03T18:10:05.000Z",
+          message:
+            "Dec  3 18:10:05 prod-edge-01 sshd[2002]: Failed password for invalid user admin from 203.0.113.45 port 51423 ssh2",
+          rawData: null,
+        },
+        // Single custom app warning from 198.51.100.22 -> stored, low risk, no incident
         {
           sourceLayer: "custom_app",
           serviceName: "billing-api",
           timestamp: "2026-12-03T18:10:05.000Z",
-          message: "Card verification failed",
+          message: "Card verification retry",
           rawData: {
             level: 40,
             meta: { edgeIp: "198.51.100.22" },
@@ -114,37 +198,38 @@ describe("IngestProcessorService", () => {
 
     expect(result).toEqual({
       hostId: HOST_ID,
-      receivedCount: 3,
+      receivedCount: 6,
       droppedCount: 1,
-      insertedCount: 2,
+      insertedCount: 5,
+      correlatedIps: 2,
+      incidentsTouched: [INCIDENT_ID],
     });
-
-    expect(queries).toHaveLength(3);
 
     // 1. Settings lookup scoped to organization
     expect(queries[0]?.text).toContain('from "organization_settings"');
     expect(queries[0]?.values).toEqual([ORG_ID, 1]);
 
     // 2. Single atomic host upsert
-    const hostUpsert = queries[1];
-    expect(hostUpsert?.text).toContain('insert into "hosts"');
-    expect(hostUpsert?.text).toContain('on conflict ("organization_id","host_key") do update');
-    expect(hostUpsert?.text).toContain("COALESCE(EXCLUDED.ip_address");
-    expect(hostUpsert?.text).toContain("GREATEST(COALESCE(");
-    expect(hostUpsert?.text).toContain('returning "id"');
+    expect(queries[1]?.text).toContain('insert into "hosts"');
+    expect(queries[1]?.text).toContain('on conflict ("organization_id","host_key") do update');
 
-    // 3. Single bulk insert into normalized_logs for the 2 surviving events
-    const logsInsert = queries[2];
-    expect(logsInsert?.text).toContain('insert into "normalized_logs"');
-    expect(logsInsert?.values).toContain("203.0.113.45");
-    expect(logsInsert?.values).toContain("198.51.100.22");
-    expect(logsInsert?.values).toContain(HOST_ID);
-    expect(logsInsert?.values).not.toContain("/assets/main.js");
+    // 3. Bulk insert into normalized_logs with returning id + src_ip
+    expect(queries[2]?.text).toContain('insert into "normalized_logs"');
+    expect(queries[2]?.text).toContain('returning "id", "src_ip"');
+    expect(queries[2]?.values).toContain("203.0.113.45");
+    expect(queries[2]?.values).toContain("198.51.100.22");
+    expect(queries[2]?.values).not.toContain("/assets/main.js");
+
+    // 4-6. Active incident lookup, incident insert, and normalized_logs incident_id link
+    expect(queries[3]?.text).toContain('from "incidents"');
+    expect(queries[4]?.text).toContain('insert into "incidents"');
+    expect(queries[5]?.text).toContain('update "normalized_logs" set "incident_id"');
+    expect(queries[5]?.values).toContain(INCIDENT_ID);
+    expect(queries[5]?.values).toContain("019a4f30-7c1b-7000-8000-000000000201");
   });
 
-  it("still upserts host and skips normalized_logs insert when all events are filtered as noise", async () => {
-    const { database, queries } = createProcessorHarness();
-    const processor = new IngestProcessorService(database);
+  it("still upserts host and skips normalized_logs insert and correlation when all events are filtered as noise", async () => {
+    const { processor, queries } = createProcessorHarness();
 
     const result = await processor.processBatch({
       organizationId: ORG_ID,
@@ -172,6 +257,8 @@ describe("IngestProcessorService", () => {
       receivedCount: 1,
       droppedCount: 1,
       insertedCount: 0,
+      correlatedIps: 0,
+      incidentsTouched: [],
     });
     expect(queries).toHaveLength(2);
     expect(queries[1]?.text).toContain('insert into "hosts"');

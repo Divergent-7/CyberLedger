@@ -52,7 +52,7 @@ export class IngestWorkerService implements OnModuleInit, OnModuleDestroy {
 
     this.worker.on("completed", (job, result) => {
       this.logger.debug(
-        `Processed ingest job ${job.id ?? "unknown"}: inserted=${result.insertedCount} dropped=${result.droppedCount} host=${result.hostId}`,
+        `Processed ingest job ${job.id ?? "unknown"}: inserted=${result.insertedCount} dropped=${result.droppedCount} ips=${result.correlatedIps} incidents=${result.incidentsTouched.length} host=${result.hostId}`,
       );
     });
 

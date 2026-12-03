@@ -8,6 +8,6 @@ import { RedisApiKeyCache } from "./redis-api-key.cache.js";
 
 @Module({
   providers: [NeonJwksVerifier, OrgMembershipService, RedisApiKeyCache, NeonAuthGuard, ApiKeyGuard],
-  exports: [RedisApiKeyCache, NeonAuthGuard, ApiKeyGuard],
+  exports: [NeonJwksVerifier, OrgMembershipService, RedisApiKeyCache, NeonAuthGuard, ApiKeyGuard],
 })
 export class AuthModule {}
