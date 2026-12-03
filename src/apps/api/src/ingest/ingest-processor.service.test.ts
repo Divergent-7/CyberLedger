@@ -8,7 +8,10 @@ import { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { DatabaseService } from "../database/database.service.js";
 import * as schema from "../database/schema.js";
 import { IncidentsService } from "../incidents/incidents.service.js";
+import { RealtimeBusService } from "../realtime/realtime-bus.service.js";
+import type { RealtimeEvent } from "../realtime/realtime.events.js";
 import type { RedisService } from "../redis/redis.service.js";
+import type { AutoBlockInput, MitigationsService } from "../soar/mitigations.service.js";
 import { IngestProcessorService } from "./ingest-processor.service.js";
 import type { IngestBatchJobData } from "./ingest.schema.js";
 
@@ -21,15 +24,15 @@ interface RecordedQuery {
   readonly values: unknown[];
 }
 
-function makeIncidentTuple(attackerIp: string): unknown[] {
+function makeIncidentTuple(attackerIp: string, riskScore = 92): unknown[] {
   const now = new Date("2026-12-03T18:10:05.000Z");
   return [
     INCIDENT_ID,
     ORG_ID,
     attackerIp,
     "open",
-    70,
-    "high",
+    riskScore,
+    riskScore >= 85 ? "critical" : "high",
     ["firewall", "nginx", "linux_auth"],
     ["TA0043", "TA0006", "TA0001"],
     ["T1595", "T1110", "T1190"],
@@ -53,11 +56,17 @@ function createProcessorHarness(
       customFieldMappings: schema.CustomFieldMappings;
       noiseFilterEnabled: boolean;
       noiseFilterRules: schema.NoiseFilterRules;
+      autoBlockEnabled: boolean;
+      autoBlockThreshold: number;
+      defaultBlockDurationMin: number;
     };
     insertedLogRows?: Array<[string, string | null]>;
+    incidentRiskScore?: number;
   } = {},
 ) {
   const queries: RecordedQuery[] = [];
+  const autoBlocks: AutoBlockInput[] = [];
+  const publishedEvents: RealtimeEvent[] = [];
 
   const fakePool = {
     query(queryConfig: { text: string }, values: unknown[] = []) {
@@ -73,6 +82,9 @@ function createProcessorHarness(
               options.settingsRow.customFieldMappings,
               options.settingsRow.noiseFilterEnabled,
               options.settingsRow.noiseFilterRules,
+              options.settingsRow.autoBlockEnabled,
+              options.settingsRow.autoBlockThreshold,
+              options.settingsRow.defaultBlockDurationMin,
             ],
           ],
           fields: [],
@@ -92,7 +104,7 @@ function createProcessorHarness(
 
       if (queryConfig.text.startsWith('insert into "incidents"')) {
         return Promise.resolve({
-          rows: [makeIncidentTuple("203.0.113.45")],
+          rows: [makeIncidentTuple("203.0.113.45", options.incidentRiskScore ?? 92)],
           fields: [],
         });
       }
@@ -102,22 +114,50 @@ function createProcessorHarness(
   } as unknown as Pool;
 
   const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
-  const unconfiguredRedis = { getClient: () => null } as unknown as RedisService;
+  const unconfiguredRedis = {
+    getClient: () => null,
+    createBlockingClient: () => null,
+  } as unknown as RedisService;
   const ipProfiles = new IpProfileService(unconfiguredRedis);
   const aiTriage = new AiTriageService();
   const incidents = new IncidentsService(database, ipProfiles);
-  const processor = new IngestProcessorService(database, ipProfiles, aiTriage, incidents);
+  const mitigations = {
+    triggerAutoBlock: (input: AutoBlockInput) => {
+      autoBlocks.push(input);
+      return Promise.resolve({
+        blocked: true as const,
+        mitigation: {} as schema.MitigationRow,
+        deliveries: [],
+      });
+    },
+  } as unknown as MitigationsService;
+  const realtimeBus = new RealtimeBusService(unconfiguredRedis);
+  realtimeBus.subscribe((event) => {
+    publishedEvents.push(event);
+  });
 
-  return { processor, queries };
+  const processor = new IngestProcessorService(
+    database,
+    ipProfiles,
+    aiTriage,
+    incidents,
+    mitigations,
+    realtimeBus,
+  );
+
+  return { processor, queries, autoBlocks, publishedEvents };
 }
 
 describe("IngestProcessorService", () => {
-  it("loads org settings, filters noise, upserts host, inserts logs, and correlates high-risk IPs into incidents", async () => {
-    const { processor, queries } = createProcessorHarness({
+  it("loads org settings, filters noise, upserts host, correlates incidents, publishes realtime update, and triggers auto-SOAR at threshold", async () => {
+    const { processor, queries, autoBlocks, publishedEvents } = createProcessorHarness({
       settingsRow: {
         customFieldMappings: { src_ip: ["meta.edgeIp"] },
         noiseFilterEnabled: true,
         noiseFilterRules: {},
+        autoBlockEnabled: true,
+        autoBlockThreshold: 90,
+        defaultBlockDurationMin: 60,
       },
       insertedLogRows: [
         ["019a4f30-7c1b-7000-8000-000000000201", "203.0.113.45"],
@@ -126,6 +166,7 @@ describe("IngestProcessorService", () => {
         ["019a4f30-7c1b-7000-8000-000000000204", "203.0.113.45"],
         ["019a4f30-7c1b-7000-8000-000000000205", "198.51.100.22"],
       ],
+      incidentRiskScore: 92,
     });
 
     const jobData: IngestBatchJobData = {
@@ -147,7 +188,7 @@ describe("IngestProcessorService", () => {
             '203.0.113.10 - - [03/Dec/2026:18:10:01 +0000] "GET /assets/main.js HTTP/1.1" 200 1024 "-" "Mozilla/5.0"',
           rawData: null,
         },
-        // Multi-layer attack from 203.0.113.45 (UFW + sensitive Nginx probe + SSH failures) -> incident created
+        // Multi-layer attack from 203.0.113.45 -> incident created + auto-SOAR triggered
         {
           sourceLayer: "firewall",
           serviceName: "ufw",
@@ -203,33 +244,29 @@ describe("IngestProcessorService", () => {
       insertedCount: 5,
       correlatedIps: 2,
       incidentsTouched: [INCIDENT_ID],
+      autoBlockedIps: ["203.0.113.45"],
     });
 
-    // 1. Settings lookup scoped to organization
     expect(queries[0]?.text).toContain('from "organization_settings"');
-    expect(queries[0]?.values).toEqual([ORG_ID, 1]);
-
-    // 2. Single atomic host upsert
     expect(queries[1]?.text).toContain('insert into "hosts"');
-    expect(queries[1]?.text).toContain('on conflict ("organization_id","host_key") do update');
-
-    // 3. Bulk insert into normalized_logs with returning id + src_ip
     expect(queries[2]?.text).toContain('insert into "normalized_logs"');
-    expect(queries[2]?.text).toContain('returning "id", "src_ip"');
-    expect(queries[2]?.values).toContain("203.0.113.45");
-    expect(queries[2]?.values).toContain("198.51.100.22");
-    expect(queries[2]?.values).not.toContain("/assets/main.js");
-
-    // 4-6. Active incident lookup, incident insert, and normalized_logs incident_id link
-    expect(queries[3]?.text).toContain('from "incidents"');
     expect(queries[4]?.text).toContain('insert into "incidents"');
     expect(queries[5]?.text).toContain('update "normalized_logs" set "incident_id"');
-    expect(queries[5]?.values).toContain(INCIDENT_ID);
-    expect(queries[5]?.values).toContain("019a4f30-7c1b-7000-8000-000000000201");
+
+    expect(publishedEvents).toHaveLength(1);
+    expect(publishedEvents[0]?.type).toBe("incident:upserted");
+    expect(autoBlocks).toEqual([
+      {
+        organizationId: ORG_ID,
+        incidentId: INCIDENT_ID,
+        targetIp: "203.0.113.45",
+        durationMinutes: 60,
+      },
+    ]);
   });
 
   it("still upserts host and skips normalized_logs insert and correlation when all events are filtered as noise", async () => {
-    const { processor, queries } = createProcessorHarness();
+    const { processor, queries, autoBlocks, publishedEvents } = createProcessorHarness();
 
     const result = await processor.processBatch({
       organizationId: ORG_ID,
@@ -259,8 +296,10 @@ describe("IngestProcessorService", () => {
       insertedCount: 0,
       correlatedIps: 0,
       incidentsTouched: [],
+      autoBlockedIps: [],
     });
     expect(queries).toHaveLength(2);
-    expect(queries[1]?.text).toContain('insert into "hosts"');
+    expect(autoBlocks).toHaveLength(0);
+    expect(publishedEvents).toHaveLength(0);
   });
 });

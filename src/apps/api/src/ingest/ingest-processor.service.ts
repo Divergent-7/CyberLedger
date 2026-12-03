@@ -14,6 +14,8 @@ import {
   organizationSettings,
 } from "../database/schema.js";
 import { IncidentsService } from "../incidents/incidents.service.js";
+import { RealtimeBusService } from "../realtime/realtime-bus.service.js";
+import { MitigationsService } from "../soar/mitigations.service.js";
 import type { IngestBatchJobData } from "./ingest.schema.js";
 import { shouldDropNormalizedLog } from "./normalizer/noise-filter.js";
 import { type NormalizedEventFields, normalizeEvent } from "./normalizer/parsers.js";
@@ -25,18 +27,25 @@ export interface IngestBatchResult {
   readonly insertedCount: number;
   readonly correlatedIps: number;
   readonly incidentsTouched: string[];
+  readonly autoBlockedIps: string[];
 }
 
 interface EffectiveOrgIngestSettings {
   readonly customFieldMappings: CustomFieldMappings;
   readonly noiseFilterEnabled: boolean;
   readonly noiseFilterRules: NoiseFilterRules;
+  readonly autoBlockEnabled: boolean;
+  readonly autoBlockThreshold: number;
+  readonly defaultBlockDurationMin: number;
 }
 
 const DEFAULT_ORG_INGEST_SETTINGS: EffectiveOrgIngestSettings = {
   customFieldMappings: {},
   noiseFilterEnabled: true,
   noiseFilterRules: {},
+  autoBlockEnabled: true,
+  autoBlockThreshold: 90,
+  defaultBlockDurationMin: 60,
 };
 
 @Injectable()
@@ -46,6 +55,8 @@ export class IngestProcessorService {
     private readonly ipProfiles: IpProfileService,
     private readonly aiTriage: AiTriageService,
     private readonly incidents: IncidentsService,
+    private readonly mitigations: MitigationsService,
+    private readonly realtimeBus: RealtimeBusService,
   ) {}
 
   async processBatch(jobData: IngestBatchJobData): Promise<IngestBatchResult> {
@@ -78,6 +89,7 @@ export class IngestProcessorService {
 
     const hostId = await this.upsertHost(jobData, latestLogAt);
     const incidentsTouched: string[] = [];
+    const autoBlockedIps: string[] = [];
     let correlatedIps = 0;
 
     if (survivingEvents.length > 0) {
@@ -135,7 +147,7 @@ export class IngestProcessorService {
         );
 
         if (assessment.riskScore >= INCIDENT_CREATION_THRESHOLD) {
-          const { incident } = await this.incidents.correlateAndUpsertIncident({
+          const { incident, created } = await this.incidents.correlateAndUpsertIncident({
             organizationId: jobData.organizationId,
             attackerIp: ip,
             profile,
@@ -144,6 +156,29 @@ export class IngestProcessorService {
             batchEventCount: ipEvents.length,
           });
           incidentsTouched.push(incident.id);
+
+          await this.realtimeBus.publish({
+            type: "incident:upserted",
+            organizationId: jobData.organizationId,
+            created,
+            incident,
+          });
+
+          if (
+            settings.autoBlockEnabled &&
+            incident.riskScore >= settings.autoBlockThreshold &&
+            incident.status === "open"
+          ) {
+            const autoResult = await this.mitigations.triggerAutoBlock({
+              organizationId: jobData.organizationId,
+              incidentId: incident.id,
+              targetIp: ip,
+              durationMinutes: settings.defaultBlockDurationMin,
+            });
+            if (autoResult.blocked) {
+              autoBlockedIps.push(ip);
+            }
+          }
         }
       }
     }
@@ -155,6 +190,7 @@ export class IngestProcessorService {
       insertedCount: survivingEvents.length,
       correlatedIps,
       incidentsTouched,
+      autoBlockedIps,
     };
   }
 
@@ -164,6 +200,9 @@ export class IngestProcessorService {
         customFieldMappings: organizationSettings.customFieldMappings,
         noiseFilterEnabled: organizationSettings.noiseFilterEnabled,
         noiseFilterRules: organizationSettings.noiseFilterRules,
+        autoBlockEnabled: organizationSettings.autoBlockEnabled,
+        autoBlockThreshold: organizationSettings.autoBlockThreshold,
+        defaultBlockDurationMin: organizationSettings.defaultBlockDurationMin,
       })
       .from(organizationSettings)
       .where(eq(organizationSettings.organizationId, organizationId))
@@ -177,6 +216,9 @@ export class IngestProcessorService {
       customFieldMappings: row.customFieldMappings,
       noiseFilterEnabled: row.noiseFilterEnabled,
       noiseFilterRules: row.noiseFilterRules,
+      autoBlockEnabled: row.autoBlockEnabled,
+      autoBlockThreshold: row.autoBlockThreshold,
+      defaultBlockDurationMin: row.defaultBlockDurationMin,
     };
   }
 
