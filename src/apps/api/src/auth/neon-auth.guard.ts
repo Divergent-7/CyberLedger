@@ -12,7 +12,11 @@ import {
 import { errors as joseErrors } from "jose";
 
 import { UuidSchema } from "../common/validation.js";
-import { type AuthenticatedRequest, extractSingleHeader } from "./auth.types.js";
+import {
+  type AuthenticatedRequest,
+  extractSingleHeader,
+  type VerifiedUserAuth,
+} from "./auth.types.js";
 import {
   AuthConfigurationError,
   InvalidJwtClaimsError,
@@ -48,6 +52,12 @@ export class NeonAuthGuard implements CanActivate {
       throw new UnauthorizedException("Missing or malformed Bearer token");
     }
 
+    const headerOrgId = extractSingleHeader(request.headers, "x-organization-id");
+    request.cyberledgerUser = await this.verifyTokenAndOrg(token, headerOrgId);
+    return true;
+  }
+
+  async verifyTokenAndOrg(token: string, headerOrgId: string | null): Promise<VerifiedUserAuth> {
     let claims: VerifiedJwtClaims;
     try {
       claims = await this.tokenVerifier.verify(token);
@@ -68,23 +78,20 @@ export class NeonAuthGuard implements CanActivate {
       throw new UnauthorizedException("Invalid or expired token");
     }
 
-    const membership = await this.resolveMembership(request, claims);
+    const membership = await this.resolveMembership(headerOrgId, claims);
 
-    request.cyberledgerUser = {
+    return {
       userId: claims.userId,
       email: claims.email,
       organizationId: membership.organizationId,
       role: membership.role,
     };
-
-    return true;
   }
 
   private async resolveMembership(
-    request: AuthenticatedRequest,
+    headerOrgId: string | null,
     claims: VerifiedJwtClaims,
   ): Promise<OrgMembership> {
-    const headerOrgId = extractSingleHeader(request.headers, "x-organization-id");
     let targetOrgId: string | null = null;
 
     if (headerOrgId !== null) {

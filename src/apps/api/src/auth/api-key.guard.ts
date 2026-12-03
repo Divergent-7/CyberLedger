@@ -15,7 +15,11 @@ import {
   hashApiKey,
   parseRawApiKey,
 } from "./api-key.crypto.js";
-import { type AuthenticatedRequest, extractSingleHeader } from "./auth.types.js";
+import {
+  type AuthenticatedRequest,
+  extractSingleHeader,
+  type VerifiedApiKeyAuth,
+} from "./auth.types.js";
 import {
   API_KEY_CACHE_TTL_SEC,
   API_KEY_INVALID_TTL_SEC,
@@ -39,6 +43,11 @@ export class ApiKeyGuard implements CanActivate {
       throw new UnauthorizedException("Missing API key");
     }
 
+    request.cyberledgerApiKey = await this.verifyRawKey(rawHeader);
+    return true;
+  }
+
+  async verifyRawKey(rawHeader: string): Promise<VerifiedApiKeyAuth> {
     const rawKey = parseRawApiKey(rawHeader);
     if (!rawKey) {
       throw new UnauthorizedException("Invalid API key");
@@ -51,13 +60,12 @@ export class ApiKeyGuard implements CanActivate {
         throw new UnauthorizedException("Invalid API key");
       }
 
-      request.cyberledgerApiKey = {
+      this.scheduleTouch(cached.keyId);
+      return {
         keyId: cached.keyId,
         organizationId: cached.organizationId,
         keyPrefix: cached.keyPrefix,
       };
-      this.scheduleTouch(cached.keyId);
-      return true;
     }
 
     const [record] = await this.database.db
@@ -84,13 +92,12 @@ export class ApiKeyGuard implements CanActivate {
     };
     this.cacheInBackground(keyHash, activeEntry, API_KEY_CACHE_TTL_SEC);
 
-    request.cyberledgerApiKey = {
+    this.scheduleTouch(record.id);
+    return {
       keyId: record.id,
       organizationId: record.organizationId,
       keyPrefix,
     };
-    this.scheduleTouch(record.id);
-    return true;
   }
 
   private cacheInBackground(
