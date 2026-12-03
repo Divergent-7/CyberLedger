@@ -1,4 +1,4 @@
-FROM oven/bun:1.2-slim AS builder
+FROM oven/bun:1.4-slim AS builder
 
 WORKDIR /app
 
@@ -14,7 +14,7 @@ COPY src/apps/api ./src/apps/api
 
 RUN bun run --filter @cyberledger/api build
 
-FROM oven/bun:1.2-slim AS runner
+FROM oven/bun:1.4-slim AS runner
 
 WORKDIR /app
 
