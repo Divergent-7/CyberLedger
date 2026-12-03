@@ -278,11 +278,11 @@ describe("NeonAuthGuard", () => {
     }
   });
 
-  it("throws 500 instead of 401 when auth verifier configuration is missing or malformed", async () => {
+  it("throws 500 instead of 401 when auth verifier configuration is missing", async () => {
     const origJwks = process.env.NEON_AUTH_JWKS_URL;
     const origBase = process.env.NEON_AUTH_BASE_URL;
     try {
-      process.env.NEON_AUTH_JWKS_URL = "not-a-url";
+      process.env.NEON_AUTH_JWKS_URL = "   ";
       process.env.NEON_AUTH_BASE_URL = NEON_BASE_URL;
 
       const guard = new NeonAuthGuard(
@@ -342,8 +342,12 @@ describe("NeonJwksVerifier config validation", () => {
     else process.env.NEON_AUTH_BASE_URL = origBase;
   });
 
-  it("throws AuthConfigurationError when NEON_AUTH_BASE_URL is malformed", () => {
+  it("fails fast in constructor when NEON_AUTH_JWKS_URL or NEON_AUTH_BASE_URL is malformed", () => {
     expect(() => deriveNeonIssuers("not-a-url")).toThrow(AuthConfigurationError);
+
+    process.env.NEON_AUTH_JWKS_URL = "not-a-url";
+    process.env.NEON_AUTH_BASE_URL = NEON_BASE_URL;
+    expect(() => new NeonJwksVerifier()).toThrow(AuthConfigurationError);
   });
 
   it("throws AuthConfigurationError when NEON_AUTH_JWKS_URL is missing", async () => {

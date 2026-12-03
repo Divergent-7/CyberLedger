@@ -2,7 +2,6 @@ import { Injectable } from "@nestjs/common";
 import { createRemoteJWKSet, type JWTPayload, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 import { UuidSchema } from "../common/validation.js";
-import { loadMonorepoEnv } from "../database/env.js";
 
 export interface VerifiedJwtClaims {
   readonly userId: string;
@@ -56,54 +55,48 @@ export function extractVerifiedJwtClaims(payload: JWTPayload): VerifiedJwtClaims
   };
 }
 
+function parseJwksUrl(jwksUrl: string): URL {
+  try {
+    return new URL(jwksUrl);
+  } catch {
+    throw new AuthConfigurationError("NEON_AUTH_JWKS_URL must be a valid http:// or https:// URL.");
+  }
+}
+
 @Injectable()
 export class NeonJwksVerifier {
   private keySet: JWTVerifyGetKey | null = null;
   private issuers: string[] | null = null;
 
   constructor() {
-    loadMonorepoEnv("NEON_AUTH_JWKS_URL");
-    loadMonorepoEnv("NEON_AUTH_BASE_URL");
+    const jwksUrl = process.env.NEON_AUTH_JWKS_URL?.trim();
+    const baseUrl = process.env.NEON_AUTH_BASE_URL?.trim();
+
+    if (jwksUrl && baseUrl) {
+      this.keySet = createRemoteJWKSet(parseJwksUrl(jwksUrl));
+      this.issuers = deriveNeonIssuers(baseUrl);
+    } else if (jwksUrl) {
+      parseJwksUrl(jwksUrl);
+    } else if (baseUrl) {
+      deriveNeonIssuers(baseUrl);
+    }
   }
 
   static fromKeySet(keySet: JWTVerifyGetKey, expectedIssuers: readonly string[]): NeonJwksVerifier {
-    const verifier = new NeonJwksVerifier();
+    const verifier = Object.create(NeonJwksVerifier.prototype) as NeonJwksVerifier;
     verifier.keySet = keySet;
     verifier.issuers = [...expectedIssuers];
     return verifier;
   }
 
   async verify(token: string): Promise<VerifiedJwtClaims> {
-    const { keySet, issuers } = this.resolveConfig();
-    const { payload } = await jwtVerify(token, keySet, { issuer: issuers });
-    return extractVerifiedJwtClaims(payload);
-  }
-
-  private resolveConfig(): { keySet: JWTVerifyGetKey; issuers: string[] } {
-    if (this.keySet && this.issuers) {
-      return { keySet: this.keySet, issuers: this.issuers };
-    }
-
-    const jwksUrl = process.env.NEON_AUTH_JWKS_URL?.trim();
-    const baseUrl = process.env.NEON_AUTH_BASE_URL?.trim();
-
-    if (!jwksUrl || !baseUrl) {
+    if (!this.keySet || !this.issuers) {
       throw new AuthConfigurationError(
         "NEON_AUTH_JWKS_URL and NEON_AUTH_BASE_URL must be configured to verify Neon Auth JWTs.",
       );
     }
 
-    let parsedJwksUrl: URL;
-    try {
-      parsedJwksUrl = new URL(jwksUrl);
-    } catch {
-      throw new AuthConfigurationError(
-        "NEON_AUTH_JWKS_URL must be a valid http:// or https:// URL.",
-      );
-    }
-
-    this.keySet = createRemoteJWKSet(parsedJwksUrl);
-    this.issuers = deriveNeonIssuers(baseUrl);
-    return { keySet: this.keySet, issuers: this.issuers };
+    const { payload } = await jwtVerify(token, this.keySet, { issuer: this.issuers });
+    return extractVerifiedJwtClaims(payload);
   }
 }

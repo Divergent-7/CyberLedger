@@ -18,7 +18,6 @@
     "@nestjs/common": "^11.1.0",
     "@nestjs/core": "^11.1.0",
     "@nestjs/platform-fastify": "^11.1.0",
-    "bullmq": "^6.7.10",
     "drizzle-orm": "^0.45.4",
     "ioredis": "^6.1.1",
     "jose": "^6.2.19",

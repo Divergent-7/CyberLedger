@@ -1,8 +1,6 @@
 import { Injectable, Logger, type OnModuleDestroy } from "@nestjs/common";
 import { Redis } from "ioredis";
 
-import { loadMonorepoEnv } from "../database/env.js";
-
 export type RedisHealthStatus = "ok" | "unconfigured" | "error";
 
 export function validateRedisUrl(redisUrl: string): string {
@@ -33,7 +31,6 @@ export class RedisService implements OnModuleDestroy {
   private client: Redis | null = null;
 
   constructor() {
-    loadMonorepoEnv("REDIS_URL");
     const raw = process.env.REDIS_URL?.trim();
     this.redisUrl = raw && raw.length > 0 ? validateRedisUrl(raw) : null;
   }
