@@ -1,14 +1,16 @@
-import { beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeAll, describe, expect, it } from "bun:test";
 
 import {
   BadRequestException,
   type ExecutionContext,
   ForbiddenException,
   InternalServerErrorException,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
-import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
+import { createLocalJWKSet, errors as joseErrors, exportJWK, generateKeyPair, SignJWT } from "jose";
 
+import type { DatabaseService } from "../database/database.service.js";
 import type { AuthenticatedRequest } from "./auth.types.js";
 import { NeonAuthGuard } from "./neon-auth.guard.js";
 import {
@@ -16,7 +18,7 @@ import {
   deriveNeonIssuers,
   NeonJwksVerifier,
 } from "./neon-jwks.verifier.js";
-import type { OrgMembership, OrgMembershipService } from "./org-membership.service.js";
+import { type OrgMembership, OrgMembershipService } from "./org-membership.service.js";
 
 const NEON_BASE_URL = "https://ep-test-123.neonauth.us-east-1.aws.neon.tech/neondb/auth";
 const NEON_ORIGIN = "https://ep-test-123.neonauth.us-east-1.aws.neon.tech";
@@ -276,21 +278,117 @@ describe("NeonAuthGuard", () => {
     }
   });
 
-  it("throws 500 instead of 401 when auth verifier configuration is missing", async () => {
-    const misconfiguredVerifier = {
-      verify: () => Promise.reject(new AuthConfigurationError("NEON_AUTH_JWKS_URL missing")),
-    } as unknown as NeonJwksVerifier;
-    const guard = new NeonAuthGuard(
-      misconfiguredVerifier,
-      createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
-    );
+  it("throws 500 instead of 401 when auth verifier configuration is missing or malformed", async () => {
+    const origJwks = process.env.NEON_AUTH_JWKS_URL;
+    const origBase = process.env.NEON_AUTH_BASE_URL;
+    try {
+      process.env.NEON_AUTH_JWKS_URL = "not-a-url";
+      process.env.NEON_AUTH_BASE_URL = NEON_BASE_URL;
 
+      const guard = new NeonAuthGuard(
+        new NeonJwksVerifier(),
+        createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
+      );
+
+      await expect(
+        guard.canActivate(
+          createHttpContext({ headers: { authorization: "Bearer some.jwt.token" } }),
+        ),
+      ).rejects.toBeInstanceOf(InternalServerErrorException);
+    } finally {
+      if (origJwks === undefined) delete process.env.NEON_AUTH_JWKS_URL;
+      else process.env.NEON_AUTH_JWKS_URL = origJwks;
+      if (origBase === undefined) delete process.env.NEON_AUTH_BASE_URL;
+      else process.env.NEON_AUTH_BASE_URL = origBase;
+    }
+  });
+
+  it("throws 503 instead of 401 when JWKS fetch times out or fails over the network", async () => {
+    const memberships = createMembershipService([{ organizationId: ORG_A, role: "owner" }]);
     const request: AuthenticatedRequest = {
       headers: { authorization: "Bearer some.jwt.token" },
     };
 
-    await expect(guard.canActivate(createHttpContext(request))).rejects.toBeInstanceOf(
-      InternalServerErrorException,
+    const timeoutGuard = new NeonAuthGuard(
+      {
+        verify: () => Promise.reject(new joseErrors.JWKSTimeout()),
+      } as unknown as NeonJwksVerifier,
+      memberships,
     );
+    await expect(timeoutGuard.canActivate(createHttpContext(request))).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+
+    const networkGuard = new NeonAuthGuard(
+      {
+        verify: () => Promise.reject(new TypeError("fetch failed")),
+      } as unknown as NeonJwksVerifier,
+      memberships,
+    );
+    await expect(networkGuard.canActivate(createHttpContext(request))).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+  });
+});
+
+describe("NeonJwksVerifier config validation", () => {
+  const origJwks = process.env.NEON_AUTH_JWKS_URL;
+  const origBase = process.env.NEON_AUTH_BASE_URL;
+
+  afterEach(() => {
+    if (origJwks === undefined) delete process.env.NEON_AUTH_JWKS_URL;
+    else process.env.NEON_AUTH_JWKS_URL = origJwks;
+    if (origBase === undefined) delete process.env.NEON_AUTH_BASE_URL;
+    else process.env.NEON_AUTH_BASE_URL = origBase;
+  });
+
+  it("throws AuthConfigurationError when NEON_AUTH_BASE_URL is malformed", () => {
+    expect(() => deriveNeonIssuers("not-a-url")).toThrow(AuthConfigurationError);
+  });
+
+  it("throws AuthConfigurationError when NEON_AUTH_JWKS_URL is missing", async () => {
+    process.env.NEON_AUTH_JWKS_URL = "   ";
+    process.env.NEON_AUTH_BASE_URL = NEON_BASE_URL;
+    const realVerifier = new NeonJwksVerifier();
+
+    await expect(realVerifier.verify("header.payload.sig")).rejects.toBeInstanceOf(
+      AuthConfigurationError,
+    );
+  });
+});
+
+describe("OrgMembershipService", () => {
+  it("maps findMembership and listMemberships rows from neon_auth.member", async () => {
+    const executed: unknown[] = [];
+    const database = {
+      db: {
+        execute: (query: unknown) => {
+          executed.push(query);
+          if (executed.length === 1) {
+            return Promise.resolve({ rows: [{ organization_id: ORG_A, role: "owner" }] });
+          }
+          if (executed.length === 2) {
+            return Promise.resolve({ rows: [] });
+          }
+          return Promise.resolve({
+            rows: [
+              { organization_id: ORG_A, role: "owner" },
+              { organization_id: ORG_B, role: "member" },
+            ],
+          });
+        },
+      },
+    } as unknown as DatabaseService;
+
+    const service = new OrgMembershipService(database);
+    expect(await service.findMembership(USER_ID, ORG_A)).toEqual({
+      organizationId: ORG_A,
+      role: "owner",
+    });
+    expect(await service.findMembership(USER_ID, OTHER_ORG)).toBeNull();
+    expect(await service.listMemberships(USER_ID)).toEqual([
+      { organizationId: ORG_A, role: "owner" },
+      { organizationId: ORG_B, role: "member" },
+    ]);
   });
 });
