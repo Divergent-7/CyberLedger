@@ -1,0 +1,211 @@
+"""Configuration loading for the CyberLedger SOAR responder agent."""
+
+from __future__ import annotations
+
+import os
+import platform
+import socket
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from . import AGENT_VERSION_STRING
+
+FirewallBackend = Literal["ufw", "iptables", "dry_run"]
+
+
+def detect_os_info() -> str:
+    """Return a concise OS string such as 'Ubuntu 24.04.1 LTS (Linux 6.8.0)'."""
+    pretty_name: str | None = None
+    os_release = Path("/etc/os-release")
+    if os_release.is_file():
+        try:
+            for line in os_release.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("PRETTY_NAME="):
+                    pretty_name = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    break
+        except OSError:
+            pretty_name = None
+
+    kernel = f"{platform.system()} {platform.release()}".strip()
+    if pretty_name:
+        return f"{pretty_name} ({kernel})"[:255]
+    return (kernel or "Linux")[:255]
+
+
+def detect_primary_ip() -> str | None:
+    """Best-effort detection of the host's outbound interface IP without sending packets."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 80))
+            ip = sock.getsockname()[0]
+            return ip if isinstance(ip, str) and ip else None
+    except OSError:
+        return None
+
+
+def _parse_bool(raw: str | None, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    api_url: str
+    api_key: str
+    hostname: str
+    host_key: str
+    host_ip: str | None = None
+    os_info: str = ""
+    agent_version: str = AGENT_VERSION_STRING
+    firewall_backend: FirewallBackend = "ufw"
+    dry_run: bool = False
+    use_sudo: bool = True
+    allowlist_file: Path | None = None
+    allowlist_entries: tuple[str, ...] = ()
+    protect_private_ranges: bool = False
+    heartbeat_interval_s: float = 30.0
+    command_timeout_s: float = 4.0
+    fluent_relay_enabled: bool = False
+    fluent_relay_host: str = "127.0.0.1"
+    fluent_relay_port: int = 24224
+
+    def effective_backend(self) -> FirewallBackend:
+        return "dry_run" if self.dry_run else self.firewall_backend
+
+    def handshake_auth(self) -> dict[str, str]:
+        payload: dict[str, str] = {
+            "apiKey": self.api_key,
+            "hostname": self.hostname,
+            "hostKey": self.host_key,
+            "agentVersion": self.agent_version,
+        }
+        if self.host_ip:
+            payload["hostIp"] = self.host_ip
+        if self.os_info:
+            payload["osInfo"] = self.os_info
+        return payload
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        api_url: str | None = None,
+        api_key: str | None = None,
+        hostname: str | None = None,
+        host_key: str | None = None,
+        host_ip: str | None = None,
+        firewall_backend: FirewallBackend | None = None,
+        dry_run: bool | None = None,
+        use_sudo: bool | None = None,
+        allowlist_file: str | Path | None = None,
+        protect_private_ranges: bool | None = None,
+        heartbeat_interval_s: float | None = None,
+        fluent_relay_enabled: bool | None = None,
+        fluent_relay_port: int | None = None,
+    ) -> AgentConfig:
+        resolved_url = (
+            api_url or os.environ.get("CYBERLEDGER_API_URL") or "http://localhost:4000"
+        ).strip().rstrip("/")
+        if not resolved_url.startswith(("http://", "https://")):
+            raise ValueError("CYBERLEDGER_API_URL must start with http:// or https://")
+
+        resolved_key = (api_key or os.environ.get("CYBERLEDGER_API_KEY") or "").strip()
+        if not resolved_key:
+            raise ValueError("CYBERLEDGER_API_KEY is required")
+
+        resolved_hostname = (
+            hostname or os.environ.get("CYBERLEDGER_HOSTNAME") or socket.gethostname()
+        ).strip()
+        if not resolved_hostname:
+            raise ValueError("hostname must not be empty")
+
+        resolved_host_key = (
+            host_key or os.environ.get("CYBERLEDGER_HOST_KEY") or resolved_hostname.lower()
+        ).strip().lower()
+
+        resolved_host_ip = (
+            host_ip
+            if host_ip is not None
+            else os.environ.get("CYBERLEDGER_HOST_IP") or detect_primary_ip()
+        )
+        if resolved_host_ip is not None:
+            resolved_host_ip = resolved_host_ip.strip() or None
+
+        env_backend = os.environ.get("CYBERLEDGER_FIREWALL_BACKEND", "ufw").strip().lower()
+        resolved_backend: FirewallBackend
+        if firewall_backend is not None:
+            resolved_backend = firewall_backend
+        elif env_backend in ("ufw", "iptables", "dry_run"):
+            resolved_backend = env_backend  # type: ignore[assignment]
+        else:
+            raise ValueError(
+                f"Unsupported CYBERLEDGER_FIREWALL_BACKEND '{env_backend}'. Expected ufw, iptables, or dry_run."
+            )
+
+        resolved_dry_run = (
+            dry_run
+            if dry_run is not None
+            else _parse_bool(os.environ.get("CYBERLEDGER_DRY_RUN"), default=False)
+        )
+        resolved_use_sudo = (
+            use_sudo
+            if use_sudo is not None
+            else _parse_bool(os.environ.get("CYBERLEDGER_USE_SUDO"), default=True)
+        )
+
+        raw_allowlist_file = (
+            str(allowlist_file)
+            if allowlist_file is not None
+            else os.environ.get("CYBERLEDGER_ALLOWLIST_FILE", "/etc/cyberledger/allowlist.txt")
+        ).strip()
+        resolved_allowlist_file = Path(raw_allowlist_file) if raw_allowlist_file else None
+
+        raw_allowlist_env = os.environ.get("CYBERLEDGER_LOCAL_ALLOWLIST", "")
+        allowlist_entries = tuple(
+            item.strip() for item in raw_allowlist_env.split(",") if item.strip()
+        )
+
+        resolved_protect_private = (
+            protect_private_ranges
+            if protect_private_ranges is not None
+            else _parse_bool(os.environ.get("CYBERLEDGER_PROTECT_PRIVATE_RANGES"), default=False)
+        )
+
+        resolved_heartbeat = (
+            heartbeat_interval_s
+            if heartbeat_interval_s is not None
+            else float(os.environ.get("CYBERLEDGER_HEARTBEAT_INTERVAL_S", "30"))
+        )
+        if resolved_heartbeat < 2.0:
+            raise ValueError("heartbeat_interval_s must be at least 2.0 seconds")
+
+        resolved_relay_enabled = (
+            fluent_relay_enabled
+            if fluent_relay_enabled is not None
+            else _parse_bool(os.environ.get("CYBERLEDGER_FLUENT_RELAY_ENABLED"), default=False)
+        )
+        resolved_relay_port = (
+            fluent_relay_port
+            if fluent_relay_port is not None
+            else int(os.environ.get("CYBERLEDGER_FLUENT_RELAY_PORT", "24224"))
+        )
+
+        return cls(
+            api_url=resolved_url,
+            api_key=resolved_key,
+            hostname=resolved_hostname,
+            host_key=resolved_host_key,
+            host_ip=resolved_host_ip,
+            os_info=detect_os_info(),
+            firewall_backend=resolved_backend,
+            dry_run=resolved_dry_run,
+            use_sudo=resolved_use_sudo,
+            allowlist_file=resolved_allowlist_file,
+            allowlist_entries=allowlist_entries,
+            protect_private_ranges=resolved_protect_private,
+            heartbeat_interval_s=resolved_heartbeat,
+            fluent_relay_enabled=resolved_relay_enabled,
+            fluent_relay_port=resolved_relay_port,
+        )

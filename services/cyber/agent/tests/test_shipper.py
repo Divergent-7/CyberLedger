@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+import json
+import urllib.request
+
+from cyberledger_agent.config import AgentConfig
+from cyberledger_agent.shipper import (
+    FluentBitRelayServer,
+    build_ingest_envelopes,
+    normalize_fluent_records,
+)
+
+
+def _make_config(port: int = 0) -> AgentConfig:
+    return AgentConfig.from_env(
+        api_url="https://api.cyberledger.dev",
+        api_key="cl_live_shipper_test",
+        hostname="prod-edge-01",
+        host_ip="10.0.1.12",
+        dry_run=True,
+        fluent_relay_port=port,
+    )
+
+
+def test_normalize_and_chunk_fluent_bit_records_into_ingest_envelopes() -> None:
+    config = _make_config()
+    records = normalize_fluent_records(
+        [
+            {"source_layer": "nginx", "service_name": "nginx", "message": "GET / 200"},
+            {"source_layer": "unknown_layer", "message": "dropped"},
+            {"source_layer": "linux_auth", "service_name": "sshd", "message": "Failed password"},
+        ]
+    )
+    assert len(records) == 2
+
+    envelopes = build_ingest_envelopes(config, records, max_events=1)
+    assert len(envelopes) == 2
+
+    first = json.loads(envelopes[0].decode("utf-8"))
+    assert first["hostname"] == "prod-edge-01"
+    assert first["host_key"] == "prod-edge-01"
+    assert first["host_ip"] == "10.0.1.12"
+    assert len(first["events"]) == 1
+    assert first["events"][0]["source_layer"] == "nginx"
+
+
+def test_fluent_bit_relay_server_forwards_enveloped_batches() -> None:
+    forwarded: list[dict[str, object]] = []
+
+    def fake_forwarder(_cfg: AgentConfig, body: bytes) -> int:
+        forwarded.append(json.loads(body.decode("utf-8")))
+        return 202
+
+    relay = FluentBitRelayServer(_make_config(port=0), forwarder=fake_forwarder)
+    relay.start()
+    try:
+        payload = json.dumps(
+            [
+                {
+                    "timestamp": "2026-12-03T18:10:00.000Z",
+                    "source_layer": "firewall",
+                    "service_name": "ufw",
+                    "message": "[UFW BLOCK] SRC=203.0.113.45 DST=10.0.1.12 DPT=22",
+                }
+            ]
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{relay.port}/ingest",
+            data=payload,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 202
+
+        assert len(forwarded) == 1
+        assert forwarded[0]["hostname"] == "prod-edge-01"
+        events = forwarded[0]["events"]
+        assert isinstance(events, list) and len(events) == 1
+    finally:
+        relay.stop()
