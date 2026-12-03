@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+from cyberledger_ai.schemas import AnalyzeEvent, AnalyzeRequest, IpProfileCounters, IpProfileSnapshot
+from cyberledger_ai.stage1_scorer import evaluate_stage1
+
+
+def _make_request(
+    *,
+    attacker_ip: str = "203.0.113.45",
+    counters: IpProfileCounters | None = None,
+    layers: list[str] | None = None,
+    ports: list[int] | None = None,
+    paths: list[str] | None = None,
+    usernames: list[str] | None = None,
+    total_events: int = 10,
+    events: list[AnalyzeEvent] | None = None,
+) -> AnalyzeRequest:
+    return AnalyzeRequest(
+        organization_id="22222222-2222-4222-8222-222222222222",
+        attacker_ip=attacker_ip,
+        profile=IpProfileSnapshot(
+            organizationId="22222222-2222-4222-8222-222222222222",
+            ip=attacker_ip,
+            firstSeenAt="2026-12-03T18:00:00.000Z",
+            lastSeenAt="2026-12-03T18:10:00.000Z",
+            totalEvents=total_events,
+            counters=counters or IpProfileCounters(),
+            layersTouched=layers or ["nginx"],  # type: ignore[arg-type]
+            targetedPorts=ports or [],
+            targetedPaths=paths or [],
+            targetedUsernames=usernames or [],
+            targetedHosts=["host-1"],
+            timeline=[],
+        ),
+        events=events or [],
+    )
+
+
+def test_stage1_scores_benign_traffic_low() -> None:
+    req = _make_request(
+        total_events=2,
+        events=[
+            AnalyzeEvent(
+                timestamp="2026-12-03T18:10:00.000Z",
+                source_layer="nginx",
+                http_method="GET",
+                endpoint="/api/products",
+                status_code=200,
+                outcome="success",
+            )
+        ],
+    )
+    res = evaluate_stage1(req)
+    assert res.risk_score < 40
+    assert res.severity == "low"
+
+
+def test_stage1_detects_sqli_and_multi_layer_kill_chain() -> None:
+    req = _make_request(
+        counters=IpProfileCounters(firewallBlocks=12, http4xx=8, authFailures=7),
+        layers=["firewall", "nginx", "linux_auth"],
+        ports=[22, 80, 443, 5432],
+        paths=["/.env", "/login?id=1 UNION SELECT password FROM users"],
+        usernames=["root", "admin", "ubuntu"],
+        total_events=27,
+        events=[
+            AnalyzeEvent(
+                timestamp="2026-12-03T18:10:00.000Z",
+                source_layer="nginx",
+                http_method="POST",
+                endpoint="/login",
+                status_code=500,
+                outcome="failure",
+                raw_message="POST /login ' UNION SELECT username,password FROM users --",
+            )
+        ],
+    )
+    res = evaluate_stage1(req)
+    assert res.risk_score >= 90
+    assert res.severity == "critical"
+    technique_ids = {entry.technique_id for entry in res.mitre_entries}
+    assert {"T1190", "T1110", "T1595"}.issubset(technique_ids)
+    assert any("Block 203.0.113.45" in step for step in res.remediation_steps)
+
+
+def test_stage1_detects_rce_and_sudo_escalation() -> None:
+    req = _make_request(
+        counters=IpProfileCounters(authFailures=2, http5xx=2),
+        layers=["nginx", "linux_auth"],
+        events=[
+            AnalyzeEvent(
+                timestamp="2026-12-03T18:10:00.000Z",
+                source_layer="nginx",
+                endpoint="/api/export?file=a;whoami",
+                status_code=500,
+                outcome="failure",
+            ),
+            AnalyzeEvent(
+                timestamp="2026-12-03T18:10:05.000Z",
+                source_layer="linux_auth",
+                service_name="sudo",
+                action="sudo_exec",
+                outcome="denied",
+            ),
+        ],
+    )
+    res = evaluate_stage1(req)
+    assert res.risk_score >= 85
+    assert "command injection" in res.title.lower()
+    technique_ids = {entry.technique_id for entry in res.mitre_entries}
+    assert "T1190" in technique_ids
+    assert "T1548" in technique_ids
