@@ -13,6 +13,7 @@ dependencies = ["python-socketio[client]>=5.11.4,<6.0.0", "websocket-client>=1.8
 dev = ["pytest>=8.3.0,<9.0.0"]
 
 [project.scripts]
+cyberledger = "cyberledger_agent.cli:main_cli"
 cyberledger-agent = "cyberledger_agent.cli:main"
 
 [tool.setuptools.packages.find]

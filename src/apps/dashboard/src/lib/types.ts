@@ -199,6 +199,30 @@ export interface ApiCreatedKey extends ApiKeyMetadata {
   apiKey: string;
 }
 
+export type DevicePairingStatus = "pending" | "approved" | "denied";
+
+export interface ApiDevicePairingLookup {
+  status: DevicePairingStatus;
+  userCode: string;
+  hostname: string;
+  osInfo: string | null;
+  expiresAt: string;
+}
+
+export type ApiDevicePairingDecision =
+  | {
+      status: "approved";
+      userCode: string;
+      hostname: string;
+      apiKeyId: string;
+      organizationId: string;
+    }
+  | {
+      status: "denied";
+      userCode: string;
+      hostname: string;
+    };
+
 export type CustomFieldMappings = Partial<
   Record<
     | "src_ip"

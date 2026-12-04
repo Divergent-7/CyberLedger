@@ -1,6 +1,8 @@
 import type {
   ApiAllowlist,
   ApiCreatedKey,
+  ApiDevicePairingDecision,
+  ApiDevicePairingLookup,
   ApiHost,
   ApiIncident,
   ApiIncidentDetail,
@@ -271,5 +273,26 @@ export class CyberLedgerApiClient {
       method: "PATCH",
       body: input,
     });
+  }
+
+  async getDevicePairing(userCode: string, signal?: AbortSignal): Promise<ApiDevicePairingLookup> {
+    return this.request<ApiDevicePairingLookup>(
+      `/api/v1/device-auth/${encodeURIComponent(userCode)}`,
+      { signal },
+    );
+  }
+
+  async approveDevicePairing(userCode: string): Promise<ApiDevicePairingDecision> {
+    return this.request<ApiDevicePairingDecision>(
+      `/api/v1/device-auth/${encodeURIComponent(userCode)}/approve`,
+      { method: "POST" },
+    );
+  }
+
+  async denyDevicePairing(userCode: string): Promise<ApiDevicePairingDecision> {
+    return this.request<ApiDevicePairingDecision>(
+      `/api/v1/device-auth/${encodeURIComponent(userCode)}/deny`,
+      { method: "POST" },
+    );
   }
 }

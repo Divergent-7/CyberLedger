@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 
-import { API_URL } from "@/lib/api";
+import { API_URL, WWW_URL } from "@/lib/api";
 import type { ApiCreatedKey } from "@/lib/types";
 
 interface AddServerModalProps {
@@ -44,11 +44,13 @@ export const AddServerModal = memo(function AddServerModal({
 
   if (!open) return null;
 
-  const displayKey = createdKey ?? "<YOUR_CL_LIVE_API_KEY>";
-  const sampleCommand = `curl -sS -X POST "${API_URL}/api/v1/ingest" -H "x-api-key: ${displayKey}" -H "Content-Type: application/json" -d '{"hostname":"$(hostname)","source_layer":"linux_auth","events":["Failed password for root from 203.0.113.45 port 54321 ssh2"]}'`;
+  const apiUrlFlag = API_URL === "https://api.cyberledger.dev" ? "" : ` --api-url "${API_URL}"`;
+  const installCommand = createdKey
+    ? `curl -sSL "${WWW_URL}/install.sh" | sudo bash -s -- --key "${createdKey}"${apiUrlFlag}`
+    : `curl -sSL "${WWW_URL}/install.sh" | sudo bash && sudo cyberledger auth${apiUrlFlag}`;
 
   const handleCopy = async () => {
-    await navigator.clipboard?.writeText(sampleCommand).catch(() => null);
+    await navigator.clipboard?.writeText(installCommand).catch(() => null);
     setCopied(true);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
@@ -85,10 +87,25 @@ export const AddServerModal = memo(function AddServerModal({
           Connect a Linux server
         </h2>
         <p className="text-ink-secondary mt-1.5 text-[13px] leading-[1.55]">
-          Point Fluent Bit at <code className="font-mono text-[12px]">{API_URL}/api/v1/ingest</code>{" "}
-          and connect the outbound SOAR agent to{" "}
-          <code className="font-mono text-[12px]">/agent</code> using an organization API key.
+          Run the two-step installer on Ubuntu or Debian to set up the{" "}
+          <code className="font-mono text-[12px]">cyberledger</code> CLI, systemd SOAR agent, and
+          Fluent Bit templates, then approve the host in your browser.
         </p>
+
+        <div className="border-line bg-well mt-4 flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
+          <code className="text-ink-soft overflow-x-auto font-mono text-[11.5px] whitespace-nowrap">
+            <span className="text-accent mr-1.5 select-none">$</span>
+            {installCommand}
+          </code>
+          <button
+            ref={copyBtnRef}
+            type="button"
+            onClick={() => void handleCopy()}
+            className="border-line bg-surface text-ink hover:border-line-hover hover:bg-surface-hover shrink-0 cursor-pointer rounded border px-2.5 py-1 text-[12px] font-medium transition-colors"
+          >
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
 
         {canCreateKey ? (
           <div className="border-line bg-well/60 mt-4 rounded-md border p-3">
@@ -96,7 +113,7 @@ export const AddServerModal = memo(function AddServerModal({
               htmlFor="modalKeyName"
               className="text-ink-secondary block text-[11.5px] font-medium"
             >
-              Generate a dedicated host API key (shown once)
+              Headless / CI mode: generate a dedicated host API key (shown once)
             </label>
             <div className="mt-2 flex items-center gap-2">
               <input
@@ -118,26 +135,17 @@ export const AddServerModal = memo(function AddServerModal({
             </div>
             {createdKey ? (
               <p className="text-safe mt-2 font-mono text-[11px]">
-                Key created and inserted below — copy it now; it will not be shown again.
+                Key created and inserted into the command above — copy it now; it will not be shown
+                again.
               </p>
             ) : null}
           </div>
         ) : null}
 
-        <div className="border-line bg-well mt-4 flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
-          <code className="text-ink-soft overflow-x-auto font-mono text-[11.5px] whitespace-nowrap">
-            <span className="text-accent mr-1.5 select-none">$</span>
-            {sampleCommand}
-          </code>
-          <button
-            ref={copyBtnRef}
-            type="button"
-            onClick={() => void handleCopy()}
-            className="border-line bg-surface text-ink hover:border-line-hover hover:bg-surface-hover shrink-0 cursor-pointer rounded border px-2.5 py-1 text-[12px] font-medium transition-colors"
-          >
-            {copied ? "Copied" : "Copy"}
-          </button>
-        </div>
+        <p className="text-ink-muted mt-2.5 text-[11.5px]">
+          After install, run <code className="font-mono">cyberledger status</code> or{" "}
+          <code className="font-mono">cyberledger test</code> on the host to verify connectivity.
+        </p>
 
         <div className="mt-5 flex items-center justify-end gap-2">
           <button

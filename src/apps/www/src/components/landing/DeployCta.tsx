@@ -1,6 +1,6 @@
 import { CopyInstallButton, DeployAuthActions } from "@/components/landing/LandingAuthActions";
 
-const INSTALL_CMD = "curl -sSL get.cyberledger.dev | sudo sh";
+const INSTALL_CMD = "curl -sSL https://www.cyberledger.dev/install.sh | sudo bash";
 
 export function DeployCta() {
   return (
