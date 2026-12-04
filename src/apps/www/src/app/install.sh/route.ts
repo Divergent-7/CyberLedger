@@ -17,13 +17,13 @@ TARBALL_URL="\${CYBERLEDGER_TARBALL_URL:-}"
 SKIP_FLUENT_BIT="\${CYBERLEDGER_SKIP_FLUENT_BIT:-false}"
 
 if [[ -t 1 ]]; then
-  C_RESET='\033[0m'
-  C_BOLD='\033[1m'
-  C_DIM='\033[2m'
-  C_CYAN='\033[36m'
-  C_GREEN='\033[32m'
-  C_YELLOW='\033[33m'
-  C_RED='\033[31m'
+  C_RESET='\\033[0m'
+  C_BOLD='\\033[1m'
+  C_DIM='\\033[2m'
+  C_CYAN='\\033[36m'
+  C_GREEN='\\033[32m'
+  C_YELLOW='\\033[33m'
+  C_RED='\\033[31m'
   IS_TTY=1
 else
   C_RESET='' C_BOLD='' C_DIM='' C_CYAN='' C_GREEN='' C_YELLOW='' C_RED=''
@@ -61,12 +61,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ $EUID -ne 0 ]]; then
-  printf "%bError:%b CyberLedger installer must be run as root (use sudo).\n" "\${C_RED}" "\${C_RESET}" >&2
+  printf "%bError:%b CyberLedger installer must be run as root (use sudo).\\n" "\${C_RED}" "\${C_RESET}" >&2
   exit 1
 fi
 
 if [[ -n "\${API_KEY}" && "\${API_KEY}" != cl_live_* ]]; then
-  printf "%bError:%b API key must start with 'cl_live_'.\n" "\${C_RED}" "\${C_RESET}" >&2
+  printf "%bError:%b API key must start with 'cl_live_'.\\n" "\${C_RED}" "\${C_RESET}" >&2
   exit 1
 fi
 
@@ -87,30 +87,30 @@ run_step() {
     local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
     local i=0
     while kill -0 "\${pid}" 2>/dev/null; do
-      printf "\r  %b%s%b %s" "\${C_CYAN}" "\${frames[\${i}]}" "\${C_RESET}" "\${label}"
+      printf "\\r  %b%s%b %s" "\${C_CYAN}" "\${frames[\${i}]}" "\${C_RESET}" "\${label}"
       i=$(( (i + 1) % \${#frames[@]} ))
       sleep 0.1
     done
     if wait "\${pid}"; then
-      printf "\r  %b✓%b %s\033[K\n" "\${C_GREEN}" "\${C_RESET}" "\${label}"
+      printf "\\r  %b✓%b %s\\033[K\\n" "\${C_GREEN}" "\${C_RESET}" "\${label}"
     else
-      printf "\r  %b✗%b %s\033[K\n" "\${C_RED}" "\${C_RESET}" "\${label}" >&2
-      printf "%b--- Last 30 lines of installer output ---%b\n" "\${C_DIM}" "\${C_RESET}" >&2
+      printf "\\r  %b✗%b %s\\033[K\\n" "\${C_RED}" "\${C_RESET}" "\${label}" >&2
+      printf "%b--- Last 30 lines of installer output ---%b\\n" "\${C_DIM}" "\${C_RESET}" >&2
       tail -n 30 "\${LOG_FILE}" >&2 || true
       exit 1
     fi
   else
     if "$@" >>"\${LOG_FILE}" 2>&1; then
-      printf "  [ok] %s\n" "\${label}"
+      printf "  [ok] %s\\n" "\${label}"
     else
-      printf "  [fail] %s\n" "\${label}" >&2
+      printf "  [fail] %s\\n" "\${label}" >&2
       tail -n 30 "\${LOG_FILE}" >&2 || true
       exit 1
     fi
   fi
 }
 
-printf "\n%b%bCyberLedger%b %bLinux Host Installer%b\n\n" "\${C_BOLD}" "\${C_CYAN}" "\${C_RESET}" "\${C_DIM}" "\${C_RESET}"
+printf "\\n%b%bCyberLedger%b %bLinux Host Installer%b\\n\\n" "\${C_BOLD}" "\${C_CYAN}" "\${C_RESET}" "\${C_DIM}" "\${C_RESET}"
 
 install_prereqs() {
   if command -v apt-get >/dev/null 2>&1; then
@@ -220,7 +220,7 @@ run_step "Checking system prerequisites" install_prereqs
 run_step "Downloading CyberLedger bundle (\${INSTALL_REF})" download_bundle
 CYBER_DIR="$(find "\${TMP_DIR}" -maxdepth 3 -type d -path '*/services/cyber' | head -n 1)"
 if [[ -z "\${CYBER_DIR}" || ! -d "\${CYBER_DIR}/agent" ]]; then
-  printf "  %b✗%b Could not locate services/cyber/agent in downloaded archive.\n" "\${C_RED}" "\${C_RESET}" >&2
+  printf "  %b✗%b Could not locate services/cyber/agent in downloaded archive.\\n" "\${C_RED}" "\${C_RESET}" >&2
   exit 1
 fi
 run_step "Installing cyberledger CLI and SOAR agent" install_agent_pkg
@@ -228,19 +228,19 @@ run_step "Configuring UFW sudoers and systemd service" configure_agent_service
 if [[ "\${SKIP_FLUENT_BIT}" != "true" ]]; then
   run_step "Installing and configuring Fluent Bit collectors" install_fluent_bit
 else
-  printf "  %b-%b Skipping Fluent Bit (--skip-fluent-bit)\n" "\${C_YELLOW}" "\${C_RESET}"
+  printf "  %b-%b Skipping Fluent Bit (--skip-fluent-bit)\\n" "\${C_YELLOW}" "\${C_RESET}"
 fi
 
-printf "\n"
+printf "\\n"
 if [[ -n "\${API_KEY}" ]]; then
-  printf "%b%bCyberLedger installed and running!%b\n" "\${C_BOLD}" "\${C_GREEN}" "\${C_RESET}"
-  printf "  %bVerify health:%b   cyberledger status\n" "\${C_DIM}" "\${C_RESET}"
-  printf "  %bSend test event:%b sudo cyberledger test\n" "\${C_DIM}" "\${C_RESET}"
-  printf "  %bService logs:%b    journalctl -u cyberledger-agent -f\n" "\${C_DIM}" "\${C_RESET}"
+  printf "%b%bCyberLedger installed and running!%b\\n" "\${C_BOLD}" "\${C_GREEN}" "\${C_RESET}"
+  printf "  %bVerify health:%b   cyberledger status\\n" "\${C_DIM}" "\${C_RESET}"
+  printf "  %bSend test event:%b sudo cyberledger test\\n" "\${C_DIM}" "\${C_RESET}"
+  printf "  %bService logs:%b    journalctl -u cyberledger-agent -f\\n" "\${C_DIM}" "\${C_RESET}"
 else
-  printf "%b%bCyberLedger installed!%b\n" "\${C_BOLD}" "\${C_GREEN}" "\${C_RESET}"
-  printf "  Next step — pair this server in your browser:\n"
-  printf "  %b%bsudo cyberledger auth%b\n" "\${C_BOLD}" "\${C_CYAN}" "\${C_RESET}"
+  printf "%b%bCyberLedger installed!%b\\n" "\${C_BOLD}" "\${C_GREEN}" "\${C_RESET}"
+  printf "  Next step — pair this server in your browser:\\n"
+  printf "  %b%bsudo cyberledger auth%b\\n" "\${C_BOLD}" "\${C_CYAN}" "\${C_RESET}"
 fi
 `;
 
