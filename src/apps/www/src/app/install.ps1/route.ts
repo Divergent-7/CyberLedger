@@ -71,6 +71,29 @@ function Invoke-Step {
     }
 }
 
+function Invoke-Native {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter(Mandatory = $true)][string]$FailMessage,
+        [switch]$AllowFailure
+    )
+    # Run native tools with stderr captured so Windows PowerShell 5.1 does not turn
+    # harmless stderr output into terminating errors, then check the real exit code.
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = & $FilePath @Arguments 2>&1 | ForEach-Object { "$_" }
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+    if ($exitCode -ne 0 -and -not $AllowFailure) {
+        $tail = ($output | Select-Object -Last 20) -join $LF
+        throw ($FailMessage + " (exit code " + $exitCode + ")" + $LF + $tail)
+    }
+}
+
 function Write-Utf8NoBom {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -178,16 +201,14 @@ try {
         # Stop any running agent task so Windows does not lock venv binaries during upgrade
         try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
         $agentSrc = Join-Path $script:CyberDir "agent"
-        if (-not (Test-Path (Join-Path $VenvDir "Scripts\python.exe"))) {
-            & $script:PythonExe -m venv $VenvDir | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "Failed to create Python virtual environment." }
+        $venvPython = Join-Path $VenvDir "Scripts\python.exe"
+        if (-not (Test-Path $venvPython)) {
+            Invoke-Native -FilePath $script:PythonExe -Arguments @("-m", "venv", $VenvDir) -FailMessage "Failed to create Python virtual environment."
         }
-        $pipExe = Join-Path $VenvDir "Scripts\pip.exe"
-        & $pipExe install --quiet --upgrade pip | Out-Null
-        & $pipExe install --quiet $agentSrc | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "pip install failed for cyberledger-agent." }
-        & $pipExe install --quiet --force-reinstall --no-deps $agentSrc | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "pip reinstall failed for cyberledger-agent." }
+        # Always go through python -m pip: pip.exe cannot replace itself on Windows.
+        Invoke-Native -FilePath $venvPython -Arguments @("-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--upgrade", "pip") -FailMessage "pip self-upgrade failed." -AllowFailure
+        Invoke-Native -FilePath $venvPython -Arguments @("-m", "pip", "install", "--quiet", "--disable-pip-version-check", $agentSrc) -FailMessage "pip install failed for cyberledger-agent."
+        Invoke-Native -FilePath $venvPython -Arguments @("-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--force-reinstall", "--no-deps", $agentSrc) -FailMessage "pip reinstall failed for cyberledger-agent."
 
         $cliExe = Join-Path $VenvDir "Scripts\cyberledger.exe"
         $agentExe = Join-Path $VenvDir "Scripts\cyberledger-agent.exe"
