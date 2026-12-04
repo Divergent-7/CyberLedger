@@ -161,6 +161,14 @@ def load_env_file(path: str | Path) -> dict[str, str]:
     return values
 
 
+def _safe_load_env_file(path: str | Path) -> tuple[dict[str, str], bool]:
+    """Load agent.env, returning (values, permission_denied) without raising on EACCES."""
+    try:
+        return load_env_file(path), False
+    except PermissionError:
+        return {}, True
+
+
 def _resolve_setting(
     explicit: str | None,
     env_key: str,
@@ -279,7 +287,7 @@ def _cmd_auth(
     *,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int:
-    file_env = load_env_file(args.env_file)
+    file_env, _ = _safe_load_env_file(args.env_file)
     api_url = _resolve_setting(
         args.api_url,
         "CYBERLEDGER_API_URL",
@@ -312,10 +320,17 @@ def _cmd_auth(
             dry_run=bool(args.dry_run),
             file_env=file_env,
         )
-        write_agent_env_atomic(args.env_file, values)
+        try:
+            write_agent_env_atomic(args.env_file, values)
+        except PermissionError:
+            print(
+                f"Permission denied writing {args.env_file}. Run with sudo: sudo cyberledger auth --key-stdin",
+                file=sys.stderr,
+            )
+            return 1
         if not args.no_restart:
             _restart_agent_service()
-        print("Host paired! Run 'cyberledger status' or 'cyberledger test' to verify.")
+        print("Host paired! Run 'cyberledger status' or 'sudo cyberledger test' to verify.")
         return 0
 
     os_info = platform.platform()
@@ -391,10 +406,17 @@ def _cmd_auth(
                 dry_run=bool(args.dry_run),
                 file_env=file_env,
             )
-            write_agent_env_atomic(args.env_file, values)
+            try:
+                write_agent_env_atomic(args.env_file, values)
+            except PermissionError:
+                print(
+                    f"Permission denied writing {args.env_file}. Run with sudo: sudo cyberledger auth",
+                    file=sys.stderr,
+                )
+                return 1
             if not args.no_restart:
                 _restart_agent_service()
-            print("Host paired! Run 'cyberledger status' or 'cyberledger test' to verify.")
+            print("Host paired! Run 'cyberledger status' or 'sudo cyberledger test' to verify.")
             return 0
         if status == "denied":
             print("Pairing request was denied.", file=sys.stderr)
@@ -408,7 +430,7 @@ def _cmd_auth(
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    file_env = load_env_file(args.env_file)
+    file_env, env_perm_denied = _safe_load_env_file(args.env_file)
     api_url = _resolve_setting(
         args.api_url,
         "CYBERLEDGER_API_URL",
@@ -455,11 +477,13 @@ def _cmd_status(args: argparse.Namespace) -> int:
     print(f"  Hostname:  {hostname}")
     print(f"  Backend:   {backend}")
     print(f"  Allowlist: {allowlist_file}")
+    if env_perm_denied:
+        print(f"  Note:      Could not read {args.env_file} (re-run with sudo for full config)")
     return 0 if api_ok else 1
 
 
 def _cmd_test(args: argparse.Namespace) -> int:
-    file_env = load_env_file(args.env_file)
+    file_env, env_perm_denied = _safe_load_env_file(args.env_file)
     api_url = _resolve_setting(
         args.api_url,
         "CYBERLEDGER_API_URL",
@@ -470,6 +494,12 @@ def _cmd_test(args: argparse.Namespace) -> int:
     hostname = _resolve_setting(args.hostname, "CYBERLEDGER_HOSTNAME", file_env, socket.gethostname())
 
     if not api_key:
+        if env_perm_denied:
+            print(
+                f"Permission denied reading {args.env_file}. Run with sudo: sudo cyberledger test",
+                file=sys.stderr,
+            )
+            return 1
         print(
             "Error: missing API key. Pass --api-key or set CYBERLEDGER_API_KEY / /etc/cyberledger/agent.env.",
             file=sys.stderr,

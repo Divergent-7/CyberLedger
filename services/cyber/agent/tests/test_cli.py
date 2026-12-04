@@ -95,6 +95,32 @@ def test_test_command_requires_api_key(tmp_path: Path, capsys) -> None:
     assert "missing API key" in capsys.readouterr().err
 
 
+def test_test_command_handles_permission_denied_cleanly(tmp_path: Path, capsys) -> None:
+    env_file = tmp_path / "agent.env"
+    env_file.write_text("CYBERLEDGER_API_KEY=cl_live_secret\n", encoding="utf-8")
+    with patch("cyberledger_agent.cli.load_env_file", side_effect=PermissionError("denied")):
+        rc = main_cli(["test", "--env-file", str(env_file)])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "sudo cyberledger test" in err
+    assert "Traceback" not in err
+
+
+def test_status_handles_permission_denied_gracefully(tmp_path: Path, capsys) -> None:
+    env_file = tmp_path / "agent.env"
+    with (
+        patch("cyberledger_agent.cli.load_env_file", side_effect=PermissionError("denied")),
+        patch(
+            "urllib.request.urlopen",
+            return_value=_FakeHttpResponse(200, {"status": "ok", "database": "neondb", "redis": "ok"}),
+        ),
+    ):
+        rc = main_cli(["status", "--env-file", str(env_file)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "re-run with sudo" in out
+
+
 def test_write_agent_env_atomic_sets_mode_and_is_idempotent(tmp_path: Path) -> None:
     env_file = tmp_path / "nested" / "agent.env"
     write_agent_env_atomic(env_file, {"CYBERLEDGER_API_KEY": "cl_live_first"})
@@ -165,7 +191,7 @@ def test_auth_device_code_flow_pending_then_approved(tmp_path: Path, capsys) -> 
     assert "https://console.cyberledger.dev/pair?code=ABCD-1234" in out
     assert "Pairing code: ABCD-1234" in out
     assert "Waiting for approval..." in out
-    assert "Host paired! Run 'cyberledger status' or 'cyberledger test' to verify." in out
+    assert "Host paired! Run 'cyberledger status' or 'sudo cyberledger test' to verify." in out
 
     # Verify HTTP requests
     assert mocked_http.call_count == 3
