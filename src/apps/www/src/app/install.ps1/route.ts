@@ -167,13 +167,16 @@ try {
         foreach ($dir in @($BaseDir, $BinDir, $FlbDir, $FlbConfDir, $FlbStorageDir, $LogsDir)) {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
         }
-        & icacls.exe $BaseDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" | Out-Null
+        # Universal SIDs: *S-1-5-18 (SYSTEM), *S-1-5-32-544 (Administrators) - works on all Windows locales
+        & icacls.exe $BaseDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "Failed to apply ACLs on $BaseDir"
         }
     }
 
     Invoke-Step "Installing cyberledger CLI and SOAR agent" {
+        # Stop any running agent task so Windows does not lock venv binaries during upgrade
+        try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
         $agentSrc = Join-Path $script:CyberDir "agent"
         if (-not (Test-Path (Join-Path $VenvDir "Scripts\python.exe"))) {
             & $script:PythonExe -m venv $VenvDir | Out-Null
@@ -306,7 +309,7 @@ try {
                 Start-Sleep -Seconds 1
             }
 
-            $binPathArg = '"' + $flbExe + '" -c "' + $dstWinConf + '"'
+            $binPathArg = '"' + $flbExe + '" -c "' + $dstWinConf + '" -w "' + $FlbConfDir + '"'
             $newSvcParams = @{
                 Name           = $FlbServiceName
                 BinaryPathName = $binPathArg
