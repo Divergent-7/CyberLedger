@@ -370,3 +370,45 @@ def test_auth_key_stdin_rejects_invalid_prefix(tmp_path: Path, capsys) -> None:
     assert rc == 2
     assert "cl_live_" in capsys.readouterr().err
     assert not env_file.exists()
+
+
+def test_windows_mode_auth_status_and_test_payload(tmp_path: Path, capsys) -> None:
+    env_file = tmp_path / "agent.env"
+    with (
+        patch("cyberledger_agent.cli.is_windows", return_value=True),
+        patch("cyberledger_agent.config.is_windows", return_value=True),
+        patch("sys.stdin", io.StringIO("cl_live_win_secret\n")),
+    ):
+        rc = main_cli(
+            [
+                "auth",
+                "--key-stdin",
+                "--env-file",
+                str(env_file),
+                "--hostname",
+                "WIN-EDGE-01",
+                "--no-restart",
+            ]
+        )
+
+    assert rc == 0
+    written = load_env_file(env_file)
+    assert written["CYBERLEDGER_FIREWALL_BACKEND"] == "windows_firewall"
+    assert written["CYBERLEDGER_USE_SUDO"] == "false"
+
+    with (
+        patch("cyberledger_agent.cli.is_windows", return_value=True),
+        patch("cyberledger_agent.config.is_windows", return_value=True),
+        patch(
+            "urllib.request.urlopen",
+            return_value=_FakeHttpResponse(202, {"status": "accepted", "job_id": "99", "accepted": 1}),
+        ) as mocked,
+    ):
+        rc = main_cli(["test", "--env-file", str(env_file)])
+
+    assert rc == 0
+    body = json.loads(mocked.call_args.args[0].data.decode("utf-8"))
+    assert body["service_name"] == "windows_security"
+    assert body["events"][0]["EventID"] == 4625
+    assert body["events"][0]["IpAddress"] == "203.0.113.45"
+    assert "HTTP 202" in capsys.readouterr().out

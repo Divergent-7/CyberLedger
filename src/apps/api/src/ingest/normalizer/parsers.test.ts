@@ -47,6 +47,159 @@ describe("4-layer log normalizer", () => {
     expect(allowed.severityInitial).toBe("info");
   });
 
+  it("parses Windows Defender Firewall pfirewall.log and WFP EventID 5152/5157 records", () => {
+    const dropped = normalizeEvent(
+      {
+        sourceLayer: "firewall",
+        serviceName: null,
+        timestamp: null,
+        message:
+          "2026-12-04 01:15:22 DROP TCP 203.0.113.45 192.168.1.10 54321 3389 52 S 123456 0 64240 - - - RECEIVE",
+        rawData: null,
+      },
+      FALLBACK_TS,
+    );
+
+    expect(dropped.serviceName).toBe("windows_firewall");
+    expect(dropped.srcIp).toBe("203.0.113.45");
+    expect(dropped.dstIp).toBe("192.168.1.10");
+    expect(dropped.srcPort).toBe(54321);
+    expect(dropped.dstPort).toBe(3389);
+    expect(dropped.action).toBe("block");
+    expect(dropped.outcome).toBe("denied");
+    expect(dropped.severityInitial).toBe("medium");
+    expect(dropped.timestamp.toISOString()).toBe("2026-12-04T01:15:22.000Z");
+
+    const allowed = normalizeEvent(
+      {
+        sourceLayer: "firewall",
+        serviceName: null,
+        timestamp: null,
+        message:
+          "2026-12-04 01:15:25 ALLOW ICMP 198.51.100.12 192.168.1.10 - - 64 - - - - 8 0 - RECEIVE",
+        rawData: null,
+      },
+      FALLBACK_TS,
+    );
+
+    expect(allowed.action).toBe("allow");
+    expect(allowed.outcome).toBe("allowed");
+    expect(allowed.srcPort).toBeNull();
+    expect(allowed.dstPort).toBeNull();
+
+    const wfpBlocked = normalizeEvent(
+      {
+        sourceLayer: "firewall",
+        serviceName: null,
+        timestamp: "2026-12-04T01:16:00.000Z",
+        message: null,
+        rawData: {
+          EventID: 5152,
+          Channel: "Security",
+          StringInserts: [
+            "4",
+            "System",
+            "%%14592",
+            "203.0.113.88",
+            "49876",
+            "10.0.0.5",
+            "445",
+            "6",
+          ],
+        },
+      },
+      FALLBACK_TS,
+    );
+
+    expect(wfpBlocked.serviceName).toBe("windows_wfp");
+    expect(wfpBlocked.srcIp).toBe("203.0.113.88");
+    expect(wfpBlocked.srcPort).toBe(49876);
+    expect(wfpBlocked.dstIp).toBe("10.0.0.5");
+    expect(wfpBlocked.dstPort).toBe(445);
+    expect(wfpBlocked.action).toBe("block");
+    expect(wfpBlocked.outcome).toBe("denied");
+    expect(wfpBlocked.rawMessage).toContain("EventID=5152");
+  });
+
+  it("parses Windows Security Event Log auth records (4625 failed RDP logon, 4624 success, 4740 lockout)", () => {
+    const failedInserts = Array.from({ length: 21 }, () => "-");
+    failedInserts[5] = "Administrator";
+    failedInserts[10] = "10";
+    failedInserts[19] = "203.0.113.77";
+    failedInserts[20] = "51999";
+
+    const failedLogon = normalizeEvent(
+      {
+        sourceLayer: "linux_auth",
+        serviceName: null,
+        timestamp: "2026-12-04T01:17:00.000Z",
+        message: null,
+        rawData: {
+          EventID: 4625,
+          Channel: "Security",
+          ProviderName: "Microsoft-Windows-Security-Auditing",
+          StringInserts: failedInserts,
+        },
+      },
+      FALLBACK_TS,
+    );
+
+    expect(failedLogon.serviceName).toBe("windows_security");
+    expect(failedLogon.username).toBe("Administrator");
+    expect(failedLogon.srcIp).toBe("203.0.113.77");
+    expect(failedLogon.srcPort).toBe(51999);
+    expect(failedLogon.dstPort).toBe(3389);
+    expect(failedLogon.action).toBe("win_logon");
+    expect(failedLogon.outcome).toBe("failure");
+    expect(failedLogon.severityInitial).toBe("high");
+    expect(failedLogon.rawMessage).toContain("4625");
+
+    const okInserts = Array.from({ length: 20 }, () => "-");
+    okInserts[5] = "alice";
+    okInserts[8] = "3";
+    okInserts[18] = "198.51.100.14";
+    okInserts[19] = "50012";
+
+    const okLogon = normalizeEvent(
+      {
+        sourceLayer: "linux_auth",
+        serviceName: null,
+        timestamp: null,
+        message: null,
+        rawData: {
+          EventID: 4624,
+          StringInserts: okInserts,
+        },
+      },
+      FALLBACK_TS,
+    );
+
+    expect(okLogon.username).toBe("alice");
+    expect(okLogon.srcIp).toBe("198.51.100.14");
+    expect(okLogon.dstPort).toBe(445);
+    expect(okLogon.outcome).toBe("success");
+    expect(okLogon.severityInitial).toBe("info");
+
+    const lockout = normalizeEvent(
+      {
+        sourceLayer: "linux_auth",
+        serviceName: null,
+        timestamp: null,
+        message: null,
+        rawData: {
+          EventID: 4740,
+          StringInserts: ["bob", "WORKSTATION-1"],
+        },
+      },
+      FALLBACK_TS,
+    );
+
+    expect(lockout.username).toBe("bob");
+    expect(lockout.action).toBe("win_account_lockout");
+    expect(lockout.outcome).toBe("failure");
+    expect(lockout.severityInitial).toBe("high");
+  });
+
   it("parses Nginx combined access logs, JSON access logs, and error logs", () => {
     const combined = normalizeEvent(
       {

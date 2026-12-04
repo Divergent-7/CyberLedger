@@ -10,6 +10,8 @@ from cyberledger_agent.firewall import (
     FirewallExecutionError,
     IptablesFirewallExecutor,
     UfwFirewallExecutor,
+    WindowsFirewallExecutor,
+    create_firewall_executor,
 )
 
 
@@ -107,3 +109,80 @@ def test_dry_run_firewall_tracks_in_memory_state() -> None:
     assert executor.apply("unblock", ip_obj).applied is True
     assert "203.0.113.45" not in executor.blocked_ips
     assert executor.history == [("block", "203.0.113.45"), ("unblock", "203.0.113.45")]
+
+
+def test_windows_firewall_executor_blocks_unblocks_and_is_idempotent() -> None:
+    recorded: list[list[str]] = []
+
+    def fake_runner(argv: list[str], timeout_s: float) -> subprocess.CompletedProcess[str]:
+        recorded.append(argv)
+        assert timeout_s == 8.0
+        if "show" in argv:
+            # First block call: rule does not exist; second block call: already present.
+            return _completed(argv, 1 if len(recorded) == 1 else 0)
+        if "add" in argv:
+            return _completed(argv, 0, stdout="Ok.")
+        if "delete" in argv:
+            if len(recorded) == 4:
+                return _completed(argv, 0, stdout="Deleted 1 rule(s).")
+            return _completed(argv, 1, stdout="No rules match the specified criteria.")
+        raise AssertionError(f"Unexpected argv: {argv}")
+
+    executor = WindowsFirewallExecutor(netsh_bin="netsh", runner=fake_runner)
+    ip_obj = ipaddress.ip_address("203.0.113.45")
+
+    res_block = executor.apply("block", ip_obj)
+    assert res_block.applied is True
+    assert recorded[0] == [
+        "netsh",
+        "advfirewall",
+        "firewall",
+        "show",
+        "rule",
+        "name=CyberLedger-SOAR-203.0.113.45",
+    ]
+    assert recorded[1] == [
+        "netsh",
+        "advfirewall",
+        "firewall",
+        "add",
+        "rule",
+        "name=CyberLedger-SOAR-203.0.113.45",
+        "dir=in",
+        "action=block",
+        "remoteip=203.0.113.45",
+        "enable=yes",
+        "profile=any",
+        "description=CyberLedger SOAR automated block",
+    ]
+
+    # Second block is a no-op because show returns 0.
+    res_dup = executor.apply("block", ip_obj)
+    assert res_dup.applied is True
+    assert res_dup.detail == "rule already present"
+
+    # First unblock deletes the rule; second unblock handles "No rules match" idempotently.
+    assert executor.apply("unblock", ip_obj).applied is True
+    res_absent = executor.apply("unblock", ip_obj)
+    assert res_absent.applied is True
+    assert res_absent.detail == "rule already absent"
+
+    assert isinstance(create_firewall_executor("windows_firewall"), WindowsFirewallExecutor)
+
+
+def test_windows_firewall_executor_raises_on_error_and_timeout() -> None:
+    def failing_runner(argv: list[str], _timeout_s: float) -> subprocess.CompletedProcess[str]:
+        if "show" in argv:
+            return _completed(argv, 1)
+        return _completed(argv, 1, stderr="The requested operation requires elevation.")
+
+    executor = WindowsFirewallExecutor(netsh_bin="netsh", runner=failing_runner)
+    with pytest.raises(FirewallExecutionError, match="requires elevation"):
+        executor.apply("block", ipaddress.ip_address("203.0.113.45"))
+
+    def timeout_runner(argv: list[str], timeout_s: float) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout_s)
+
+    slow = WindowsFirewallExecutor(netsh_bin="netsh", runner=timeout_runner, timeout_s=2.0)
+    with pytest.raises(FirewallExecutionError, match="timed out"):
+        slow.apply("unblock", ipaddress.ip_address("203.0.113.45"))

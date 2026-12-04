@@ -1,9 +1,9 @@
 # CyberLedger Edge SOAR Agent & Telemetry Collectors (`services/cyber`)
 
-This directory contains the host-side Cyber track components for monitored Linux servers:
+This directory contains the host-side Cyber track components for monitored Linux and Windows servers:
 
-- **`agent/` (`cyberledger-agent`):** Zero-inbound Python Socket.io client that connects outbound to `@cyberledger/api`'s `/agent` namespace, validates incoming SOAR `mitigate` commands against strict IP syntax and a local CIDR allowlist, enforces firewall drops via least-privilege `ufw` (or `iptables`), returns `applied`/`failed` ACKs, and emits periodic heartbeats.
-- **`fluent-bit/`:** Ready-to-deploy Fluent Bit 3.x templates tailing UFW (`firewall`), Nginx (`nginx`), Linux SSH/sudo (`linux_auth`), and optional JSON app logs (`custom_app`), shipping batches to `cyberledger-agent`'s loopback HTTP relay (`127.0.0.1:24224/ingest`), which wraps them into `POST /api/v1/ingest` batch envelopes.
+- **`agent/` (`cyberledger-agent`):** Zero-inbound Python Socket.io client that connects outbound to `@cyberledger/api`'s `/agent` namespace, validates incoming SOAR `mitigate` commands against strict IP syntax and a local CIDR allowlist, enforces firewall drops via least-privilege `ufw`, `iptables`, or Windows Defender Firewall (`netsh advfirewall`), returns `applied`/`failed` ACKs, and emits periodic heartbeats.
+- **`fluent-bit/`:** Ready-to-deploy Fluent Bit templates for Linux (`fluent-bit.conf`: UFW, Nginx, Linux SSH/sudo, JSON app logs) and Windows (`fluent-bit-windows.conf`: `pfirewall.log`, Windows Security & WFP Event Logs via `winevtlog`, JSON app logs), shipping batches to `cyberledger-agent`'s loopback HTTP relay (`127.0.0.1:24224/ingest`).
 - **`scripts/`:** Hardened `systemd` service unit, least-privilege `sudoers` drop-in, local allowlist template, and Ubuntu/Debian installer (`install-agent.sh`).
 
 ## Quick Start (Dry-Run Local Dev)
@@ -26,6 +26,19 @@ sudo services/cyber/scripts/install-agent.sh \
   --api-url https://api.cyberledger.dev \
   --key cl_live_... \
   --allowlist "198.51.100.10/32"
+```
+
+## Production Windows Host Install (Administrator PowerShell)
+
+```powershell
+irm https://www.cyberledger.dev/install.ps1 | iex
+cyberledger auth
+```
+
+Or headless with an API key:
+
+```powershell
+& ([scriptblock]::Create((irm https://www.cyberledger.dev/install.ps1))) -Key "cl_live_..."
 ```
 
 ## Security Guarantees

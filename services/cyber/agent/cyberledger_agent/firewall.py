@@ -1,9 +1,10 @@
-"""OS firewall executors (UFW, iptables, and dry-run) with shell-free subprocess invocation."""
+"""OS firewall executors (UFW, iptables, Windows Defender Firewall, and dry-run) with shell-free subprocess invocation."""
 
 from __future__ import annotations
 
 import ipaddress
 import logging
+import shutil
 import subprocess
 from dataclasses import dataclass
 from typing import Callable, Literal, Protocol
@@ -202,6 +203,93 @@ class IptablesFirewallExecutor:
         return FirewallResult(applied=True, detail=f"iptables removed drop for {canonical}")
 
 
+class WindowsFirewallExecutor:
+    """Executes idempotent Windows Defender Firewall rules via netsh advfirewall without a shell."""
+
+    RULE_PREFIX = "CyberLedger-SOAR-"
+
+    def __init__(
+        self,
+        *,
+        netsh_bin: str | None = None,
+        timeout_s: float = 8.0,
+        runner: SubprocessRunner = _default_subprocess_runner,
+    ) -> None:
+        self._netsh_bin = netsh_bin or shutil.which("netsh") or "netsh"
+        self._timeout_s = timeout_s
+        self._runner = runner
+
+    def rule_name(self, ip_obj: IpAddress) -> str:
+        return f"{self.RULE_PREFIX}{ip_obj}"
+
+    def _run(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        try:
+            return self._runner(argv, self._timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            raise FirewallExecutionError(
+                f"Windows Firewall (netsh) timed out after {self._timeout_s}s"
+            ) from exc
+        except OSError as exc:
+            raise FirewallExecutionError(f"Failed to execute Windows Firewall (netsh): {exc}") from exc
+
+    def apply(self, action: MitigationAction, ip_obj: IpAddress) -> FirewallResult:
+        canonical = str(ip_obj)
+        name = self.rule_name(ip_obj)
+
+        if action == "block":
+            show_cmd = [
+                self._netsh_bin,
+                "advfirewall",
+                "firewall",
+                "show",
+                "rule",
+                f"name={name}",
+            ]
+            if self._run(show_cmd).returncode == 0:
+                return FirewallResult(applied=True, detail="rule already present")
+
+            add_cmd = [
+                self._netsh_bin,
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                f"name={name}",
+                "dir=in",
+                "action=block",
+                f"remoteip={canonical}",
+                "enable=yes",
+                "profile=any",
+                "description=CyberLedger SOAR automated block",
+            ]
+            proc = self._run(add_cmd)
+            combined = f"{proc.stdout}\n{proc.stderr}".strip()
+            if proc.returncode != 0:
+                raise FirewallExecutionError(
+                    f"Windows Firewall add rule failed ({proc.returncode}): {combined or 'no output'}"
+                )
+            return FirewallResult(applied=True, detail=combined or f"windows_firewall blocked {canonical}")
+
+        delete_cmd = [
+            self._netsh_bin,
+            "advfirewall",
+            "firewall",
+            "delete",
+            "rule",
+            f"name={name}",
+        ]
+        proc = self._run(delete_cmd)
+        combined = f"{proc.stdout}\n{proc.stderr}".strip()
+        lowered = combined.lower()
+        if proc.returncode == 0:
+            return FirewallResult(applied=True, detail=combined or f"windows_firewall unblocked {canonical}")
+        if "no rules match" in lowered:
+            return FirewallResult(applied=True, detail="rule already absent")
+        raise FirewallExecutionError(
+            f"Windows Firewall delete rule failed ({proc.returncode}): {combined or 'no output'}"
+        )
+
+
 def create_firewall_executor(
     backend: FirewallBackend,
     *,
@@ -214,4 +302,6 @@ def create_firewall_executor(
         return UfwFirewallExecutor(use_sudo=use_sudo, timeout_s=timeout_s)
     if backend == "iptables":
         return IptablesFirewallExecutor(use_sudo=use_sudo, timeout_s=timeout_s)
+    if backend == "windows_firewall":
+        return WindowsFirewallExecutor(timeout_s=max(timeout_s, 8.0))
     raise ValueError(f"Unknown firewall backend: {backend}")

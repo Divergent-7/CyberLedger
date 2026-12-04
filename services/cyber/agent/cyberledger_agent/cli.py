@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-import grp
+import csv
+import ctypes
 import ipaddress
 import json
 import logging
@@ -22,9 +23,20 @@ from typing import Sequence
 import urllib.error
 import urllib.request
 
+try:
+    import grp
+except ImportError:  # pragma: no cover - Windows
+    grp = None  # type: ignore[assignment]
+
 from . import __version__
 from .client import SoarAgentClient
-from .config import AgentConfig
+from .config import (
+    AgentConfig,
+    default_allowlist_file,
+    default_env_file,
+    default_firewall_backend,
+    is_windows,
+)
 from .shipper import FluentBitRelayServer
 
 
@@ -34,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Zero-inbound CyberLedger SOAR firewall responder agent",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--env-file", help="Path to agent.env file to load defaults from")
     parser.add_argument("--api-url", help="CyberLedger API base URL (env: CYBERLEDGER_API_URL)")
     parser.add_argument("--api-key", help="Organization API key (env: CYBERLEDGER_API_KEY)")
     parser.add_argument("--hostname", help="Host display name (env: CYBERLEDGER_HOSTNAME)")
@@ -41,24 +54,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host-ip", help="Host IP address (env: CYBERLEDGER_HOST_IP)")
     parser.add_argument(
         "--firewall-backend",
-        choices=("ufw", "iptables", "dry_run"),
-        help="Firewall backend (env: CYBERLEDGER_FIREWALL_BACKEND, default: ufw)",
+        choices=("ufw", "iptables", "windows_firewall", "dry_run"),
+        help="Firewall backend (env: CYBERLEDGER_FIREWALL_BACKEND, default: ufw on Linux, windows_firewall on Windows)",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
         default=None,
-        help="Validate and simulate firewall changes without invoking ufw/iptables",
+        help="Validate and simulate firewall changes without modifying OS firewall rules",
     )
     parser.add_argument(
         "--no-sudo",
         action="store_true",
         default=False,
-        help="Invoke firewall binary directly without sudo -n (for root containers)",
+        help="Invoke firewall binary directly without sudo -n (for root containers or Windows)",
     )
     parser.add_argument(
         "--allowlist-file",
-        help="Path to newline-separated local CIDR allowlist (default: /etc/cyberledger/allowlist.txt)",
+        help=f"Path to newline-separated local CIDR allowlist (default: {default_allowlist_file()})",
     )
     parser.add_argument(
         "--protect-private-ranges",
@@ -100,6 +113,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     )
 
+    if args.env_file:
+        file_values = load_env_file(args.env_file)
+        for key, value in file_values.items():
+            os.environ.setdefault(key, value)
+
     try:
         config = AgentConfig.from_env(
             api_url=args.api_url,
@@ -128,7 +146,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         agent.stop()
 
     signal.signal(signal.SIGINT, _handle_signal)
-    signal.signal(signal.SIGTERM, _handle_signal)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _handle_signal)
 
     try:
         if config.fluent_relay_enabled:
@@ -142,9 +161,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-DEFAULT_ENV_FILE = "/etc/cyberledger/agent.env"
-DEFAULT_ALLOWLIST_FILE = "/etc/cyberledger/allowlist.txt"
-DEFAULT_INSTALLER_URL = "https://www.cyberledger.dev/install.sh"
+DEFAULT_ENV_FILE = default_env_file()
+DEFAULT_ALLOWLIST_FILE = default_allowlist_file()
+DEFAULT_INSTALLER_URL = (
+    "https://www.cyberledger.dev/install.ps1"
+    if is_windows()
+    else "https://www.cyberledger.dev/install.sh"
+)
+WINDOWS_AGENT_TASK_NAME = "CyberLedgerAgent"
+WINDOWS_FLUENT_SERVICE_NAME = "CyberLedgerFluentBit"
+
+
+def _is_privileged() -> bool:
+    if is_windows():
+        try:
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())  # type: ignore[attr-defined]
+        except Exception:
+            return False
+    if hasattr(os, "geteuid"):
+        return os.geteuid() == 0
+    return True
+
+
+def _elevation_hint(cmd: str) -> str:
+    if is_windows():
+        return f"Run PowerShell as Administrator: {cmd}"
+    return f"Run with sudo: sudo {cmd}"
 
 
 def load_env_file(path: str | Path) -> dict[str, str]:
@@ -206,13 +248,14 @@ def write_agent_env_atomic(path: str | Path, values: dict[str, str]) -> None:
             fh.flush()
             os.fsync(fh.fileno())
 
-        os.chmod(tmp_path, 0o640)
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            try:
-                group_info = grp.getgrnam("cyberledger")
-                os.chown(tmp_path, 0, group_info.gr_gid)
-            except KeyError:
-                pass
+        if not is_windows():
+            os.chmod(tmp_path, 0o640)
+            if hasattr(os, "geteuid") and os.geteuid() == 0 and grp is not None:
+                try:
+                    group_info = grp.getgrnam("cyberledger")
+                    os.chown(tmp_path, 0, group_info.gr_gid)
+                except KeyError:
+                    pass
 
         os.replace(tmp_path, env_path)
     except BaseException:
@@ -225,6 +268,31 @@ def write_agent_env_atomic(path: str | Path, values: dict[str, str]) -> None:
 
 
 def _restart_agent_service() -> None:
+    if is_windows():
+        schtasks = shutil.which("schtasks")
+        if schtasks:
+            subprocess.run(
+                [schtasks, "/End", "/TN", WINDOWS_AGENT_TASK_NAME],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            subprocess.run(
+                [schtasks, "/Run", "/TN", WINDOWS_AGENT_TASK_NAME],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        sc_bin = shutil.which("sc") or shutil.which("sc.exe")
+        if sc_bin:
+            subprocess.run(
+                [sc_bin, "start", WINDOWS_FLUENT_SERVICE_NAME],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        return
+
     if not shutil.which("systemctl"):
         return
     subprocess.run(
@@ -241,6 +309,38 @@ def _restart_agent_service() -> None:
     )
 
 
+def _get_service_state() -> str:
+    if is_windows():
+        schtasks = shutil.which("schtasks")
+        if not schtasks:
+            return "not-installed"
+        proc = subprocess.run(
+            [schtasks, "/Query", "/TN", WINDOWS_AGENT_TASK_NAME, "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return "not-installed"
+        rows = list(csv.reader(proc.stdout.strip().splitlines()))
+        if rows and len(rows[0]) >= 3:
+            raw_state = rows[0][2].strip().lower()
+            if raw_state == "running":
+                return "active"
+            return raw_state or "unknown"
+        return "unknown"
+
+    if not shutil.which("systemctl"):
+        return "not-installed"
+    proc = subprocess.run(
+        ["systemctl", "is-active", "cyberledger-agent.service"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return (proc.stdout or proc.stderr or "unknown").strip() or "unknown"
+
+
 def _build_agent_env_values(
     *,
     api_url: str,
@@ -254,7 +354,9 @@ def _build_agent_env_values(
         "CYBERLEDGER_API_URL": api_url,
         "CYBERLEDGER_API_KEY": api_key,
         "CYBERLEDGER_HOSTNAME": hostname,
-        "CYBERLEDGER_FIREWALL_BACKEND": file_env.get("CYBERLEDGER_FIREWALL_BACKEND", "ufw"),
+        "CYBERLEDGER_FIREWALL_BACKEND": file_env.get(
+            "CYBERLEDGER_FIREWALL_BACKEND", default_firewall_backend()
+        ),
         "CYBERLEDGER_DRY_RUN": "true" if dry_run else file_env.get("CYBERLEDGER_DRY_RUN", "false"),
         "CYBERLEDGER_ALLOWLIST_FILE": file_env.get(
             "CYBERLEDGER_ALLOWLIST_FILE", DEFAULT_ALLOWLIST_FILE
@@ -265,6 +367,8 @@ def _build_agent_env_values(
         ),
         "CYBERLEDGER_FLUENT_RELAY_PORT": file_env.get("CYBERLEDGER_FLUENT_RELAY_PORT", "24224"),
     }
+    if is_windows():
+        merged["CYBERLEDGER_USE_SUDO"] = file_env.get("CYBERLEDGER_USE_SUDO", "false")
     for key, value in file_env.items():
         if key not in merged:
             merged[key] = value
@@ -325,13 +429,14 @@ def _cmd_auth(
             write_agent_env_atomic(args.env_file, values)
         except PermissionError:
             print(
-                f"Permission denied writing {args.env_file}. Run with sudo: sudo cyberledger auth --key-stdin",
+                f"Permission denied writing {args.env_file}. {_elevation_hint('cyberledger auth --key-stdin')}",
                 file=sys.stderr,
             )
             return 1
         if not args.no_restart:
             _restart_agent_service()
-        print("Host paired! Run 'cyberledger status' or 'sudo cyberledger test' to verify.")
+        test_hint = "cyberledger test" if is_windows() else "sudo cyberledger test"
+        print(f"Host paired! Run 'cyberledger status' or '{test_hint}' to verify.")
         return 0
 
     os_info = platform.platform()
@@ -411,13 +516,14 @@ def _cmd_auth(
                 write_agent_env_atomic(args.env_file, values)
             except PermissionError:
                 print(
-                    f"Permission denied writing {args.env_file}. Run with sudo: sudo cyberledger auth",
+                    f"Permission denied writing {args.env_file}. {_elevation_hint('cyberledger auth')}",
                     file=sys.stderr,
                 )
                 return 1
             if not args.no_restart:
                 _restart_agent_service()
-            print("Host paired! Run 'cyberledger status' or 'sudo cyberledger test' to verify.")
+            test_hint = "cyberledger test" if is_windows() else "sudo cyberledger test"
+            print(f"Host paired! Run 'cyberledger status' or '{test_hint}' to verify.")
             return 0
         if status == "denied":
             print("Pairing request was denied.", file=sys.stderr)
@@ -439,7 +545,9 @@ def _cmd_status(args: argparse.Namespace) -> int:
         "https://api.cyberledger.dev",
     ).rstrip("/")
     hostname = _resolve_setting(None, "CYBERLEDGER_HOSTNAME", file_env, socket.gethostname())
-    backend = _resolve_setting(None, "CYBERLEDGER_FIREWALL_BACKEND", file_env, "ufw")
+    backend = _resolve_setting(
+        None, "CYBERLEDGER_FIREWALL_BACKEND", file_env, default_firewall_backend()
+    )
     allowlist_file = _resolve_setting(
         None,
         "CYBERLEDGER_ALLOWLIST_FILE",
@@ -447,15 +555,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         DEFAULT_ALLOWLIST_FILE,
     )
 
-    service_state = "not-installed"
-    if shutil.which("systemctl"):
-        proc = subprocess.run(
-            ["systemctl", "is-active", "cyberledger-agent.service"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        service_state = (proc.stdout or proc.stderr or "unknown").strip() or "unknown"
+    service_state = _get_service_state()
 
     api_status = "unreachable"
     api_ok = False
@@ -479,7 +579,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
     print(f"  Backend:   {backend}")
     print(f"  Allowlist: {allowlist_file}")
     if env_perm_denied:
-        print(f"  Note:      Could not read {args.env_file} (re-run with sudo for full config)")
+        hint = "re-run in Administrator PowerShell" if is_windows() else "re-run with sudo"
+        print(f"  Note:      Could not read {args.env_file} ({hint} for full config)")
     return 0 if api_ok else 1
 
 
@@ -497,25 +598,46 @@ def _cmd_test(args: argparse.Namespace) -> int:
     if not api_key:
         if env_perm_denied:
             print(
-                f"Permission denied reading {args.env_file}. Run with sudo: sudo cyberledger test",
+                f"Permission denied reading {args.env_file}. {_elevation_hint('cyberledger test')}",
                 file=sys.stderr,
             )
             return 1
         print(
-            "Error: missing API key. Pass --api-key or set CYBERLEDGER_API_KEY / /etc/cyberledger/agent.env.",
+            f"Error: missing API key. Pass --api-key or set CYBERLEDGER_API_KEY / {DEFAULT_ENV_FILE}.",
             file=sys.stderr,
         )
         return 2
 
-    body = json.dumps(
-        {
+    if is_windows():
+        event_payload: dict[str, object] = {
+            "hostname": hostname,
+            "source_layer": "linux_auth",
+            "service_name": "windows_security",
+            "events": [
+                {
+                    "source_layer": "linux_auth",
+                    "service_name": "windows_security",
+                    "EventID": 4625,
+                    "Channel": "Security",
+                    "ProviderName": "Microsoft-Windows-Security-Auditing",
+                    "TargetUserName": "Administrator",
+                    "IpAddress": "203.0.113.45",
+                    "IpPort": "54321",
+                    "LogonType": "10",
+                    "message": "Windows Security EventID=4625: Failed logon for Administrator from 203.0.113.45 port 54321 (LogonType=10, cyberledger cli test)",
+                }
+            ],
+        }
+    else:
+        event_payload = {
             "hostname": hostname,
             "source_layer": "linux_auth",
             "events": [
-                f"sshd[9999]: Failed password for root from 203.0.113.45 port 54321 ssh2 (cyberledger cli test)"
+                "sshd[9999]: Failed password for root from 203.0.113.45 port 54321 ssh2 (cyberledger cli test)"
             ],
         }
-    ).encode("utf-8")
+
+    body = json.dumps(event_payload).encode("utf-8")
 
     req = urllib.request.Request(
         f"{api_url}/api/v1/ingest",
@@ -583,8 +705,8 @@ def _cmd_allowlist(args: argparse.Namespace) -> int:
 
 
 def _cmd_update(args: argparse.Namespace) -> int:
-    if hasattr(os, "geteuid") and os.geteuid() != 0:
-        print("Permission denied: run with sudo: sudo cyberledger update", file=sys.stderr)
+    if not _is_privileged():
+        print(f"Permission denied: {_elevation_hint('cyberledger update')}", file=sys.stderr)
         return 1
 
     installer_url = (
@@ -601,15 +723,24 @@ def _cmd_update(args: argparse.Namespace) -> int:
         print(f"Failed to download installer from {installer_url}: {exc}", file=sys.stderr)
         return 1
 
-    fd, tmp_path = tempfile.mkstemp(prefix="cyberledger-update-", suffix=".sh")
+    suffix = ".ps1" if is_windows() else ".sh"
+    fd, tmp_path = tempfile.mkstemp(prefix="cyberledger-update-", suffix=suffix)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(script_bytes)
-        cmd = ["bash", tmp_path]
-        if args.ref:
-            cmd.extend(["--ref", args.ref])
-        if args.skip_fluent_bit:
-            cmd.append("--skip-fluent-bit")
+        if is_windows():
+            ps_bin = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
+            cmd = [ps_bin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tmp_path]
+            if args.ref:
+                cmd.extend(["-Ref", args.ref])
+            if args.skip_fluent_bit:
+                cmd.append("-SkipFluentBit")
+        else:
+            cmd = ["bash", tmp_path]
+            if args.ref:
+                cmd.extend(["--ref", args.ref])
+            if args.skip_fluent_bit:
+                cmd.append("--skip-fluent-bit")
 
         proc = subprocess.run(cmd, check=False)
         if proc.returncode != 0:
@@ -637,7 +768,7 @@ def main_cli(
 
     parser = argparse.ArgumentParser(
         prog="cyberledger",
-        description="CyberLedger Linux host CLI and SOAR responder",
+        description="CyberLedger host CLI and SOAR responder (Linux & Windows)",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)

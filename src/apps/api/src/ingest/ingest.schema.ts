@@ -32,7 +32,9 @@ const RawEventObjectSchema = z
     time_iso8601: TimestampValueSchema.optional(),
     time: TimestampValueSchema.optional(),
     ts: TimestampValueSchema.optional(),
+    TimeCreated: TimestampValueSchema.optional(),
     message: z.string().max(MAX_RAW_MESSAGE_LENGTH).optional(),
+    Message: z.string().max(MAX_RAW_MESSAGE_LENGTH).optional(),
     log: z.string().max(MAX_RAW_MESSAGE_LENGTH).optional(),
     msg: z.string().max(MAX_RAW_MESSAGE_LENGTH).optional(),
   })
@@ -120,8 +122,9 @@ export const IngestBatchSchema: z.ZodType<ParsedIngestBatch> = z
         event.time_iso8601 ??
         event.time ??
         event.ts ??
+        event.TimeCreated ??
         null;
-      const message = event.message ?? event.log ?? event.msg ?? null;
+      const message = event.message ?? event.Message ?? event.log ?? event.msg ?? null;
 
       return {
         sourceLayer,

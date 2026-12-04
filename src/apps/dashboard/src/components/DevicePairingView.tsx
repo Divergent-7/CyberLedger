@@ -311,13 +311,12 @@ export function DevicePairingView({
           </div>
         ) : (
           <div>
-            <h1 className="text-ink text-[16px] font-semibold tracking-[-0.02em]">
-              Pair a Linux server
-            </h1>
+            <h1 className="text-ink text-[16px] font-semibold tracking-[-0.02em]">Pair a host</h1>
             <p className="text-ink-secondary mt-1.5 text-[13px] leading-[1.55]">
               Enter the pairing code displayed by{" "}
-              <code className="font-mono text-[12px]">sudo cyberledger auth</code> on your host to
-              connect it to <span className="text-ink font-medium">{activeOrgName}</span>.
+              <code className="font-mono text-[12px]">cyberledger auth</code> on your Linux or
+              Windows host to connect it to{" "}
+              <span className="text-ink font-medium">{activeOrgName}</span>.
             </p>
 
             <form onSubmit={handleManualLookup} className="mt-4 flex flex-col gap-3">

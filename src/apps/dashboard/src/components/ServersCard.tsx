@@ -41,7 +41,7 @@ export const ServersCard = memo(function ServersCard({
       {hosts.length === 0 ? (
         <div className="border-line bg-well/60 rounded-md border px-3 py-6 text-center">
           <p className="text-ink-muted text-[12px]">
-            No Linux hosts registered yet. Send telemetry with an API key or connect a SOAR agent.
+            No hosts registered yet. Send telemetry with an API key or connect a SOAR agent.
           </p>
           {onAddServer ? (
             <button
@@ -82,7 +82,7 @@ export const ServersCard = memo(function ServersCard({
                       {host.hostname}
                     </span>
                     <span className="text-ink-muted mt-0.5 flex flex-wrap items-center gap-2 text-[11px]">
-                      <span>{host.osInfo ?? "Linux"}</span>
+                      <span>{host.osInfo ?? "Unknown OS"}</span>
                       {host.ipAddress ? <span className="font-mono">{host.ipAddress}</span> : null}
                       {host.agentVersion ? (
                         <span className="font-mono">{host.agentVersion}</span>

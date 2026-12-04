@@ -1,6 +1,7 @@
 import { CopyInstallButton, DeployAuthActions } from "@/components/landing/LandingAuthActions";
 
-const INSTALL_CMD = "curl -sSL https://www.cyberledger.dev/install.sh | sudo bash";
+const LINUX_INSTALL_CMD = "curl -sSL https://www.cyberledger.dev/install.sh | sudo bash";
+const WINDOWS_INSTALL_CMD = "irm https://www.cyberledger.dev/install.ps1 | iex";
 
 export function DeployCta() {
   return (
@@ -19,7 +20,7 @@ export function DeployCta() {
               Protect your first server today.
             </h2>
             <p className="text-ink-secondary mt-3 max-w-[440px] text-[15px] leading-[1.6]">
-              Install the cyberLedger agent on any Ubuntu or Debian host and see your first insights
+              Install the cyberLedger agent on any Linux or Windows host and see your first insights
               in minutes.
             </p>
             <DeployAuthActions />
@@ -27,23 +28,31 @@ export function DeployCta() {
 
           <div className="border-line bg-well overflow-hidden rounded-lg border">
             <div className="border-line bg-surface/50 text-ink-muted flex items-center justify-between border-b px-4 py-2.5 font-mono text-[11.5px]">
-              <span>Ubuntu / Debian quick install</span>
-              <span>systemd agent</span>
+              <span>Linux &amp; Windows quick install</span>
+              <span>UFW / Windows Firewall</span>
             </div>
-            <div className="p-4 font-mono text-[12.5px]">
+            <div className="flex flex-col gap-2.5 p-4 font-mono text-[12.5px]">
               <div className="border-line bg-panel flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
-                <code className="text-ink overflow-x-auto">
+                <code className="text-ink overflow-x-auto whitespace-nowrap">
                   <span className="text-accent mr-2">$</span>
-                  {INSTALL_CMD}
+                  {LINUX_INSTALL_CMD}
                 </code>
-                <CopyInstallButton command={INSTALL_CMD} />
+                <CopyInstallButton command={LINUX_INSTALL_CMD} />
+              </div>
+              <div className="border-line bg-panel flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
+                <code className="text-ink overflow-x-auto whitespace-nowrap">
+                  <span className="text-accent mr-2">PS&gt;</span>
+                  {WINDOWS_INSTALL_CMD}
+                </code>
+                <CopyInstallButton command={WINDOWS_INSTALL_CMD} />
               </div>
               <div
                 aria-hidden="true"
-                className="text-ink-muted mt-3.5 flex flex-col gap-1 text-[11.5px]"
+                className="text-ink-muted mt-1 flex flex-col gap-1 text-[11.5px]"
               >
-                <div>Detected Debian/Ubuntu (systemd 255)</div>
-                <div>Attached log collectors: sshd, nginx, nftables</div>
+                <div>
+                  Attached collectors: UFW / Windows Firewall, Security Event Log, sshd, nginx
+                </div>
                 <div className="text-safe">Agent online. Streaming to cyberLedger console.</div>
               </div>
             </div>
