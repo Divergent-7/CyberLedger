@@ -1,0 +1,353 @@
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
+
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from "@nestjs/common";
+import { drizzle } from "drizzle-orm/node-postgres";
+import type { Pool } from "pg";
+
+import { ApiKeysService } from "../api-keys/api-keys.service.js";
+import type { VerifiedUserAuth } from "../auth/auth.types.js";
+import type { RedisApiKeyCache } from "../auth/redis-api-key.cache.js";
+import type { DatabaseService } from "../database/database.service.js";
+import * as schema from "../database/schema.js";
+import type { RedisService } from "../redis/redis.service.js";
+import { DeviceAuthController } from "./device-auth.controller.js";
+import { DeviceAuthService, normalizeUserCode } from "./device-auth.service.js";
+
+const ORG_ID = "22222222-2222-4222-8222-222222222222";
+const USER_ID = "11111111-1111-4111-8111-111111111111";
+
+const OWNER_AUTH: VerifiedUserAuth = {
+  userId: USER_ID,
+  email: "owner@example.com",
+  organizationId: ORG_ID,
+  role: "owner",
+};
+
+const ADMIN_AUTH: VerifiedUserAuth = {
+  userId: USER_ID,
+  email: "admin@example.com",
+  organizationId: ORG_ID,
+  role: "admin",
+};
+
+const MEMBER_AUTH: VerifiedUserAuth = {
+  userId: USER_ID,
+  email: "member@example.com",
+  organizationId: ORG_ID,
+  role: "member",
+};
+
+function createApiKeysServiceHarness() {
+  let counter = 0;
+  const createdNames: string[] = [];
+
+  const fakePool = {
+    query(queryConfig: { text: string }, values: unknown[] = []) {
+      if (queryConfig.text.startsWith("insert into ")) {
+        counter += 1;
+        const id = `00000000-0000-4000-8000-${String(counter).padStart(12, "0")}`;
+        const orgId = String(values[0]);
+        const name = String(values[1]);
+        const keyPrefix = String(values[2]);
+        const createdBy = typeof values[4] === "string" ? values[4] : null;
+        createdNames.push(name);
+        return Promise.resolve({
+          rows: [
+            [
+              id,
+              orgId,
+              name,
+              keyPrefix,
+              null,
+              null,
+              createdBy,
+              new Date(Date.UTC(2026, 11, 4, 0, 0, counter)),
+            ],
+          ],
+          fields: [],
+        });
+      }
+      return Promise.resolve({ rows: [], fields: [] });
+    },
+  } as unknown as Pool;
+
+  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+  const cache = {
+    del: () => Promise.resolve(),
+  } as unknown as RedisApiKeyCache;
+
+  const apiKeysService = new ApiKeysService(database, cache);
+  return { apiKeysService, createdNames };
+}
+
+class FakeRedisService {
+  readonly store = new Map<string, { value: unknown; ttlSeconds: number }>();
+  readonly deletedKeys: string[] = [];
+
+  constructor(private readonly configured: boolean) {}
+
+  isConfigured(): boolean {
+    return this.configured;
+  }
+
+  getJson<T>(key: string): Promise<T | null> {
+    const entry = this.store.get(key);
+    return Promise.resolve(entry ? (entry.value as T) : null);
+  }
+
+  setJson(key: string, value: unknown, ttlSeconds: number): Promise<void> {
+    this.store.set(key, { value, ttlSeconds });
+    return Promise.resolve();
+  }
+
+  del(key: string): Promise<void> {
+    this.deletedKeys.push(key);
+    this.store.delete(key);
+    return Promise.resolve();
+  }
+}
+
+describe("DeviceAuthService & DeviceAuthController", () => {
+  let nowSpy: { mockRestore: () => void } | null = null;
+  const originalDashboardUrl = process.env.DASHBOARD_URL;
+
+  afterEach(() => {
+    nowSpy?.mockRestore();
+    nowSpy = null;
+    if (originalDashboardUrl === undefined) {
+      delete process.env.DASHBOARD_URL;
+    } else {
+      process.env.DASHBOARD_URL = originalDashboardUrl;
+    }
+  });
+
+  it("completes the full start -> status -> approve -> one-time poll flow using in-memory fallback", async () => {
+    process.env.DASHBOARD_URL = "https://console.cyberledger.test///";
+    const redis = new FakeRedisService(false);
+    const { apiKeysService, createdNames } = createApiKeysServiceHarness();
+    const service = new DeviceAuthService(redis as unknown as RedisService, apiKeysService);
+    const controller = new DeviceAuthController(service);
+
+    const started = await controller.start({
+      hostname: "  web-prod-01  ",
+      os_info: "Ubuntu 24.04 LTS",
+    });
+
+    expect(started.device_code).toMatch(/^[0-9a-f]{64}$/);
+    expect(started.user_code).toMatch(
+      /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/,
+    );
+    expect(started.verification_uri).toBe("https://console.cyberledger.test/pair");
+    expect(started.verification_uri_complete).toBe(
+      `https://console.cyberledger.test/pair?code=${started.user_code}`,
+    );
+    expect(started.expires_in).toBe(600);
+    expect(started.interval).toBe(3);
+
+    const pendingPoll = await controller.poll({ device_code: started.device_code });
+    expect(pendingPoll).toEqual({ status: "pending", interval: 3 });
+
+    const messyCode = `  ${started.user_code.replace("-", " ").toLowerCase()}  `;
+    const status = await controller.getStatus(messyCode);
+    expect(status.status).toBe("pending");
+    expect(status.userCode).toBe(started.user_code);
+    expect(status.hostname).toBe("web-prod-01");
+    expect(status.osInfo).toBe("Ubuntu 24.04 LTS");
+    expect("deviceCode" in status).toBe(false);
+    expect("apiKey" in status).toBe(false);
+
+    const approved = await controller.approve(OWNER_AUTH, messyCode);
+    expect(approved.status).toBe("approved");
+    expect(approved.userCode).toBe(started.user_code);
+    expect(approved.hostname).toBe("web-prod-01");
+    expect(approved.organizationId).toBe(ORG_ID);
+    expect(approved.apiKeyId).toBeTruthy();
+    expect(createdNames).toEqual(["web-prod-01-agent"]);
+
+    const approvedStatus = await controller.getStatus(started.user_code);
+    expect(approvedStatus.status).toBe("approved");
+    expect("deviceCode" in approvedStatus).toBe(false);
+    expect("apiKey" in approvedStatus).toBe(false);
+
+    const delivered = await controller.poll({ device_code: started.device_code });
+    expect(delivered.status).toBe("approved");
+    if (delivered.status === "approved") {
+      expect(delivered.api_key).toMatch(/^cl_live_[0-9a-f]{64}$/);
+      expect(delivered.api_key_id).toBe(approved.apiKeyId);
+      expect(delivered.organization_id).toBe(ORG_ID);
+      expect(delivered.hostname).toBe("web-prod-01");
+    }
+
+    // One-time delivery: subsequent poll is expired and status is 404.
+    const secondPoll = await controller.poll({ device_code: started.device_code });
+    expect(secondPoll).toEqual({ status: "expired" });
+    await expect(controller.getStatus(started.user_code)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it("stores and cleans up pairing records in Redis when configured", async () => {
+    delete process.env.DASHBOARD_URL;
+    const redis = new FakeRedisService(true);
+    const { apiKeysService } = createApiKeysServiceHarness();
+    const service = new DeviceAuthService(redis as unknown as RedisService, apiKeysService);
+    const controller = new DeviceAuthController(service);
+
+    const started = await controller.start({ hostname: "edge-01" });
+    expect(started.verification_uri).toBe("https://app.cyberledger.dev/pair");
+
+    const codeRedisKey = `device_pair:code:${started.device_code}`;
+    const userRedisKey = `device_pair:user:${started.user_code}`;
+
+    expect(redis.store.get(codeRedisKey)?.ttlSeconds).toBe(600);
+    expect(redis.store.get(userRedisKey)?.ttlSeconds).toBe(600);
+    expect(redis.store.get(userRedisKey)?.value).toEqual({ deviceCode: started.device_code });
+
+    await controller.approve(ADMIN_AUTH, started.user_code);
+    expect(redis.store.get(codeRedisKey)?.ttlSeconds).toBeGreaterThanOrEqual(60);
+    expect(redis.store.get(userRedisKey)?.ttlSeconds).toBeGreaterThanOrEqual(60);
+
+    const polled = await controller.poll({ device_code: started.device_code });
+    expect(polled.status).toBe("approved");
+    expect(redis.deletedKeys).toContain(codeRedisKey);
+    expect(redis.deletedKeys).toContain(userRedisKey);
+    expect(redis.store.size).toBe(0);
+  });
+
+  it("supports deny flow and deletes both keys after poll observes denial", async () => {
+    const redis = new FakeRedisService(true);
+    const { apiKeysService } = createApiKeysServiceHarness();
+    const controller = new DeviceAuthController(
+      new DeviceAuthService(redis as unknown as RedisService, apiKeysService),
+    );
+
+    const started = await controller.start({ hostname: "rogue-host" });
+    const denied = await controller.deny(OWNER_AUTH, started.user_code);
+    expect(denied).toEqual({
+      status: "denied",
+      userCode: started.user_code,
+      hostname: "rogue-host",
+    });
+
+    const firstPoll = await controller.poll({ device_code: started.device_code });
+    expect(firstPoll).toEqual({ status: "denied" });
+
+    const secondPoll = await controller.poll({ device_code: started.device_code });
+    expect(secondPoll).toEqual({ status: "expired" });
+    expect(redis.store.size).toBe(0);
+  });
+
+  it("enforces owner/admin RBAC on approve and deny", async () => {
+    const redis = new FakeRedisService(false);
+    const { apiKeysService, createdNames } = createApiKeysServiceHarness();
+    const controller = new DeviceAuthController(
+      new DeviceAuthService(redis as unknown as RedisService, apiKeysService),
+    );
+
+    const started = await controller.start({ hostname: "db-node-01" });
+
+    await expect(controller.approve(MEMBER_AUTH, started.user_code)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    await expect(controller.deny(MEMBER_AUTH, started.user_code)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(createdNames).toEqual([]);
+
+    // Record remains pending after rejected member attempts.
+    const status = await controller.getStatus(started.user_code);
+    expect(status.status).toBe("pending");
+  });
+
+  it("returns 409 Conflict when approving or denying an already-resolved code", async () => {
+    const redis = new FakeRedisService(false);
+    const { apiKeysService } = createApiKeysServiceHarness();
+    const controller = new DeviceAuthController(
+      new DeviceAuthService(redis as unknown as RedisService, apiKeysService),
+    );
+
+    const startedA = await controller.start({ hostname: "host-a" });
+    await controller.approve(OWNER_AUTH, startedA.user_code);
+    await expect(controller.approve(OWNER_AUTH, startedA.user_code)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    await expect(controller.deny(OWNER_AUTH, startedA.user_code)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+
+    const startedB = await controller.start({ hostname: "host-b" });
+    await controller.deny(ADMIN_AUTH, startedB.user_code);
+    await expect(controller.deny(ADMIN_AUTH, startedB.user_code)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    await expect(controller.approve(ADMIN_AUTH, startedB.user_code)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+  });
+
+  it("expires pending records after 600s and keeps resolved records alive for at least 60s", async () => {
+    const baseTime = Date.UTC(2026, 11, 4, 0, 0, 0);
+    let currentTime = baseTime;
+    nowSpy = spyOn(Date, "now").mockImplementation(() => currentTime);
+
+    const redis = new FakeRedisService(false);
+    const { apiKeysService } = createApiKeysServiceHarness();
+    const controller = new DeviceAuthController(
+      new DeviceAuthService(redis as unknown as RedisService, apiKeysService),
+    );
+
+    const expiring = await controller.start({ hostname: "ephemeral-host" });
+    currentTime = baseTime + 601_000;
+
+    expect(await controller.poll({ device_code: expiring.device_code })).toEqual({
+      status: "expired",
+    });
+    await expect(controller.getStatus(expiring.user_code)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    await expect(controller.approve(OWNER_AUTH, expiring.user_code)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+
+    // Approve with only 5s left: resolved TTL is clamped to at least 60s.
+    currentTime = baseTime;
+    const nearExpiry = await controller.start({ hostname: "late-approve-host" });
+    currentTime = baseTime + 595_000;
+    await controller.approve(OWNER_AUTH, nearExpiry.user_code);
+
+    currentTime = baseTime + 625_000;
+    const polled = await controller.poll({ device_code: nearExpiry.device_code });
+    expect(polled.status).toBe("approved");
+  });
+
+  it("truncates minted API key name to 120 characters and validates payloads/user codes", async () => {
+    const redis = new FakeRedisService(false);
+    const { apiKeysService, createdNames } = createApiKeysServiceHarness();
+    const controller = new DeviceAuthController(
+      new DeviceAuthService(redis as unknown as RedisService, apiKeysService),
+    );
+
+    const longHostname = "h".repeat(120);
+    const started = await controller.start({ hostname: longHostname });
+    await controller.approve(OWNER_AUTH, started.user_code);
+    expect(createdNames[0]).toHaveLength(120);
+    expect(createdNames[0]).toBe(`${longHostname}-agent`.slice(0, 120));
+
+    expect(normalizeUserCode("ab23-cd45")).toBe("AB23-CD45");
+    expect(normalizeUserCode("AB23CD45")).toBe("AB23-CD45");
+    expect(normalizeUserCode("O0I1-ABCD")).toBeNull();
+    expect(normalizeUserCode("SHORT")).toBeNull();
+
+    await expect(controller.getStatus("INVALID!")).rejects.toBeInstanceOf(NotFoundException);
+    await expect(controller.start({ hostname: "   " })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(controller.start({ hostname: "a".repeat(121) })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(controller.poll({ device_code: "too-short" })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
+});

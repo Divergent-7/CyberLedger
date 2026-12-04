@@ -11,11 +11,47 @@ from typing import Literal
 
 from . import AGENT_VERSION_STRING
 
-FirewallBackend = Literal["ufw", "iptables", "dry_run"]
+FirewallBackend = Literal["ufw", "iptables", "windows_firewall", "dry_run"]
+
+
+def is_windows() -> bool:
+    """Return True when running on native Windows."""
+    return os.name == "nt"
+
+
+def default_config_dir() -> Path:
+    """Return the platform-native CyberLedger config directory."""
+    if is_windows():
+        program_data = os.environ.get("ProgramData") or r"C:\ProgramData"
+        return Path(program_data) / "CyberLedger"
+    return Path("/etc/cyberledger")
+
+
+def default_env_file() -> str:
+    return str(default_config_dir() / "agent.env")
+
+
+def default_allowlist_file() -> str:
+    return str(default_config_dir() / "allowlist.txt")
+
+
+def default_firewall_backend() -> FirewallBackend:
+    return "windows_firewall" if is_windows() else "ufw"
+
+
+def default_use_sudo() -> bool:
+    return not is_windows()
 
 
 def detect_os_info() -> str:
-    """Return a concise OS string such as 'Ubuntu 24.04.1 LTS (Linux 6.8.0)'."""
+    """Return a concise OS string such as 'Ubuntu 24.04.1 LTS (Linux 6.8.0)' or 'Windows 11 (Build 10.0.22631)'."""
+    if is_windows():
+        release = platform.release() or "Windows"
+        version = platform.version()
+        if version:
+            return f"Windows {release} (Build {version})"[:255]
+        return f"Windows {release}"[:255]
+
     pretty_name: str | None = None
     os_release = Path("/etc/os-release")
     if os_release.is_file():
@@ -133,15 +169,17 @@ class AgentConfig:
         if resolved_host_ip is not None:
             resolved_host_ip = resolved_host_ip.strip() or None
 
-        env_backend = os.environ.get("CYBERLEDGER_FIREWALL_BACKEND", "ufw").strip().lower()
+        env_backend = (
+            os.environ.get("CYBERLEDGER_FIREWALL_BACKEND", default_firewall_backend()).strip().lower()
+        )
         resolved_backend: FirewallBackend
         if firewall_backend is not None:
             resolved_backend = firewall_backend
-        elif env_backend in ("ufw", "iptables", "dry_run"):
+        elif env_backend in ("ufw", "iptables", "windows_firewall", "dry_run"):
             resolved_backend = env_backend  # type: ignore[assignment]
         else:
             raise ValueError(
-                f"Unsupported CYBERLEDGER_FIREWALL_BACKEND '{env_backend}'. Expected ufw, iptables, or dry_run."
+                f"Unsupported CYBERLEDGER_FIREWALL_BACKEND '{env_backend}'. Expected ufw, iptables, windows_firewall, or dry_run."
             )
 
         resolved_dry_run = (
@@ -152,13 +190,13 @@ class AgentConfig:
         resolved_use_sudo = (
             use_sudo
             if use_sudo is not None
-            else _parse_bool(os.environ.get("CYBERLEDGER_USE_SUDO"), default=True)
+            else _parse_bool(os.environ.get("CYBERLEDGER_USE_SUDO"), default=default_use_sudo())
         )
 
         raw_allowlist_file = (
             str(allowlist_file)
             if allowlist_file is not None
-            else os.environ.get("CYBERLEDGER_ALLOWLIST_FILE", "/etc/cyberledger/allowlist.txt")
+            else os.environ.get("CYBERLEDGER_ALLOWLIST_FILE", default_allowlist_file())
         ).strip()
         resolved_allowlist_file = Path(raw_allowlist_file) if raw_allowlist_file else None
 

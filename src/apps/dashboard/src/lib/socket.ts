@@ -1,7 +1,13 @@
 import { io, type Socket } from "socket.io-client";
 
 import { API_URL } from "@/lib/api";
-import type { ApiIncident, ApiMitigation, ApiMitigationDelivery, HostStatus } from "@/lib/types";
+import type {
+  ApiIncident,
+  ApiMitigation,
+  ApiMitigationDelivery,
+  ApiNormalizedLog,
+  HostStatus,
+} from "@/lib/types";
 
 export type SocketConnectionState = "connecting" | "connected" | "disconnected";
 
@@ -23,12 +29,17 @@ export interface HostStatusPayload {
   lastSeenAt: string;
 }
 
+export interface LogsIngestedPayload {
+  logs: ApiNormalizedLog[];
+}
+
 export interface DashboardSocketHandlers {
   onStatusChange: (status: SocketConnectionState) => void;
   onIncidentUpserted: (payload: IncidentUpsertedPayload) => void;
   onMitigationCreated: (payload: MitigationCreatedPayload) => void;
   onMitigationDeliveryUpdated: (delivery: ApiMitigationDelivery) => void;
   onHostStatus: (payload: HostStatusPayload) => void;
+  onLogsIngested: (payload: LogsIngestedPayload) => void;
 }
 
 export function connectDashboardSocket(
@@ -75,6 +86,10 @@ export function connectDashboardSocket(
 
   socket.on("host:status", (payload: HostStatusPayload) => {
     handlers.onHostStatus(payload);
+  });
+
+  socket.on("logs:ingested", (payload: LogsIngestedPayload) => {
+    handlers.onLogsIngested(payload);
   });
 
   return () => {

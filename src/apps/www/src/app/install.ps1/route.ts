@@ -1,0 +1,376 @@
+const INSTALL_PS1_SCRIPT = String.raw`# CyberLedger Windows Host Installer (Windows 10 / 11 / Server 2019+)
+# Hosted at https://www.cyberledger.dev/install.ps1
+# Usage (Administrator PowerShell):
+#   irm https://www.cyberledger.dev/install.ps1 | iex
+#   & ([scriptblock]::Create((irm https://www.cyberledger.dev/install.ps1))) -Key "cl_live_..."
+
+[CmdletBinding()]
+param(
+    [string]$Key = $env:CYBERLEDGER_API_KEY,
+    [string]$ApiUrl = $(if ($env:CYBERLEDGER_API_URL) { $env:CYBERLEDGER_API_URL } else { "https://api.cyberledger.dev" }),
+    [string]$Hostname = $(if ($env:CYBERLEDGER_HOSTNAME) { $env:CYBERLEDGER_HOSTNAME } else { $env:COMPUTERNAME }),
+    [string]$Allowlist = $env:CYBERLEDGER_LOCAL_ALLOWLIST,
+    [switch]$DryRun = ($env:CYBERLEDGER_DRY_RUN -eq "true"),
+    [switch]$SkipFluentBit = ($env:CYBERLEDGER_SKIP_FLUENT_BIT -eq "true"),
+    [string]$Ref = $(if ($env:CYBERLEDGER_INSTALL_REF) { $env:CYBERLEDGER_INSTALL_REF } else { "main" }),
+    [string]$ZipUrl = $env:CYBERLEDGER_ZIP_URL,
+    [string]$FluentBitVersion = $(if ($env:CYBERLEDGER_FLUENT_BIT_VERSION) { $env:CYBERLEDGER_FLUENT_BIT_VERSION } else { "5.2.1" })
+)
+
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+function Test-IsAdmin {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+if (-not (Test-IsAdmin)) {
+    Write-Host "Error: Run PowerShell as Administrator to install CyberLedger." -ForegroundColor Red
+    exit 1
+}
+
+if ($Key -and -not $Key.StartsWith("cl_live_")) {
+    Write-Host "Error: API key must start with 'cl_live_'." -ForegroundColor Red
+    exit 1
+}
+
+$BaseDir = Join-Path $env:ProgramData "CyberLedger"
+$VenvDir = Join-Path $BaseDir "venv"
+$BinDir = Join-Path $BaseDir "bin"
+$FlbDir = Join-Path $BaseDir "fluent-bit"
+$FlbConfDir = Join-Path $FlbDir "conf"
+$FlbStorageDir = Join-Path $BaseDir "flb-storage"
+$LogsDir = Join-Path $BaseDir "logs"
+$EnvFile = Join-Path $BaseDir "agent.env"
+$AllowlistFile = Join-Path $BaseDir "allowlist.txt"
+$TaskName = "CyberLedgerAgent"
+$FlbServiceName = "CyberLedgerFluentBit"
+$CR = [char]13
+$LF = [char]10
+$CRLF = "$CR$LF"
+
+$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("cyberledger-install-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
+
+function Invoke-Step {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)][scriptblock]$Action
+    )
+    Write-Host ("  [*] " + $Label + "...") -ForegroundColor Cyan -NoNewline
+    try {
+        & $Action
+        Write-Host ($CR + "  [ok] " + $Label + "    ") -ForegroundColor Green
+    } catch {
+        Write-Host ($CR + "  [fail] " + $Label + "  ") -ForegroundColor Red
+        Write-Host ("       " + $_.Exception.Message) -ForegroundColor Red
+        throw
+    }
+}
+
+function Invoke-Native {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter(Mandatory = $true)][string]$FailMessage,
+        [switch]$AllowFailure
+    )
+    # Run native tools with stderr captured so Windows PowerShell 5.1 does not turn
+    # harmless stderr output into terminating errors, then check the real exit code.
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = & $FilePath @Arguments 2>&1 | ForEach-Object { "$_" }
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+    if ($exitCode -ne 0 -and -not $AllowFailure) {
+        $tail = ($output | Select-Object -Last 20) -join $LF
+        throw ($FailMessage + " (exit code " + $exitCode + ")" + $LF + $tail)
+    }
+}
+
+function Write-Utf8NoBom {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Content
+    )
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
+}
+
+function Find-Python311 {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    foreach ($cmdName in @("python", "python3")) {
+        $found = Get-Command $cmdName -ErrorAction SilentlyContinue
+        if ($found -and $found.Source -and ($found.Source -notlike "*WindowsApps*")) {
+            $candidates.Add($found.Source)
+        }
+    }
+    $pyLauncher = Get-Command "py" -ErrorAction SilentlyContinue
+    if ($pyLauncher -and $pyLauncher.Source) {
+        try {
+            $pyPath = (& $pyLauncher.Source -3 -c "import sys; print(sys.executable)" 2>$null).Trim()
+            if ($pyPath -and (Test-Path $pyPath)) {
+                $candidates.Add($pyPath)
+            }
+        } catch {}
+    }
+    $commonPatterns = @(
+        "C:\Program Files\Python313\python.exe",
+        "C:\Program Files\Python312\python.exe",
+        "C:\Program Files\Python311\python.exe",
+        (Join-Path $env:LOCALAPPDATA "Programs\Python\Python313\python.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Python\Python311\python.exe")
+    )
+    foreach ($p in $commonPatterns) {
+        if ($p -and (Test-Path $p)) {
+            $candidates.Add($p)
+        }
+    }
+
+    foreach ($exe in ($candidates | Select-Object -Unique)) {
+        try {
+            & $exe -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                return $exe
+            }
+        } catch {}
+    }
+    return $null
+}
+
+Write-Host ""
+Write-Host "CyberLedger " -ForegroundColor Cyan -NoNewline
+Write-Host "Windows Host Installer" -ForegroundColor DarkGray
+Write-Host ""
+
+$script:PythonExe = $null
+$script:CyberDir = $null
+
+try {
+    Invoke-Step "Checking Python 3.11+ prerequisite" {
+        $script:PythonExe = Find-Python311
+        if (-not $script:PythonExe) {
+            $winget = Get-Command "winget" -ErrorAction SilentlyContinue
+            if ($winget) {
+                & $winget.Source install -e --id Python.Python.3.12 --scope machine --silent --accept-package-agreements --accept-source-agreements | Out-Null
+                $script:PythonExe = Find-Python311
+            }
+        }
+        if (-not $script:PythonExe) {
+            throw "Python 3.11+ is required. Install it from https://www.python.org/downloads/windows/ (check 'Add python.exe to PATH') and re-run."
+        }
+    }
+
+    Invoke-Step ("Downloading CyberLedger bundle (" + $Ref + ")") {
+        $downloadUrl = if ($ZipUrl) {
+            $ZipUrl
+        } else {
+            "https://github.com/Divergent-7/CyberLedger/archive/refs/heads/$Ref.zip"
+        }
+        $archivePath = Join-Path $TmpDir "cyberledger.zip"
+        Invoke-WebRequest -Uri $downloadUrl -OutFile $archivePath -UseBasicParsing
+        Expand-Archive -Path $archivePath -DestinationPath $TmpDir -Force
+        $agentDir = Get-ChildItem -Path $TmpDir -Directory -Recurse |
+            Where-Object { $_.FullName -match 'services[\\/]cyber[\\/]agent$' } |
+            Select-Object -First 1
+        if (-not $agentDir) {
+            throw "Could not locate services\cyber\agent in downloaded archive."
+        }
+        $script:CyberDir = $agentDir.Parent.FullName
+    }
+
+    Invoke-Step "Preparing directories and ACLs" {
+        foreach ($dir in @($BaseDir, $BinDir, $FlbDir, $FlbConfDir, $FlbStorageDir, $LogsDir)) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
+        # Universal SIDs: *S-1-5-18 (SYSTEM), *S-1-5-32-544 (Administrators) - works on all Windows locales
+        & icacls.exe $BaseDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to apply ACLs on $BaseDir"
+        }
+    }
+
+    Invoke-Step "Installing cyberledger CLI and SOAR agent" {
+        # Stop any running agent task so Windows does not lock venv binaries during upgrade
+        try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
+        $agentSrc = Join-Path $script:CyberDir "agent"
+        $venvPython = Join-Path $VenvDir "Scripts\python.exe"
+        if (-not (Test-Path $venvPython)) {
+            Invoke-Native -FilePath $script:PythonExe -Arguments @("-m", "venv", $VenvDir) -FailMessage "Failed to create Python virtual environment."
+        }
+        # Always go through python -m pip: pip.exe cannot replace itself on Windows.
+        Invoke-Native -FilePath $venvPython -Arguments @("-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--upgrade", "pip") -FailMessage "pip self-upgrade failed." -AllowFailure
+        Invoke-Native -FilePath $venvPython -Arguments @("-m", "pip", "install", "--quiet", "--disable-pip-version-check", $agentSrc) -FailMessage "pip install failed for cyberledger-agent."
+        Invoke-Native -FilePath $venvPython -Arguments @("-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--force-reinstall", "--no-deps", $agentSrc) -FailMessage "pip reinstall failed for cyberledger-agent."
+
+        $cliExe = Join-Path $VenvDir "Scripts\cyberledger.exe"
+        $agentExe = Join-Path $VenvDir "Scripts\cyberledger-agent.exe"
+        Write-Utf8NoBom -Path (Join-Path $BinDir "cyberledger.cmd") -Content ('@echo off' + $CRLF + '"' + $cliExe + '" %*' + $CRLF)
+        Write-Utf8NoBom -Path (Join-Path $BinDir "cyberledger-agent.cmd") -Content ('@echo off' + $CRLF + '"' + $agentExe + '" %*' + $CRLF)
+
+        $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+        $entries = @()
+        if ($machinePath) {
+            $entries = $machinePath.Split(";") | Where-Object { $_ -and $_.Trim() -ne "" }
+        }
+        if (-not ($entries | Where-Object { $_.TrimEnd("\") -ieq $BinDir.TrimEnd("\") })) {
+            $newMachinePath = ($entries + $BinDir) -join ";"
+            [Environment]::SetEnvironmentVariable("Path", $newMachinePath, "Machine")
+        }
+        if ($env:Path -notlike "*$BinDir*") {
+            $env:Path = "$BinDir;$env:Path"
+        }
+    }
+
+    Invoke-Step "Configuring Windows Defender Firewall agent task" {
+        if (-not (Test-Path $AllowlistFile)) {
+            $exampleAllowlist = Join-Path $script:CyberDir "scripts\allowlist.txt.example"
+            if (Test-Path $exampleAllowlist) {
+                Copy-Item -Path $exampleAllowlist -Destination $AllowlistFile -Force
+            } else {
+                Write-Utf8NoBom -Path $AllowlistFile -Content ("# Local CIDR allowlist (one IP or CIDR per line)" + $CRLF)
+            }
+        }
+
+        if ($Key) {
+            $dryRunVal = if ($DryRun) { "true" } else { "false" }
+            $envLines = @(
+                "CYBERLEDGER_API_URL=$ApiUrl",
+                "CYBERLEDGER_API_KEY=$Key",
+                "CYBERLEDGER_HOSTNAME=$Hostname",
+                "CYBERLEDGER_FIREWALL_BACKEND=windows_firewall",
+                "CYBERLEDGER_DRY_RUN=$dryRunVal",
+                "CYBERLEDGER_USE_SUDO=false",
+                "CYBERLEDGER_ALLOWLIST_FILE=$AllowlistFile",
+                "CYBERLEDGER_LOCAL_ALLOWLIST=$Allowlist",
+                "CYBERLEDGER_FLUENT_RELAY_ENABLED=true",
+                "CYBERLEDGER_FLUENT_RELAY_PORT=24224"
+            )
+            Write-Utf8NoBom -Path $EnvFile -Content (($envLines -join $LF) + $LF)
+        }
+
+        $venvPython = Join-Path $VenvDir "Scripts\python.exe"
+        $taskArgs = '-m cyberledger_agent.cli run --env-file "' + $EnvFile + '"'
+        $action = New-ScheduledTaskAction -Execute $venvPython -Argument $taskArgs -WorkingDirectory $BaseDir
+        $trigger = New-ScheduledTaskTrigger -AtStartup
+        $principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+        $settingsParams = @{
+            AllowStartIfOnBatteries    = $true
+            DontStopIfGoingOnBatteries = $true
+            StartWhenAvailable         = $true
+            RestartCount               = 999
+            RestartInterval            = (New-TimeSpan -Minutes 1)
+            ExecutionTimeLimit         = [TimeSpan]::Zero
+            MultipleInstances          = "IgnoreNew"
+        }
+        $settings = New-ScheduledTaskSettingsSet @settingsParams
+
+        $registerParams = @{
+            TaskName    = $TaskName
+            Action      = $action
+            Trigger     = $trigger
+            Principal   = $principal
+            Settings    = $settings
+            Description = "CyberLedger zero-inbound SOAR Windows Firewall responder agent"
+            Force       = $true
+        }
+        Register-ScheduledTask @registerParams | Out-Null
+
+        if (Test-Path $EnvFile) {
+            try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
+            Start-ScheduledTask -TaskName $TaskName
+        }
+    }
+
+    if (-not $SkipFluentBit) {
+        Invoke-Step "Installing and configuring Fluent Bit collectors" {
+            # Enable Windows Defender Firewall dropped-packet logging so pfirewall.log populates
+            & netsh.exe advfirewall set allprofiles logging filename "%systemroot%\system32\LogFiles\Firewall\pfirewall.log" | Out-Null
+            & netsh.exe advfirewall set allprofiles logging droppedconnections enable | Out-Null
+            & netsh.exe advfirewall set allprofiles logging maxfilesize 16384 | Out-Null
+
+            $flbExe = Join-Path $FlbDir "bin\fluent-bit.exe"
+            if (-not (Test-Path $flbExe)) {
+                $flbUrl = "https://packages.fluentbit.io/windows/fluent-bit-$FluentBitVersion-win64.zip"
+                $flbZip = Join-Path $TmpDir "fluent-bit.zip"
+                $flbExtract = Join-Path $TmpDir "flb-extract"
+                Invoke-WebRequest -Uri $flbUrl -OutFile $flbZip -UseBasicParsing
+                Expand-Archive -Path $flbZip -DestinationPath $flbExtract -Force
+                $foundFlb = Get-ChildItem -Path $flbExtract -Filter "fluent-bit.exe" -Recurse | Select-Object -First 1
+                if (-not $foundFlb) {
+                    throw "fluent-bit.exe not found inside downloaded archive."
+                }
+                $flbSourceRoot = $foundFlb.Directory.Parent.FullName
+                Copy-Item -Path (Join-Path $flbSourceRoot "*") -Destination $FlbDir -Recurse -Force
+            }
+
+            if (-not (Test-Path $flbExe)) {
+                throw "Fluent Bit binary not found at $flbExe"
+            }
+
+            $srcWinConf = Join-Path $script:CyberDir "fluent-bit\fluent-bit-windows.conf"
+            $srcParsers = Join-Path $script:CyberDir "fluent-bit\parsers.conf"
+            $dstWinConf = Join-Path $FlbConfDir "fluent-bit-windows.conf"
+            Copy-Item -Path $srcWinConf -Destination $dstWinConf -Force
+            Copy-Item -Path $srcParsers -Destination (Join-Path $FlbConfDir "parsers.conf") -Force
+
+            $existingSvc = Get-Service -Name $FlbServiceName -ErrorAction SilentlyContinue
+            if ($existingSvc) {
+                if ($existingSvc.Status -ne "Stopped") {
+                    Stop-Service -Name $FlbServiceName -Force -ErrorAction SilentlyContinue
+                }
+                & sc.exe delete $FlbServiceName | Out-Null
+                Start-Sleep -Seconds 1
+            }
+
+            $binPathArg = '"' + $flbExe + '" -c "' + $dstWinConf + '" -w "' + $FlbConfDir + '"'
+            $newSvcParams = @{
+                Name           = $FlbServiceName
+                BinaryPathName = $binPathArg
+                DisplayName    = "CyberLedger Fluent Bit Collector"
+                Description    = "Ships Windows Defender Firewall and Security Event Log telemetry to CyberLedger."
+                StartupType    = "Automatic"
+            }
+            New-Service @newSvcParams | Out-Null
+            & sc.exe failure $FlbServiceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
+            Start-Service -Name $FlbServiceName
+        }
+    } else {
+        Write-Host "  [-] Skipping Fluent Bit (-SkipFluentBit)" -ForegroundColor Yellow
+    }
+
+    Write-Host ""
+    if ($Key) {
+        Write-Host "CyberLedger installed and running!" -ForegroundColor Green
+        Write-Host "  Verify health:   cyberledger status" -ForegroundColor DarkGray
+        Write-Host "  Send test event: cyberledger test" -ForegroundColor DarkGray
+        Write-Host "  Agent task:      Get-ScheduledTask -TaskName $TaskName" -ForegroundColor DarkGray
+    } else {
+        Write-Host "CyberLedger installed!" -ForegroundColor Green
+        Write-Host "  Next step - pair this host in your browser:"
+        Write-Host "  cyberledger auth" -ForegroundColor Cyan
+    }
+} finally {
+    if (Test-Path $TmpDir) {
+        Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+`;
+
+export function GET() {
+  return new Response(INSTALL_PS1_SCRIPT, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "public, max-age=300",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}

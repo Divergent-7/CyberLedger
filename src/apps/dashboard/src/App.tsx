@@ -13,6 +13,7 @@ import { AddServerModal } from "@/components/AddServerModal";
 import { AllowlistsPanel } from "@/components/AllowlistsPanel";
 import { ApiKeysPanel } from "@/components/ApiKeysPanel";
 import { AttackVectorsCard } from "@/components/AttackVectorsCard";
+import { DevicePairingView } from "@/components/DevicePairingView";
 import { IncidentsPanel } from "@/components/IncidentsPanel";
 import { LiveFeedCard } from "@/components/LiveFeedCard";
 import { MitigationsPanel } from "@/components/MitigationsPanel";
@@ -60,6 +61,33 @@ import type {
 
 const WHITESPACE_RE = /\s+/;
 const TIME_RANGES: readonly TimeRange[] = ["1h", "24h", "7d"];
+const PENDING_PAIR_STORAGE_KEY = "cyberledger.pendingPairReturn";
+
+interface PairRouteState {
+  active: boolean;
+  code: string | null;
+}
+
+function parsePairRouteFromLocation(): PairRouteState {
+  const normalizedPath = window.location.pathname.replace(/\/+$/, "") || "/";
+  if (normalizedPath !== "/pair") {
+    return { active: false, code: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawCode = params.get("code")?.trim() ?? "";
+  return { active: true, code: rawCode || null };
+}
+
+function persistPendingPairReturn(): void {
+  const current = parsePairRouteFromLocation();
+  if (!current.active) return;
+  try {
+    const target = current.code ? `/pair?code=${encodeURIComponent(current.code)}` : "/pair";
+    window.sessionStorage.setItem(PENDING_PAIR_STORAGE_KEY, target);
+  } catch {
+    // Ignore storage failures in restricted contexts.
+  }
+}
 
 const CHEVRON_DOWN_ICON = (
   <svg
@@ -349,6 +377,7 @@ export function App() {
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [orgCreateError, setOrgCreateError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [pairRoute, setPairRoute] = useState<PairRouteState>(() => parsePairRouteFromLocation());
 
   const [tab, setTab] = useState<TabId>("overview");
   const [range, setRange] = useState<TimeRange>("24h");
@@ -450,6 +479,7 @@ export function App() {
       });
       if (controller.signal.aborted) return;
       if (res.status === 401 || res.status === 403) {
+        persistPendingPairReturn();
         window.location.replace(`${WWW_URL}/login`);
         return;
       }
@@ -460,8 +490,30 @@ export function App() {
       const data = (await res.json()) as SessionResponse;
       if (controller.signal.aborted) return;
       if (!data?.user) {
+        persistPendingPairReturn();
         window.location.replace(`${WWW_URL}/login`);
         return;
+      }
+
+      const currentPair = parsePairRouteFromLocation();
+      if (currentPair.active) {
+        try {
+          window.sessionStorage.removeItem(PENDING_PAIR_STORAGE_KEY);
+        } catch {
+          // Ignore storage failures.
+        }
+        setPairRoute(currentPair);
+      } else {
+        try {
+          const savedReturn = window.sessionStorage.getItem(PENDING_PAIR_STORAGE_KEY);
+          if (savedReturn?.startsWith("/pair")) {
+            window.sessionStorage.removeItem(PENDING_PAIR_STORAGE_KEY);
+            window.history.replaceState({}, "", savedReturn);
+            setPairRoute(parsePairRouteFromLocation());
+          }
+        } catch {
+          // Ignore storage failures.
+        }
       }
 
       const orgs = data.organizations ?? [];
@@ -493,6 +545,14 @@ export function App() {
         window.clearTimeout(toastTimerRef.current);
       }
     };
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setPairRoute(parsePairRouteFromLocation());
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   useEffect(() => {
@@ -576,18 +636,18 @@ export function App() {
   );
 
   useEffect(() => {
-    if (authState !== "authenticated" || !apiToken || !activeOrgId) return;
+    if (authState !== "authenticated" || !apiToken || !activeOrgId || pairRoute.active) return;
     const controller = new AbortController();
     void loadWorkspaceData(controller.signal);
     return () => controller.abort();
-  }, [authState, apiToken, activeOrgId, loadWorkspaceData]);
+  }, [authState, apiToken, activeOrgId, pairRoute.active, loadWorkspaceData]);
 
   useEffect(() => {
-    if (authState !== "authenticated" || !apiToken || !activeOrgId) return;
+    if (authState !== "authenticated" || !apiToken || !activeOrgId || pairRoute.active) return;
     const controller = new AbortController();
     void loadLogs(controller.signal);
     return () => controller.abort();
-  }, [authState, apiToken, activeOrgId, loadLogs]);
+  }, [authState, apiToken, activeOrgId, pairRoute.active, loadLogs]);
 
   const loadIncidentDetail = useCallback(
     async (incidentId: string, signal?: AbortSignal) => {
@@ -627,7 +687,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (authState !== "authenticated" || !apiToken || !activeOrgId) {
+    if (authState !== "authenticated" || !apiToken || !activeOrgId || pairRoute.active) {
       setSocketState("disconnected");
       return;
     }
@@ -698,8 +758,18 @@ export function App() {
           ];
         });
       },
+      onLogsIngested: ({ logs: incoming }) => {
+        if (feedPausedRef.current || incoming.length === 0) return;
+        setLogs((prev) => {
+          const existingIds = new Set(prev.map((row) => row.id));
+          const fresh = incoming.filter((row) => !existingIds.has(row.id));
+          if (fresh.length === 0) return prev;
+          return [...fresh, ...prev].slice(0, 200);
+        });
+        setLogsTotal((prev) => prev + incoming.length);
+      },
     });
-  }, [authState, apiToken, activeOrgId, appendLiveEvent, loadIncidentDetail]);
+  }, [authState, apiToken, activeOrgId, pairRoute.active, appendLiveEvent, loadIncidentDetail]);
 
   const activeOrg = useMemo(
     () => organizations.find((o) => o.id === activeOrgId) ?? organizations[0] ?? null,
@@ -936,6 +1006,27 @@ export function App() {
     [apiClient, showToast],
   );
 
+  const handleResetTelemetry = useCallback(async () => {
+    try {
+      const res = await apiClient.resetTelemetry();
+      setLogs([]);
+      setLogsTotal(0);
+      setLiveEvents([]);
+      setIncidents([]);
+      setMitigations([]);
+      setSelectedId(null);
+      setSelectedDetail(null);
+      showToast(
+        `Cleared ${res.logsDeleted} log(s), ${res.incidentsDeleted} incident(s), and ${res.mitigationsDeleted} mitigation(s)`,
+        "ok",
+      );
+      return true;
+    } catch (err) {
+      showToast(formatError(err, "Failed to reset workspace telemetry"), "error");
+      return false;
+    }
+  }, [apiClient, showToast]);
+
   const handleSaveSettings = useCallback(
     async (patch: {
       auto_block_enabled?: boolean;
@@ -1051,6 +1142,7 @@ export function App() {
             </button>
             <a
               href={`${WWW_URL}/login`}
+              onClick={() => persistPendingPairReturn()}
               className="border-line bg-surface text-ink hover:border-line-hover inline-flex h-8 items-center rounded-md border px-3 text-[12.5px] font-medium transition-colors"
             >
               Sign in
@@ -1127,6 +1219,21 @@ export function App() {
           </form>
         </div>
       </div>
+    );
+  }
+
+  if (pairRoute.active) {
+    return (
+      <DevicePairingView
+        initialCode={pairRoute.code}
+        activeOrgName={activeOrg?.name ?? "Workspace"}
+        canApprove={userCanManageOrg}
+        apiClient={apiClient}
+        onComplete={() => {
+          window.history.pushState({}, "", "/");
+          setPairRoute({ active: false, code: null });
+        }}
+      />
     );
   }
 
@@ -1722,6 +1829,7 @@ export function App() {
               settings={settings}
               canManageOrg={userCanManageOrg}
               onSaveSettings={handleSaveSettings}
+              onResetTelemetry={handleResetTelemetry}
             />
           ) : null}
         </main>

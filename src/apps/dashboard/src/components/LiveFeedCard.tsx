@@ -19,7 +19,7 @@ const LAYER_OPTIONS: readonly { id: LogSourceLayer | "all"; label: string }[] = 
   { id: "all", label: "All layers" },
   { id: "firewall", label: "Firewall" },
   { id: "nginx", label: "Nginx" },
-  { id: "linux_auth", label: "Linux Auth" },
+  { id: "linux_auth", label: "OS Auth" },
   { id: "custom_app", label: "App" },
 ];
 

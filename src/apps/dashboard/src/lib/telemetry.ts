@@ -17,7 +17,7 @@ export const TITLES: Record<TabId, string> = {
   incidents: "Active incidents",
   feed: "Forensic event stream",
   blocked: "Blocked IPs and mitigations",
-  servers: "Connected Linux agents",
+  servers: "Connected host agents",
   "api-keys": "API keys",
   allowlists: "CIDR allowlists",
   settings: "Organization settings",
