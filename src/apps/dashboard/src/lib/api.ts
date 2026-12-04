@@ -275,6 +275,18 @@ export class CyberLedgerApiClient {
     });
   }
 
+  async resetTelemetry(): Promise<{
+    cleared: true;
+    logsDeleted: number;
+    incidentsDeleted: number;
+    mitigationsDeleted: number;
+  }> {
+    return this.request("/api/v1/settings/reset-telemetry", {
+      method: "POST",
+      body: {},
+    });
+  }
+
   async getDevicePairing(userCode: string, signal?: AbortSignal): Promise<ApiDevicePairingLookup> {
     return this.request<ApiDevicePairingLookup>(
       `/api/v1/device-auth/${encodeURIComponent(userCode)}`,

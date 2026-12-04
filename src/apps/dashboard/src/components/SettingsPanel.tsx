@@ -13,6 +13,7 @@ interface SettingsPanelProps {
     noise_filter_rules?: NoiseFilterRules;
     custom_field_mappings?: CustomFieldMappings;
   }) => Promise<boolean>;
+  onResetTelemetry: () => Promise<boolean>;
 }
 
 function splitList(raw: string): string[] {
@@ -26,6 +27,7 @@ export const SettingsPanel = memo(function SettingsPanel({
   settings,
   canManageOrg,
   onSaveSettings,
+  onResetTelemetry,
 }: SettingsPanelProps) {
   const [autoBlockEnabled, setAutoBlockEnabled] = useState(true);
   const [autoBlockThreshold, setAutoBlockThreshold] = useState(90);
@@ -37,6 +39,8 @@ export const SettingsPanel = memo(function SettingsPanel({
   const [mappingsJson, setMappingsJson] = useState("{}");
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
     if (!settings) return;
@@ -279,6 +283,54 @@ export const SettingsPanel = memo(function SettingsPanel({
           >
             {saving ? "Saving..." : "Save settings"}
           </button>
+        </div>
+      ) : null}
+
+      {canManageOrg ? (
+        <div className="border-danger/30 bg-danger/5 flex flex-wrap items-center justify-between gap-3 rounded-md border p-4">
+          <div>
+            <div className="text-ink text-[13px] font-medium">Reset workspace telemetry</div>
+            <div className="text-ink-muted text-[11.5px]">
+              Clears all logs, incidents, and mitigations for this workspace. Keeps connected hosts,
+              API keys, allowlists, and settings.
+            </div>
+          </div>
+          {!confirmReset ? (
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="border-danger/40 text-danger hover:bg-danger/10 h-8 shrink-0 cursor-pointer rounded-md border px-3 text-[12px] font-medium transition-colors"
+            >
+              Reset telemetry
+            </button>
+          ) : (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={resetting}
+                onClick={() => setConfirmReset(false)}
+                className="border-line bg-surface text-ink hover:bg-surface-hover h-8 cursor-pointer rounded-md border px-3 text-[12px] font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={resetting}
+                onClick={async () => {
+                  setResetting(true);
+                  try {
+                    const ok = await onResetTelemetry();
+                    if (ok) setConfirmReset(false);
+                  } finally {
+                    setResetting(false);
+                  }
+                }}
+                className="bg-danger text-canvas h-8 cursor-pointer rounded-md px-3 text-[12px] font-medium transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {resetting ? "Clearing..." : "Confirm reset"}
+              </button>
+            </div>
+          )}
         </div>
       ) : null}
     </form>

@@ -1006,6 +1006,27 @@ export function App() {
     [apiClient, showToast],
   );
 
+  const handleResetTelemetry = useCallback(async () => {
+    try {
+      const res = await apiClient.resetTelemetry();
+      setLogs([]);
+      setLogsTotal(0);
+      setLiveEvents([]);
+      setIncidents([]);
+      setMitigations([]);
+      setSelectedId(null);
+      setSelectedDetail(null);
+      showToast(
+        `Cleared ${res.logsDeleted} log(s), ${res.incidentsDeleted} incident(s), and ${res.mitigationsDeleted} mitigation(s)`,
+        "ok",
+      );
+      return true;
+    } catch (err) {
+      showToast(formatError(err, "Failed to reset workspace telemetry"), "error");
+      return false;
+    }
+  }, [apiClient, showToast]);
+
   const handleSaveSettings = useCallback(
     async (patch: {
       auto_block_enabled?: boolean;
@@ -1808,6 +1829,7 @@ export function App() {
               settings={settings}
               canManageOrg={userCanManageOrg}
               onSaveSettings={handleSaveSettings}
+              onResetTelemetry={handleResetTelemetry}
             />
           ) : null}
         </main>
