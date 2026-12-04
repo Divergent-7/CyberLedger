@@ -341,6 +341,12 @@ export class RealtimeGatewayService implements OnApplicationBootstrap, OnModuleD
         });
         return;
 
+      case "logs:ingested":
+        this.dashboardNs?.to(room).emit("logs:ingested", {
+          logs: event.logs,
+        });
+        return;
+
       case "mitigation:created": {
         this.dashboardNs?.to(room).emit("mitigation:created", {
           mitigation: event.mitigation,

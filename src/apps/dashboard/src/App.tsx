@@ -758,6 +758,16 @@ export function App() {
           ];
         });
       },
+      onLogsIngested: ({ logs: incoming }) => {
+        if (feedPausedRef.current || incoming.length === 0) return;
+        setLogs((prev) => {
+          const existingIds = new Set(prev.map((row) => row.id));
+          const fresh = incoming.filter((row) => !existingIds.has(row.id));
+          if (fresh.length === 0) return prev;
+          return [...fresh, ...prev].slice(0, 200);
+        });
+        setLogsTotal((prev) => prev + incoming.length);
+      },
     });
   }, [authState, apiToken, activeOrgId, pairRoute.active, appendLiveEvent, loadIncidentDetail]);
 
