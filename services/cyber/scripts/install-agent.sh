@@ -10,6 +10,7 @@ API_KEY="${CYBERLEDGER_API_KEY:-}"
 HOST_NAME="${CYBERLEDGER_HOSTNAME:-$(hostname -f 2>/dev/null || hostname)}"
 LOCAL_ALLOWLIST=""
 DRY_RUN="false"
+SKIP_FLUENT_BIT="false"
 
 usage() {
   cat <<EOF
@@ -21,6 +22,7 @@ Options:
   --hostname <name>       Host display name (default: ${HOST_NAME})
   --allowlist <cidrs>     Comma-separated local IPs/CIDRs never to block
   --dry-run               Run agent in dry-run mode without modifying UFW rules
+  --skip-fluent-bit       Skip installing and configuring Fluent Bit log collectors
   -h, --help              Show this help message
 EOF
 }
@@ -32,6 +34,7 @@ while [[ $# -gt 0 ]]; do
     --hostname) HOST_NAME="$2"; shift 2 ;;
     --allowlist) LOCAL_ALLOWLIST="$2"; shift 2 ;;
     --dry-run) DRY_RUN="true"; shift ;;
+    --skip-fluent-bit) SKIP_FLUENT_BIT="true"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
   esac
@@ -100,11 +103,38 @@ if [[ -n "${API_KEY}" ]]; then
   systemctl enable --now cyberledger-agent.service
 fi
 
-if [[ -d /etc/fluent-bit ]]; then
-  echo "Detected /etc/fluent-bit — copying CyberLedger collector templates to /etc/fluent-bit/cyberledger/"
-  install -d -m 0755 /etc/fluent-bit/cyberledger
-  install -m 0644 "${CYBER_DIR}/fluent-bit/fluent-bit.conf" /etc/fluent-bit/cyberledger/fluent-bit.conf
-  install -m 0644 "${CYBER_DIR}/fluent-bit/parsers.conf" /etc/fluent-bit/cyberledger/parsers.conf
+if [[ "${SKIP_FLUENT_BIT}" != "true" ]]; then
+  echo "[6/6] Installing and configuring Fluent Bit 4-layer log collectors..."
+  FLB_BIN=""
+  if command -v fluent-bit >/dev/null 2>&1; then
+    FLB_BIN="$(command -v fluent-bit)"
+  elif [[ -x /opt/fluent-bit/bin/fluent-bit ]]; then
+    FLB_BIN="/opt/fluent-bit/bin/fluent-bit"
+  else
+    curl -fsSL https://raw.githubusercontent.com/fluent/fluent-bit/master/install.sh | sh
+    if [[ -x /opt/fluent-bit/bin/fluent-bit ]]; then
+      FLB_BIN="/opt/fluent-bit/bin/fluent-bit"
+    elif command -v fluent-bit >/dev/null 2>&1; then
+      FLB_BIN="$(command -v fluent-bit)"
+    fi
+  fi
+
+  if [[ -n "${FLB_BIN}" ]]; then
+    install -d -m 0755 /etc/fluent-bit/cyberledger /var/lib/cyberledger/flb-storage /var/log/cyberledger-app
+    install -m 0644 "${CYBER_DIR}/fluent-bit/fluent-bit.conf" /etc/fluent-bit/cyberledger/fluent-bit.conf
+    install -m 0644 "${CYBER_DIR}/fluent-bit/parsers.conf" /etc/fluent-bit/cyberledger/parsers.conf
+    install -d -m 0755 /etc/systemd/system/fluent-bit.service.d
+    cat > /etc/systemd/system/fluent-bit.service.d/cyberledger.conf <<EOF
+[Service]
+ExecStart=
+ExecStart=${FLB_BIN} -c /etc/fluent-bit/cyberledger/fluent-bit.conf
+EOF
+    systemctl daemon-reload
+    systemctl enable --now fluent-bit.service
+    systemctl restart fluent-bit.service
+  else
+    echo "Warning: Fluent Bit binary not found after install; skipping collector service." >&2
+  fi
 fi
 
 if [[ -n "${API_KEY}" ]]; then
