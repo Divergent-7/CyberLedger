@@ -144,6 +144,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 DEFAULT_ENV_FILE = "/etc/cyberledger/agent.env"
 DEFAULT_ALLOWLIST_FILE = "/etc/cyberledger/allowlist.txt"
+DEFAULT_INSTALLER_URL = "https://www.cyberledger.dev/install.sh"
 
 
 def load_env_file(path: str | Path) -> dict[str, str]:
@@ -581,6 +582,50 @@ def _cmd_allowlist(args: argparse.Namespace) -> int:
     return 2
 
 
+def _cmd_update(args: argparse.Namespace) -> int:
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        print("Permission denied: run with sudo: sudo cyberledger update", file=sys.stderr)
+        return 1
+
+    installer_url = (
+        args.installer_url
+        or os.environ.get("CYBERLEDGER_INSTALLER_URL")
+        or DEFAULT_INSTALLER_URL
+    ).strip()
+
+    try:
+        req = urllib.request.Request(installer_url, method="GET")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            script_bytes = resp.read()
+    except (urllib.error.URLError, TimeoutError) as exc:
+        print(f"Failed to download installer from {installer_url}: {exc}", file=sys.stderr)
+        return 1
+
+    fd, tmp_path = tempfile.mkstemp(prefix="cyberledger-update-", suffix=".sh")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(script_bytes)
+        cmd = ["bash", tmp_path]
+        if args.ref:
+            cmd.extend(["--ref", args.ref])
+        if args.skip_fluent_bit:
+            cmd.append("--skip-fluent-bit")
+
+        proc = subprocess.run(cmd, check=False)
+        if proc.returncode != 0:
+            return proc.returncode
+
+        if Path(args.env_file).is_file():
+            _restart_agent_service()
+        print("CyberLedger updated successfully.")
+        return 0
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
 def main_cli(
     argv: Sequence[str] | None = None,
     *,
@@ -641,6 +686,20 @@ def main_cli(
     p_allow_add.add_argument("cidr", help="IPv4/IPv6 address or CIDR (e.g. 203.0.113.10/32)")
     p_allow_add.add_argument("--file", default=DEFAULT_ALLOWLIST_FILE, help="Allowlist file path")
 
+    p_update = sub.add_parser(
+        "update",
+        help="Update the cyberledger CLI, SOAR agent, and Fluent Bit collectors in place",
+    )
+    p_update.add_argument("--ref", help="GitHub branch or tag to update from (default: main)")
+    p_update.add_argument("--installer-url", help="Override hosted install.sh URL")
+    p_update.add_argument("--env-file", default=DEFAULT_ENV_FILE, help="Path to agent.env")
+    p_update.add_argument(
+        "--skip-fluent-bit",
+        action="store_true",
+        default=False,
+        help="Skip updating Fluent Bit collectors",
+    )
+
     parsed = parser.parse_args(args_list)
     if parsed.command == "auth":
         return _cmd_auth(parsed, sleep_fn=sleep_fn)
@@ -650,6 +709,8 @@ def main_cli(
         return _cmd_test(parsed)
     if parsed.command == "allowlist":
         return _cmd_allowlist(parsed)
+    if parsed.command == "update":
+        return _cmd_update(parsed)
     return 2
 
 

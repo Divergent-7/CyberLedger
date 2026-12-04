@@ -121,6 +121,57 @@ def test_status_handles_permission_denied_gracefully(tmp_path: Path, capsys) -> 
     assert "re-run with sudo" in out
 
 
+def test_update_requires_root(capsys) -> None:
+    with patch("cyberledger_agent.cli.os.geteuid", return_value=1000):
+        rc = main_cli(["update"])
+    assert rc == 1
+    assert "sudo cyberledger update" in capsys.readouterr().err
+
+
+def test_update_downloads_runs_installer_and_restarts_service(tmp_path: Path, capsys) -> None:
+    env_file = tmp_path / "agent.env"
+    env_file.write_text("CYBERLEDGER_API_KEY=cl_live_existing\n", encoding="utf-8")
+
+    class _FakeScriptResp:
+        def read(self) -> bytes:
+            return b"#!/usr/bin/env bash\nexit 0\n"
+
+        def __enter__(self) -> _FakeScriptResp:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+    class _FakeProc:
+        returncode = 0
+
+    with (
+        patch("cyberledger_agent.cli.os.geteuid", return_value=0),
+        patch("urllib.request.urlopen", return_value=_FakeScriptResp()),
+        patch("subprocess.run", return_value=_FakeProc()) as mocked_run,
+        patch("shutil.which", return_value="/usr/bin/systemctl"),
+    ):
+        rc = main_cli(
+            [
+                "update",
+                "--ref",
+                "feat/device-code-pairing",
+                "--skip-fluent-bit",
+                "--env-file",
+                str(env_file),
+            ]
+        )
+
+    assert rc == 0
+    assert "CyberLedger updated successfully." in capsys.readouterr().out
+    first_cmd = mocked_run.call_args_list[0].args[0]
+    assert first_cmd[0] == "bash"
+    assert "--ref" in first_cmd and "feat/device-code-pairing" in first_cmd
+    assert "--skip-fluent-bit" in first_cmd
+    # Preserves existing agent.env untouched
+    assert "cl_live_existing" in env_file.read_text(encoding="utf-8")
+
+
 def test_write_agent_env_atomic_sets_mode_and_is_idempotent(tmp_path: Path) -> None:
     env_file = tmp_path / "nested" / "agent.env"
     write_agent_env_atomic(env_file, {"CYBERLEDGER_API_KEY": "cl_live_first"})
