@@ -1,5 +1,4 @@
-import { isIP } from "node:net";
-
+import { IpSchema, LogOutcomeSchema, LogSourceLayerSchema } from "@cyberledger/contracts";
 import { Controller, Get, Query, UseGuards } from "@nestjs/common";
 import { z } from "zod";
 
@@ -8,9 +7,6 @@ import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { NeonAuthGuard } from "../auth/neon-auth.guard.js";
 import { parseOrThrowBadRequest, UuidSchema } from "../common/validation.js";
 import { type ListLogsResponse, LogsService } from "./logs.service.js";
-
-const LogSourceLayerSchema = z.enum(["firewall", "nginx", "custom_app", "linux_auth"]);
-const LogOutcomeSchema = z.enum(["success", "failure", "allowed", "denied", "unknown"]);
 
 const IsoDateSchema = z
   .string()
@@ -21,11 +17,7 @@ const IsoDateSchema = z
 const ListLogsQuerySchema = z
   .object({
     source_layer: LogSourceLayerSchema.optional(),
-    src_ip: z
-      .string()
-      .trim()
-      .refine((value) => isIP(value) !== 0, "Expected a valid IPv4 or IPv6 address")
-      .optional(),
+    src_ip: IpSchema.optional(),
     host_id: UuidSchema.optional(),
     incident_id: UuidSchema.optional(),
     outcome: LogOutcomeSchema.optional(),

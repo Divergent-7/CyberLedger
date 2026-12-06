@@ -1,5 +1,9 @@
-import { isIP } from "node:net";
-
+import {
+  IncidentSeveritySchema,
+  IncidentStatusSchema,
+  IpSchema,
+  UpdateIncidentStatusSchema,
+} from "@cyberledger/contracts";
 import { Body, Controller, Get, Param, Patch, Query, UseGuards } from "@nestjs/common";
 import { z } from "zod";
 
@@ -10,23 +14,12 @@ import { parseOrThrowBadRequest, UuidSchema } from "../common/validation.js";
 import type { IncidentRow } from "../database/schema.js";
 import { type IncidentDetailResponse, IncidentsService } from "./incidents.service.js";
 
-const IncidentStatusSchema = z.enum(["open", "mitigated", "resolved", "false_positive"]);
-const IncidentSeveritySchema = z.enum(["low", "medium", "high", "critical"]);
-
 const ListIncidentsQuerySchema = z.object({
   status: IncidentStatusSchema.optional(),
   severity: IncidentSeveritySchema.optional(),
-  attacker_ip: z
-    .string()
-    .trim()
-    .refine((value) => isIP(value) !== 0, "Expected a valid IPv4 or IPv6 address")
-    .optional(),
+  attacker_ip: IpSchema.optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).default(0),
-});
-
-const UpdateIncidentStatusSchema = z.object({
-  status: IncidentStatusSchema,
 });
 
 @Controller("api/v1/incidents")

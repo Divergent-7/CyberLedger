@@ -1,5 +1,6 @@
 import { CyberLedgerMark } from "@cyberledger/ui";
-import { useCallback, useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { ApiRequestError, type CyberLedgerApiClient } from "@/lib/api";
 import type { ApiDevicePairingLookup } from "@/lib/types";
@@ -58,82 +59,71 @@ export function DevicePairingView({
   apiClient,
   onComplete,
 }: DevicePairingViewProps) {
+  const queryClient = useQueryClient();
   const normalizedInitial = initialCode?.trim().toUpperCase() ?? "";
   const [inputCode, setInputCode] = useState(normalizedInitial);
-  const [lookup, setLookup] = useState<ApiDevicePairingLookup | null>(null);
-  const [loading, setLoading] = useState(Boolean(normalizedInitial));
-  const [submitting, setSubmitting] = useState<"approve" | "deny" | null>(null);
-  const [error, setError] = useState<PairingErrorState | null>(null);
+  const [activeCode, setActiveCode] = useState<string>(normalizedInitial);
 
-  const performLookup = useCallback(
-    async (rawCode: string, signal?: AbortSignal) => {
-      const code = rawCode.trim().toUpperCase();
-      if (!code) return;
-      setLoading(true);
-      setError(null);
-      try {
-        const result = await apiClient.getDevicePairing(code, signal);
-        if (signal?.aborted) return;
-        setLookup(result);
-      } catch (err) {
-        if (signal?.aborted) return;
-        setLookup(null);
-        setError(formatPairingError(err, "Unable to look up pairing code"));
-      } finally {
-        if (!signal?.aborted) {
-          setLoading(false);
-        }
-      }
+  const lookupQuery = useQuery({
+    queryKey: ["device-pairing", activeCode],
+    queryFn: ({ signal }) => apiClient.getDevicePairing(activeCode, signal),
+    enabled: Boolean(activeCode),
+    retry: false,
+  });
+
+  const decisionMutation = useMutation({
+    mutationFn: async (action: "approve" | "deny") => {
+      const targetCode = lookupQuery.data?.userCode ?? activeCode;
+      return action === "approve"
+        ? apiClient.approveDevicePairing(targetCode)
+        : apiClient.denyDevicePairing(targetCode);
     },
-    [apiClient],
-  );
-
-  useEffect(() => {
-    if (!normalizedInitial) return;
-    const controller = new AbortController();
-    void performLookup(normalizedInitial, controller.signal);
-    return () => controller.abort();
-  }, [normalizedInitial, performLookup]);
+    onSuccess: (result) => {
+      queryClient.setQueryData<ApiDevicePairingLookup | undefined>(
+        ["device-pairing", activeCode],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                status: result.status,
+                hostname: result.hostname,
+                userCode: result.userCode,
+              }
+            : prev,
+      );
+    },
+  });
 
   const handleManualLookup = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputCode.trim() || loading) return;
-    void performLookup(inputCode);
-  };
-
-  const handleDecision = async (action: "approve" | "deny") => {
-    if (!lookup || !canApprove || submitting) return;
-    setSubmitting(action);
-    setError(null);
-    try {
-      const result =
-        action === "approve"
-          ? await apiClient.approveDevicePairing(lookup.userCode)
-          : await apiClient.denyDevicePairing(lookup.userCode);
-      setLookup({
-        ...lookup,
-        status: result.status,
-        hostname: result.hostname,
-        userCode: result.userCode,
-      });
-    } catch (err) {
-      setError(
-        formatPairingError(
-          err,
-          action === "approve" ? "Failed to approve host pairing" : "Failed to deny host pairing",
-        ),
-      );
-    } finally {
-      setSubmitting(null);
+    const trimmed = inputCode.trim().toUpperCase();
+    if (!trimmed) return;
+    decisionMutation.reset();
+    if (trimmed === activeCode) {
+      void lookupQuery.refetch();
+    } else {
+      setActiveCode(trimmed);
     }
   };
 
   const handleReset = () => {
-    setLookup(null);
-    setError(null);
+    decisionMutation.reset();
+    setActiveCode("");
     setInputCode("");
   };
 
+  const lookup = activeCode ? (lookupQuery.data ?? null) : null;
+  const rawError = decisionMutation.error ?? lookupQuery.error;
+  const error = rawError
+    ? formatPairingError(
+        rawError,
+        decisionMutation.error
+          ? "Failed to process host pairing decision"
+          : "Unable to look up pairing code",
+      )
+    : null;
+  const loading = Boolean(activeCode) && lookupQuery.isLoading;
+  const submittingAction = decisionMutation.isPending ? decisionMutation.variables : null;
   const expiryLabel = lookup ? formatExpiry(lookup.expiresAt) : null;
 
   return (
@@ -292,19 +282,19 @@ export function DevicePairingView({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={!canApprove || submitting !== null}
-                  onClick={() => void handleDecision("deny")}
+                  disabled={!canApprove || decisionMutation.isPending}
+                  onClick={() => decisionMutation.mutate("deny")}
                   className="border-line bg-surface text-ink hover:border-line-hover hover:bg-surface-hover h-8 cursor-pointer rounded-md border px-3 text-[12.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {submitting === "deny" ? "Denying..." : "Deny"}
+                  {submittingAction === "deny" ? "Denying..." : "Deny"}
                 </button>
                 <button
                   type="button"
-                  disabled={!canApprove || submitting !== null}
-                  onClick={() => void handleDecision("approve")}
+                  disabled={!canApprove || decisionMutation.isPending}
+                  onClick={() => decisionMutation.mutate("approve")}
                   className="bg-ink text-canvas h-8 cursor-pointer rounded-md px-3.5 text-[12.5px] font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {submitting === "approve" ? "Approving..." : "Approve & connect host"}
+                  {submittingAction === "approve" ? "Approving..." : "Approve & connect host"}
                 </button>
               </div>
             </div>

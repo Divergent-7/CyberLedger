@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import urllib.error
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
+
+import httpx
 
 from .config import AgentConfig
 
@@ -86,20 +86,28 @@ def build_ingest_envelopes(
     return envelopes
 
 
-def post_ingest_envelope(config: AgentConfig, body: bytes, *, timeout_s: float = 10.0) -> int:
+def post_ingest_envelope(
+    config: AgentConfig,
+    body: bytes,
+    *,
+    timeout_s: float = 10.0,
+    client: httpx.Client | None = None,
+) -> int:
     """POST a single JSON envelope to /api/v1/ingest with x-api-key auth."""
     url = f"{config.api_url}/api/v1/ingest"
-    req = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "x-api-key": config.api_key,
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-        return int(resp.status)
+    headers = {
+        "Content-Type": "application/json",
+        "x-api-key": config.api_key,
+    }
+    if client is not None:
+        resp = client.post(url, content=body, headers=headers, timeout=timeout_s)
+        resp.raise_for_status()
+        return int(resp.status_code)
+
+    with httpx.Client(timeout=timeout_s) as ephemeral:
+        resp = ephemeral.post(url, content=body, headers=headers)
+        resp.raise_for_status()
+        return int(resp.status_code)
 
 
 class FluentBitRelayServer:
@@ -109,10 +117,18 @@ class FluentBitRelayServer:
         self,
         config: AgentConfig,
         *,
-        forwarder: Callable[[AgentConfig, bytes], int] = post_ingest_envelope,
+        forwarder: Callable[[AgentConfig, bytes], int] | None = None,
     ) -> None:
         self.config = config
-        self._forwarder = forwarder
+        self._http_client = httpx.Client(
+            timeout=10.0,
+            limits=httpx.Limits(max_keepalive_connections=4, max_connections=8),
+        )
+        self._forwarder: Callable[[AgentConfig, bytes], int] = (
+            forwarder
+            if forwarder is not None
+            else lambda cfg, body: post_ingest_envelope(cfg, body, client=self._http_client)
+        )
         self._server = ThreadingHTTPServer(
             (config.fluent_relay_host, config.fluent_relay_port),
             self._build_handler(),
@@ -155,9 +171,11 @@ class FluentBitRelayServer:
                 try:
                     for envelope in envelopes:
                         forwarder(config, envelope)
-                except urllib.error.HTTPError as exc:
-                    logger.warning("Upstream /api/v1/ingest returned HTTP %s", exc.code)
-                    self.send_error(502, f"Upstream rejected batch ({exc.code})")
+                except httpx.HTTPStatusError as exc:
+                    logger.warning(
+                        "Upstream /api/v1/ingest returned HTTP %s", exc.response.status_code
+                    )
+                    self.send_error(502, f"Upstream rejected batch ({exc.response.status_code})")
                     return
                 except Exception as exc:
                     logger.warning("Failed forwarding batch to /api/v1/ingest: %s", exc)
@@ -188,5 +206,6 @@ class FluentBitRelayServer:
     def stop(self) -> None:
         self._server.shutdown()
         self._server.server_close()
+        self._http_client.close()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)

@@ -1,4 +1,8 @@
-import { memo, useEffect, useState } from "react";
+import { CustomFieldMappingsSchema } from "@cyberledger/contracts";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { memo, useMemo, useState } from "react";
+import { useForm } from "react-hook-form";
+import { z } from "zod";
 
 import type { ApiOrganizationSettings, CustomFieldMappings, NoiseFilterRules } from "@/lib/types";
 
@@ -23,82 +27,111 @@ function splitList(raw: string): string[] {
     .filter(Boolean);
 }
 
+const SettingsFormSchema = z.object({
+  autoBlockEnabled: z.boolean(),
+  autoBlockThreshold: z.coerce
+    .number()
+    .int()
+    .min(1, "Threshold must be between 1 and 100")
+    .max(100, "Threshold must be between 1 and 100"),
+  defaultDurationMin: z.coerce
+    .number()
+    .int()
+    .min(1, "TTL must be between 1 and 43,200 minutes")
+    .max(43_200, "TTL must be between 1 and 43,200 minutes"),
+  noiseFilterEnabled: z.boolean(),
+  ignorePathsText: z.string(),
+  ignoreExtText: z.string(),
+  dropLevelsText: z.string(),
+  mappingsJson: z.string().superRefine((raw, ctx) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw.trim() || "{}");
+    } catch {
+      ctx.addIssue({ code: "custom", message: "Invalid JSON in custom field mappings." });
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Custom field mappings must be a JSON object.",
+      });
+      return;
+    }
+    const validated = CustomFieldMappingsSchema.safeParse(parsed);
+    if (!validated.success) {
+      ctx.addIssue({
+        code: "custom",
+        message: validated.error.issues[0]?.message ?? "Invalid custom field mappings schema.",
+      });
+    }
+  }),
+});
+
+type SettingsFormInput = z.input<typeof SettingsFormSchema>;
+type SettingsFormOutput = z.output<typeof SettingsFormSchema>;
+
+function toFormValues(settings: ApiOrganizationSettings | null): SettingsFormInput {
+  return {
+    autoBlockEnabled: settings?.autoBlockEnabled ?? true,
+    autoBlockThreshold: settings?.autoBlockThreshold ?? 90,
+    defaultDurationMin: settings?.defaultBlockDurationMin ?? 60,
+    noiseFilterEnabled: settings?.noiseFilterEnabled ?? true,
+    ignorePathsText: (settings?.noiseFilterRules.ignorePaths ?? []).join(", "),
+    ignoreExtText: (settings?.noiseFilterRules.ignoreExtensions ?? []).join(", "),
+    dropLevelsText: (settings?.noiseFilterRules.dropLevels ?? []).join(", "),
+    mappingsJson: JSON.stringify(settings?.customFieldMappings ?? {}, null, 2),
+  };
+}
+
 export const SettingsPanel = memo(function SettingsPanel({
   settings,
   canManageOrg,
   onSaveSettings,
   onResetTelemetry,
 }: SettingsPanelProps) {
-  const [autoBlockEnabled, setAutoBlockEnabled] = useState(true);
-  const [autoBlockThreshold, setAutoBlockThreshold] = useState(90);
-  const [defaultDurationMin, setDefaultDurationMin] = useState(60);
-  const [noiseFilterEnabled, setNoiseFilterEnabled] = useState(true);
-  const [ignorePathsText, setIgnorePathsText] = useState("");
-  const [ignoreExtText, setIgnoreExtText] = useState("");
-  const [dropLevelsText, setDropLevelsText] = useState("");
-  const [mappingsJson, setMappingsJson] = useState("{}");
-  const [jsonError, setJsonError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
 
-  useEffect(() => {
-    if (!settings) return;
-    setAutoBlockEnabled(settings.autoBlockEnabled);
-    setAutoBlockThreshold(settings.autoBlockThreshold);
-    setDefaultDurationMin(settings.defaultBlockDurationMin);
-    setNoiseFilterEnabled(settings.noiseFilterEnabled);
-    setIgnorePathsText((settings.noiseFilterRules.ignorePaths ?? []).join(", "));
-    setIgnoreExtText((settings.noiseFilterRules.ignoreExtensions ?? []).join(", "));
-    setDropLevelsText((settings.noiseFilterRules.dropLevels ?? []).join(", "));
-    setMappingsJson(JSON.stringify(settings.customFieldMappings ?? {}, null, 2));
-    setJsonError(null);
-  }, [settings]);
+  const formValues = useMemo(() => toFormValues(settings), [settings]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canManageOrg || saving) return;
+  const {
+    register,
+    handleSubmit,
+    formState: { errors, isSubmitting },
+  } = useForm<SettingsFormInput, unknown, SettingsFormOutput>({
+    resolver: zodResolver(SettingsFormSchema),
+    values: formValues,
+  });
 
-    let parsedMappings: CustomFieldMappings;
-    try {
-      const candidate: unknown = JSON.parse(mappingsJson.trim() || "{}");
-      if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
-        setJsonError("Custom field mappings must be a JSON object.");
-        return;
-      }
-      parsedMappings = candidate;
-      setJsonError(null);
-    } catch {
-      setJsonError("Invalid JSON in custom field mappings.");
-      return;
-    }
+  const onSubmit = handleSubmit(async (values) => {
+    if (!canManageOrg) return;
+
+    const parsedMappings = CustomFieldMappingsSchema.parse(
+      JSON.parse(values.mappingsJson.trim() || "{}"),
+    );
 
     const noiseRules: NoiseFilterRules = {};
-    const paths = splitList(ignorePathsText);
-    const extensions = splitList(ignoreExtText);
-    const levels = splitList(dropLevelsText);
+    const paths = splitList(values.ignorePathsText);
+    const extensions = splitList(values.ignoreExtText);
+    const levels = splitList(values.dropLevelsText);
     if (paths.length > 0) noiseRules.ignorePaths = paths;
     if (extensions.length > 0) noiseRules.ignoreExtensions = extensions;
     if (levels.length > 0) noiseRules.dropLevels = levels;
 
-    setSaving(true);
-    try {
-      await onSaveSettings({
-        auto_block_enabled: autoBlockEnabled,
-        auto_block_threshold: autoBlockThreshold,
-        default_block_duration_min: defaultDurationMin,
-        noise_filter_enabled: noiseFilterEnabled,
-        noise_filter_rules: noiseRules,
-        custom_field_mappings: parsedMappings,
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
+    await onSaveSettings({
+      auto_block_enabled: values.autoBlockEnabled,
+      auto_block_threshold: values.autoBlockThreshold,
+      default_block_duration_min: values.defaultDurationMin,
+      noise_filter_enabled: values.noiseFilterEnabled,
+      noise_filter_rules: noiseRules,
+      custom_field_mappings: parsedMappings,
+    });
+  });
 
   return (
     <form
-      onSubmit={(e) => void handleSubmit(e)}
+      onSubmit={(e) => void onSubmit(e)}
       className="border-line bg-panel flex min-w-0 flex-col gap-5 rounded-lg border p-4 sm:p-5"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -131,8 +164,7 @@ export const SettingsPanel = memo(function SettingsPanel({
               type="checkbox"
               aria-label="Enable automatic SOAR blocking"
               disabled={!canManageOrg}
-              checked={autoBlockEnabled}
-              onChange={(e) => setAutoBlockEnabled(e.target.checked)}
+              {...register("autoBlockEnabled")}
               className="accent-accent h-4 w-4 cursor-pointer disabled:cursor-not-allowed"
             />
           </div>
@@ -151,10 +183,12 @@ export const SettingsPanel = memo(function SettingsPanel({
                 min={1}
                 max={100}
                 disabled={!canManageOrg}
-                value={autoBlockThreshold}
-                onChange={(e) => setAutoBlockThreshold(Number(e.target.value))}
+                {...register("autoBlockThreshold")}
                 className="border-line bg-canvas text-ink focus:border-line-strong mt-1 h-8 w-full rounded border px-2.5 font-mono text-[12px] focus:outline-none disabled:opacity-50"
               />
+              {errors.autoBlockThreshold ? (
+                <p className="text-danger mt-1 text-[11px]">{errors.autoBlockThreshold.message}</p>
+              ) : null}
             </div>
 
             <div>
@@ -170,10 +204,12 @@ export const SettingsPanel = memo(function SettingsPanel({
                 min={1}
                 max={43200}
                 disabled={!canManageOrg}
-                value={defaultDurationMin}
-                onChange={(e) => setDefaultDurationMin(Number(e.target.value))}
+                {...register("defaultDurationMin")}
                 className="border-line bg-canvas text-ink focus:border-line-strong mt-1 h-8 w-full rounded border px-2.5 font-mono text-[12px] focus:outline-none disabled:opacity-50"
               />
+              {errors.defaultDurationMin ? (
+                <p className="text-danger mt-1 text-[11px]">{errors.defaultDurationMin.message}</p>
+              ) : null}
             </div>
           </div>
         </div>
@@ -190,8 +226,7 @@ export const SettingsPanel = memo(function SettingsPanel({
               type="checkbox"
               aria-label="Enable ingestion noise filter"
               disabled={!canManageOrg}
-              checked={noiseFilterEnabled}
-              onChange={(e) => setNoiseFilterEnabled(e.target.checked)}
+              {...register("noiseFilterEnabled")}
               className="accent-accent h-4 w-4 cursor-pointer disabled:cursor-not-allowed"
             />
           </div>
@@ -207,9 +242,8 @@ export const SettingsPanel = memo(function SettingsPanel({
               id="ignorePaths"
               type="text"
               disabled={!canManageOrg}
-              value={ignorePathsText}
-              onChange={(e) => setIgnorePathsText(e.target.value)}
               placeholder="/health, /healthz, /metrics"
+              {...register("ignorePathsText")}
               className="border-line bg-canvas text-ink placeholder:text-ink-muted focus:border-line-strong mt-1 h-8 w-full rounded border px-2.5 font-mono text-[12px] focus:outline-none disabled:opacity-50"
             />
           </div>
@@ -226,9 +260,8 @@ export const SettingsPanel = memo(function SettingsPanel({
                 id="ignoreExtensions"
                 type="text"
                 disabled={!canManageOrg}
-                value={ignoreExtText}
-                onChange={(e) => setIgnoreExtText(e.target.value)}
                 placeholder=".css, .js, .png"
+                {...register("ignoreExtText")}
                 className="border-line bg-canvas text-ink placeholder:text-ink-muted focus:border-line-strong mt-1 h-8 w-full rounded border px-2.5 font-mono text-[12px] focus:outline-none disabled:opacity-50"
               />
             </div>
@@ -244,9 +277,8 @@ export const SettingsPanel = memo(function SettingsPanel({
                 id="dropLevels"
                 type="text"
                 disabled={!canManageOrg}
-                value={dropLevelsText}
-                onChange={(e) => setDropLevelsText(e.target.value)}
                 placeholder="trace, debug"
+                {...register("dropLevelsText")}
                 className="border-line bg-canvas text-ink placeholder:text-ink-muted focus:border-line-strong mt-1 h-8 w-full rounded border px-2.5 font-mono text-[12px] focus:outline-none disabled:opacity-50"
               />
             </div>
@@ -267,21 +299,22 @@ export const SettingsPanel = memo(function SettingsPanel({
           id="customFieldMappings"
           rows={5}
           disabled={!canManageOrg}
-          value={mappingsJson}
-          onChange={(e) => setMappingsJson(e.target.value)}
+          {...register("mappingsJson")}
           className="border-line bg-canvas text-ink focus:border-line-strong mt-1 w-full rounded border p-2.5 font-mono text-[12px] focus:outline-none disabled:opacity-50"
         />
-        {jsonError ? <p className="text-danger text-[11.5px]">{jsonError}</p> : null}
+        {errors.mappingsJson ? (
+          <p className="text-danger text-[11.5px]">{errors.mappingsJson.message}</p>
+        ) : null}
       </div>
 
       {canManageOrg ? (
         <div className="flex items-center justify-end">
           <button
             type="submit"
-            disabled={saving}
+            disabled={isSubmitting}
             className="bg-ink text-canvas h-8 cursor-pointer rounded-md px-4 text-[12.5px] font-medium transition-opacity hover:opacity-90 disabled:opacity-50"
           >
-            {saving ? "Saving..." : "Save settings"}
+            {isSubmitting ? "Saving..." : "Save settings"}
           </button>
         </div>
       ) : null}

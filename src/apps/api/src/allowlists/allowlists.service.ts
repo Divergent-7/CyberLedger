@@ -1,5 +1,4 @@
-import { isIP } from "node:net";
-
+import { normalizeCidrInput } from "@cyberledger/contracts";
 import {
   ConflictException,
   ForbiddenException,
@@ -12,54 +11,14 @@ import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { DatabaseService } from "../database/database.service.js";
 import { type AllowlistRow, allowlists } from "../database/schema.js";
 
+export { normalizeCidrInput };
+
 const ALLOWLIST_ADMIN_ROLES = new Set<string>(["owner", "admin"]);
 
 function assertCanManageAllowlists(auth: VerifiedUserAuth): void {
   if (!ALLOWLIST_ADMIN_ROLES.has(auth.role)) {
     throw new ForbiddenException("Only organization owners and admins can manage allowlists");
   }
-}
-
-export function normalizeCidrInput(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  const slashIndex = trimmed.indexOf("/");
-  if (slashIndex === -1) {
-    const family = isIP(trimmed);
-    if (family === 4) {
-      return `${trimmed}/32`;
-    }
-    if (family === 6) {
-      return `${trimmed}/128`;
-    }
-    return null;
-  }
-
-  if (trimmed.indexOf("/", slashIndex + 1) !== -1) {
-    return null;
-  }
-
-  const address = trimmed.slice(0, slashIndex);
-  const prefixRaw = trimmed.slice(slashIndex + 1);
-  if (!/^\d{1,3}$/.test(prefixRaw)) {
-    return null;
-  }
-
-  const family = isIP(address);
-  if (family === 0) {
-    return null;
-  }
-
-  const prefix = Number.parseInt(prefixRaw, 10);
-  const maxPrefix = family === 4 ? 32 : 128;
-  if (prefix < 0 || prefix > maxPrefix) {
-    return null;
-  }
-
-  return `${address}/${prefix}`;
 }
 
 function isPgUniqueViolation(error: unknown): boolean {
