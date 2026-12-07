@@ -166,10 +166,12 @@ def test_update_downloads_runs_installer_and_restarts_service(tmp_path: Path, ca
 
     assert rc == 0
     assert "CyberLedger updated successfully." in capsys.readouterr().out
-    first_cmd = mocked_run.call_args_list[0].args[0]
+    first_call = mocked_run.call_args_list[0]
+    first_cmd = first_call.args[0]
+    first_env = first_call.kwargs["env"]
     assert first_cmd[0] == "bash"
-    assert "--ref" in first_cmd and "feat/device-code-pairing" in first_cmd
-    assert "--skip-fluent-bit" in first_cmd
+    assert first_env["CYBERLEDGER_INSTALL_REF"] == "feat/device-code-pairing"
+    assert first_env["CYBERLEDGER_SKIP_FLUENT_BIT"] == "true"
     # Preserves existing agent.env untouched
     assert "cl_live_existing" in env_file.read_text(encoding="utf-8")
 

@@ -4,7 +4,7 @@ This directory contains the host-side Cyber track components for monitored Linux
 
 - **`agent/` (`cyberledger-agent`):** Zero-inbound Python Socket.io client that connects outbound to `@cyberledger/api`'s `/agent` namespace, validates incoming SOAR `mitigate` commands against strict IP syntax and a local CIDR allowlist, enforces firewall drops via least-privilege `ufw`, `iptables`, or Windows Defender Firewall (`netsh advfirewall`), returns `applied`/`failed` ACKs, and emits periodic heartbeats.
 - **`fluent-bit/`:** Ready-to-deploy Fluent Bit templates for Linux (`fluent-bit.conf`: UFW, Nginx, Linux SSH/sudo, JSON app logs) and Windows (`fluent-bit-windows.conf`: `pfirewall.log`, Windows Security & WFP Event Logs via `winevtlog`, JSON app logs), shipping batches to `cyberledger-agent`'s loopback HTTP relay (`127.0.0.1:24224/ingest`).
-- **`scripts/`:** Hardened `systemd` service unit, least-privilege `sudoers` drop-in, local allowlist template, and Ubuntu/Debian installer (`install-agent.sh`).
+- **`scripts/`:** Hardened `systemd` service unit, least-privilege `sudoers` drop-in, and local allowlist template.
 
 ## Quick Start (Dry-Run Local Dev)
 
@@ -22,10 +22,8 @@ cyberledger-agent --dry-run --enable-fluent-relay
 ## Production Linux Host Install (Ubuntu / Debian)
 
 ```bash
-sudo services/cyber/scripts/install-agent.sh \
-  --api-url https://api.cyberledger.dev \
-  --key cl_live_... \
-  --allowlist "198.51.100.10/32"
+curl -sSL https://www.cyberledger.dev/install.sh | sudo bash
+sudo cyberledger auth
 ```
 
 ## Production Windows Host Install (Administrator PowerShell)

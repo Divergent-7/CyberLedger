@@ -51,7 +51,7 @@ export const AddServerModal = memo(function AddServerModal({
   const installCommand =
     targetOs === "linux"
       ? createdKey
-        ? `curl -sSL "${WWW_URL}/install.sh" | sudo bash -s -- --key "${createdKey}"${linuxApiUrlFlag}`
+        ? `curl -sSL "${WWW_URL}/install.sh" | sudo bash && printf '%s\\n' "${createdKey}" | sudo cyberledger auth --key-stdin${linuxApiUrlFlag}`
         : `curl -sSL "${WWW_URL}/install.sh" | sudo bash && sudo cyberledger auth${linuxApiUrlFlag}`
       : createdKey
         ? `& ([scriptblock]::Create((irm "${WWW_URL}/install.ps1"))) -Key "${createdKey}"${windowsApiUrlFlag}`
