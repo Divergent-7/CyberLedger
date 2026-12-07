@@ -8,17 +8,20 @@ node_modules/
 out/
 next-env.d.ts
 
-# Build outputs
+# Build & test outputs
 dist/
 build/
+coverage/
 *.tsbuildinfo
 
 # Python
 .venv/
 __pycache__/
-.pytest_cache/
-*.pyc
+*.py[cod]
 *.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 
 # Environment files
 .env
@@ -30,14 +33,7 @@ __pycache__/
 Thumbs.db
 *.log
 
-# Local docs
+# Local docs & tooling
 docs/
 archive/
 .neon
-
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.pytest_cache/
-.venv/

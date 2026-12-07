@@ -302,4 +302,67 @@ describe("IpProfileService", () => {
     ]);
     expect(fallbackProfiles.get("203.0.113.45")?.counters.authFailures).toBe(1);
   });
+
+  it("clears all ip_profile:* keys for a single organization across SCAN pages and fails open on Redis errors", async () => {
+    const otherOrgId = "99999999-9999-4999-8999-999999999999";
+    const storedKeys = new Set<string>([
+      `${buildIpProfileKey(ORG_ID, "203.0.113.45")}`,
+      `${buildIpProfileKey(ORG_ID, "203.0.113.45")}:layers`,
+      `${buildIpProfileKey(ORG_ID, "198.51.100.7")}:timeline`,
+      `${buildIpProfileKey(otherOrgId, "203.0.113.45")}`,
+    ]);
+    const scanPatterns: string[] = [];
+
+    const scanPages: Array<[string, string[]]> = [
+      [
+        "42",
+        [
+          `${buildIpProfileKey(ORG_ID, "203.0.113.45")}`,
+          `${buildIpProfileKey(ORG_ID, "203.0.113.45")}:layers`,
+        ],
+      ],
+      ["0", [`${buildIpProfileKey(ORG_ID, "198.51.100.7")}:timeline`]],
+    ];
+    let pageIndex = 0;
+
+    const scanClient = {
+      scan(_cursor: string, _match: string, pattern: string) {
+        scanPatterns.push(pattern);
+        const page = scanPages[pageIndex] ?? ["0", []];
+        pageIndex += 1;
+        return Promise.resolve(page);
+      },
+      del(...keys: string[]) {
+        let deleted = 0;
+        for (const key of keys) {
+          if (storedKeys.delete(key)) {
+            deleted += 1;
+          }
+        }
+        return Promise.resolve(deleted);
+      },
+    } as unknown as Redis;
+
+    const service = new IpProfileService({
+      getClient: () => scanClient,
+    } as unknown as RedisService);
+    const deletedCount = await service.clearOrganizationProfiles(ORG_ID);
+
+    expect(deletedCount).toBe(3);
+    expect(scanPatterns).toEqual([`ip_profile:${ORG_ID}:*`, `ip_profile:${ORG_ID}:*`]);
+    expect([...storedKeys]).toEqual([buildIpProfileKey(otherOrgId, "203.0.113.45")]);
+
+    const unconfiguredService = new IpProfileService({
+      getClient: () => null,
+    } as unknown as RedisService);
+    expect(await unconfiguredService.clearOrganizationProfiles(ORG_ID)).toBe(0);
+
+    const errorService = new IpProfileService({
+      getClient: () =>
+        ({
+          scan: () => Promise.reject(new Error("ECONNRESET")),
+        }) as unknown as Redis,
+    } as unknown as RedisService);
+    expect(await errorService.clearOrganizationProfiles(ORG_ID)).toBe(0);
+  });
 });

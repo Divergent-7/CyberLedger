@@ -9,6 +9,7 @@ import { AuthModule } from "./auth/auth.module.js";
 import { DatabaseModule } from "./database/database.module.js";
 import { DeviceAuthModule } from "./device-auth/device-auth.module.js";
 import { HealthController } from "./health/health.controller.js";
+import { HostsModule } from "./hosts/hosts.module.js";
 import { IncidentsModule } from "./incidents/incidents.module.js";
 import { IngestModule } from "./ingest/ingest.module.js";
 import { LogsModule } from "./logs/logs.module.js";
@@ -18,6 +19,7 @@ import { RedisModule } from "./redis/redis.module.js";
 import { RedisService } from "./redis/redis.service.js";
 import { SettingsModule } from "./settings/settings.module.js";
 import { SoarModule } from "./soar/soar.module.js";
+import { TelemetryResetModule } from "./telemetry-reset/telemetry-reset.module.js";
 import { RedisThrottlerStorage } from "./throttler/redis-throttler.storage.js";
 
 @Module({
@@ -53,12 +55,14 @@ import { RedisThrottlerStorage } from "./throttler/redis-throttler.storage.js";
     ApiKeysModule,
     DeviceAuthModule,
     AllowlistsModule,
+    HostsModule,
     IncidentsModule,
     LogsModule,
     SettingsModule,
     SoarModule,
     IngestModule,
     RealtimeModule,
+    TelemetryResetModule,
   ],
   controllers: [HealthController],
   providers: [

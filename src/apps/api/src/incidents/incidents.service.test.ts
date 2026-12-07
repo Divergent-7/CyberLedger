@@ -10,6 +10,7 @@ import type { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { IpProfile } from "../correlation/ip-profile.types.js";
 import type { DatabaseService } from "../database/database.service.js";
 import * as schema from "../database/schema.js";
+import { LogsService } from "../logs/logs.service.js";
 import type { RealtimeBusService } from "../realtime/realtime-bus.service.js";
 import type { RealtimeEvent } from "../realtime/realtime.events.js";
 import { IncidentsController } from "./incidents.controller.js";
@@ -151,6 +152,7 @@ function createIncidentsHarness(
   } as unknown as Pool;
 
   const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+  const logs = new LogsService(database);
   const ipProfiles = {
     getProfile: () => Promise.resolve(options.ipProfile ?? null),
   } as unknown as IpProfileService;
@@ -163,15 +165,17 @@ function createIncidentsHarness(
     },
   } as unknown as RealtimeBusService;
 
-  const service = new IncidentsService(database, ipProfiles, realtimeBus);
+  const service = new IncidentsService(database, logs, ipProfiles, realtimeBus);
   const controller = new IncidentsController(service);
 
   return { service, controller, queries, publishedEvents };
 }
 
 describe("IncidentsService & IncidentsController", () => {
-  it("inserts a new open incident when none is active and links normalized_logs", async () => {
-    const { service, queries } = createIncidentsHarness({ existingIncident: null });
+  it("inserts a new open incident when none is active, links normalized_logs, and publishes incident:upserted", async () => {
+    const { service, queries, publishedEvents } = createIncidentsHarness({
+      existingIncident: null,
+    });
 
     const result = await service.correlateAndUpsertIncident({
       organizationId: ORG_ID,
@@ -189,6 +193,12 @@ describe("IncidentsService & IncidentsController", () => {
     expect(queries[1]?.text).toContain('insert into "incidents"');
     expect(queries[2]?.text).toContain('update "normalized_logs" set "incident_id"');
     expect(queries[2]?.values).toEqual([INCIDENT_ID, ORG_ID, LOG_ID_1]);
+    expect(publishedEvents).toHaveLength(1);
+    expect(publishedEvents[0]).toMatchObject({
+      type: "incident:upserted",
+      organizationId: ORG_ID,
+      created: true,
+    });
   });
 
   it("updates an existing active incident by merging layers, MITRE arrays, and event_count atomically", async () => {
@@ -296,5 +306,27 @@ describe("IncidentsService & IncidentsController", () => {
     await expect(
       crossOrg.service.updateStatus(analyst, INCIDENT_ID, "resolved"),
     ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it("marks open incidents as mitigated and emits incident:upserted, and no-ops without publishing when non-open", async () => {
+    const openHarness = createIncidentsHarness({
+      updatedRow: makeIncidentTuple({ status: "mitigated" }),
+    });
+    const mitigated = await openHarness.service.markMitigatedIfOpen(ORG_ID, INCIDENT_ID);
+    expect(mitigated?.status).toBe("mitigated");
+    expect(openHarness.queries[0]?.text).toContain('update "incidents" set "status" = $1');
+    expect(openHarness.queries[0]?.values).toEqual(["mitigated", INCIDENT_ID, ORG_ID, "open"]);
+    expect(openHarness.publishedEvents).toHaveLength(1);
+    expect(openHarness.publishedEvents[0]).toMatchObject({
+      type: "incident:upserted",
+      organizationId: ORG_ID,
+      created: false,
+      incident: { id: INCIDENT_ID, status: "mitigated" },
+    });
+
+    const nonOpenHarness = createIncidentsHarness({ updatedRow: null });
+    const skipped = await nonOpenHarness.service.markMitigatedIfOpen(ORG_ID, INCIDENT_ID);
+    expect(skipped).toBeNull();
+    expect(nonOpenHarness.publishedEvents).toHaveLength(0);
   });
 });

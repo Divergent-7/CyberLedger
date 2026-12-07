@@ -5,15 +5,15 @@ import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { severityFromRiskScore, type ThreatAssessment } from "../correlation/fallback-scorer.js";
 import { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { IpProfile } from "../correlation/ip-profile.types.js";
-import { DatabaseService } from "../database/database.service.js";
+import { DatabaseService, type DrizzleDbClient } from "../database/database.service.js";
 import {
   type IncidentRow,
   incidents,
   type IncidentSeverity,
   type IncidentStatus,
   type NormalizedLogRow,
-  normalizedLogs,
 } from "../database/schema.js";
+import { LogsService } from "../logs/logs.service.js";
 import { RealtimeBusService } from "../realtime/realtime-bus.service.js";
 
 export interface ListIncidentsFilter {
@@ -74,6 +74,7 @@ function parseIsoOrNow(raw: string): Date {
 export class IncidentsService {
   constructor(
     private readonly database: DatabaseService,
+    private readonly logs: LogsService,
     private readonly ipProfiles: IpProfileService,
     @Optional() private readonly realtimeBus?: RealtimeBusService,
   ) {}
@@ -176,17 +177,14 @@ export class IncidentsService {
       created = true;
     }
 
-    if (input.logIds.length > 0) {
-      await this.database.db
-        .update(normalizedLogs)
-        .set({ incidentId: incident.id })
-        .where(
-          and(
-            eq(normalizedLogs.organizationId, input.organizationId),
-            inArray(normalizedLogs.id, [...input.logIds]),
-          ),
-        );
-    }
+    await this.logs.linkToIncident(input.organizationId, incident.id, input.logIds);
+
+    await this.realtimeBus?.publish({
+      type: "incident:upserted",
+      organizationId: input.organizationId,
+      created,
+      incident,
+    });
 
     return { incident, created };
   }
@@ -224,17 +222,7 @@ export class IncidentsService {
     }
 
     const [recentLogs, ipProfile] = await Promise.all([
-      this.database.db
-        .select()
-        .from(normalizedLogs)
-        .where(
-          and(
-            eq(normalizedLogs.organizationId, organizationId),
-            eq(normalizedLogs.incidentId, incident.id),
-          ),
-        )
-        .orderBy(desc(normalizedLogs.timestamp))
-        .limit(50),
+      this.logs.listRecentForIncident(organizationId, incident.id, 50),
       this.ipProfiles.getProfile(organizationId, incident.attackerIp),
     ]);
 
@@ -275,5 +263,43 @@ export class IncidentsService {
     });
 
     return updated;
+  }
+
+  async markMitigatedIfOpen(organizationId: string, id: string): Promise<IncidentRow | null> {
+    const [updated] = await this.database.db
+      .update(incidents)
+      .set({ status: "mitigated", updatedAt: sql`NOW()` })
+      .where(
+        and(
+          eq(incidents.id, id),
+          eq(incidents.organizationId, organizationId),
+          eq(incidents.status, "open"),
+        ),
+      )
+      .returning();
+
+    if (!updated) {
+      return null;
+    }
+
+    await this.realtimeBus?.publish({
+      type: "incident:upserted",
+      organizationId,
+      created: false,
+      incident: updated,
+    });
+
+    return updated;
+  }
+
+  async deleteAllForOrganization(
+    organizationId: string,
+    db: DrizzleDbClient = this.database.db,
+  ): Promise<number> {
+    const deleted = await db
+      .delete(incidents)
+      .where(eq(incidents.organizationId, organizationId))
+      .returning({ id: incidents.id });
+    return deleted.length;
   }
 }

@@ -3,20 +3,19 @@ import { and, asc, desc, eq, gt, inArray, isNull, or, type SQL, sql } from "driz
 
 import { AllowlistsService } from "../allowlists/allowlists.service.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
-import { DatabaseService } from "../database/database.service.js";
+import { DatabaseService, type DrizzleDbClient } from "../database/database.service.js";
 import {
-  hosts,
-  incidents,
   mitigationDeliveries,
   type MitigationDeliveryRow,
   type MitigationRow,
   mitigations,
-  organizationSettings,
 } from "../database/schema.js";
+import { HostsService } from "../hosts/hosts.service.js";
+import { IncidentsService } from "../incidents/incidents.service.js";
 import { RealtimeBusService } from "../realtime/realtime-bus.service.js";
+import { SettingsService } from "../settings/settings.service.js";
 import { type AutoUnblockJobData, SoarQueueService } from "./soar.queue.js";
 
-const DEFAULT_BLOCK_DURATION_MINUTES = 60;
 const READ_ONLY_ROLES = new Set<string>(["viewer"]);
 
 export interface CreateBlockInput {
@@ -97,6 +96,9 @@ export class MitigationsService {
   constructor(
     private readonly database: DatabaseService,
     private readonly allowlists: AllowlistsService,
+    private readonly hosts: HostsService,
+    private readonly incidents: IncidentsService,
+    private readonly settings: SettingsService,
     private readonly soarQueue: SoarQueueService,
     private readonly realtimeBus: RealtimeBusService,
   ) {}
@@ -119,7 +121,7 @@ export class MitigationsService {
 
     const durationMinutes =
       input.durationMinutes === undefined
-        ? await this.loadDefaultBlockDuration(auth.organizationId)
+        ? (await this.settings.get(auth.organizationId)).defaultBlockDurationMin
         : input.durationMinutes;
 
     return this.executeBlock({
@@ -316,6 +318,17 @@ export class MitigationsService {
     return updated;
   }
 
+  async deleteAllForOrganization(
+    organizationId: string,
+    db: DrizzleDbClient = this.database.db,
+  ): Promise<number> {
+    const deleted = await db
+      .delete(mitigations)
+      .where(eq(mitigations.organizationId, organizationId))
+      .returning({ id: mitigations.id });
+    return deleted.length;
+  }
+
   private async executeBlock(params: {
     organizationId: string;
     targetIp: string;
@@ -353,16 +366,7 @@ export class MitigationsService {
     );
 
     if (params.incidentId) {
-      await this.database.db
-        .update(incidents)
-        .set({ status: "mitigated", updatedAt: sql`NOW()` })
-        .where(
-          and(
-            eq(incidents.id, params.incidentId),
-            eq(incidents.organizationId, params.organizationId),
-            eq(incidents.status, "open"),
-          ),
-        );
+      await this.incidents.markMitigatedIfOpen(params.organizationId, params.incidentId);
     }
 
     if (expiresAt) {
@@ -431,11 +435,11 @@ export class MitigationsService {
     organizationId: string,
     mitigationId: string,
   ): Promise<MitigationDeliveryRow[]> {
+    const orgHostIds = this.hosts.orgHostIdsSubquery(organizationId);
     const result = await this.database.db.execute(sql`
       INSERT INTO ${mitigationDeliveries} ("mitigation_id", "host_id", "status")
-      SELECT ${mitigationId}, ${hosts.id}, 'pending'
-      FROM ${hosts}
-      WHERE ${hosts.organizationId} = ${organizationId}
+      SELECT ${mitigationId}, org_hosts."id", 'pending'
+      FROM (${orgHostIds}) AS org_hosts
       ON CONFLICT ("mitigation_id", "host_id") DO NOTHING
       RETURNING "id", "mitigation_id", "host_id", "status", "error_message", "applied_at", "updated_at"
     `);
@@ -461,15 +465,5 @@ export class MitigationsService {
       .limit(1);
 
     return latest?.action === "block";
-  }
-
-  private async loadDefaultBlockDuration(organizationId: string): Promise<number> {
-    const [row] = await this.database.db
-      .select({ defaultBlockDurationMin: organizationSettings.defaultBlockDurationMin })
-      .from(organizationSettings)
-      .where(eq(organizationSettings.organizationId, organizationId))
-      .limit(1);
-
-    return row?.defaultBlockDurationMin ?? DEFAULT_BLOCK_DURATION_MINUTES;
   }
 }

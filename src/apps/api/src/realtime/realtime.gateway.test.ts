@@ -11,6 +11,7 @@ import type { ApiKeyGuard } from "../auth/api-key.guard.js";
 import type { NeonAuthGuard } from "../auth/neon-auth.guard.js";
 import type { DatabaseService } from "../database/database.service.js";
 import * as schema from "../database/schema.js";
+import { HostsService } from "../hosts/hosts.service.js";
 import type { RedisService } from "../redis/redis.service.js";
 import type { MitigationsService, PendingHostDelivery } from "../soar/mitigations.service.js";
 import { RealtimeBusService } from "./realtime-bus.service.js";
@@ -97,10 +98,10 @@ describe("RealtimeGatewayService (Socket.io /dashboard & /agent)", () => {
     const port = (httpServer.address() as AddressInfo).port;
     const baseUrl = `http://127.0.0.1:${port}`;
 
-    const hostQueries: string[] = [];
+    const hostQueries: Array<{ text: string; values: unknown[] }> = [];
     const fakePool = {
-      query(queryConfig: { text: string }) {
-        hostQueries.push(queryConfig.text);
+      query(queryConfig: { text: string }, values: unknown[] = []) {
+        hostQueries.push({ text: queryConfig.text, values });
         if (queryConfig.text.startsWith('insert into "hosts"')) {
           return Promise.resolve({ rows: [[HOST_ID]], fields: [] });
         }
@@ -109,6 +110,7 @@ describe("RealtimeGatewayService (Socket.io /dashboard & /agent)", () => {
     } as unknown as Pool;
 
     const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+    const hostsService = new HostsService(database);
 
     const neonAuthGuard = {
       verifyTokenAndOrg(token: string, orgId: string | null) {
@@ -189,7 +191,7 @@ describe("RealtimeGatewayService (Socket.io /dashboard & /agent)", () => {
     const gateway = new RealtimeGatewayService(
       neonAuthGuard,
       apiKeyGuard,
-      database,
+      hostsService,
       mitigationsService,
       realtimeBus,
     );
@@ -262,7 +264,8 @@ describe("RealtimeGatewayService (Socket.io /dashboard & /agent)", () => {
         reconnection: false,
         auth: {
           apiKey: "cl_live_valid",
-          hostname: "prod-edge-01",
+          hostname: "Prod-Edge-01",
+          hostKey: "Prod-Edge-01",
           hostIp: "10.0.1.12",
           agentVersion: "0.1.0",
         },
@@ -337,8 +340,10 @@ describe("RealtimeGatewayService (Socket.io /dashboard & /agent)", () => {
       const offlineStatus = await offlineStatusPromise;
       expect(offlineStatus.hostId).toBe(HOST_ID);
       expect(offlineStatus.status).toBe("offline");
-      expect(hostQueries.some((q) => q.startsWith('insert into "hosts"'))).toBe(true);
-      expect(hostQueries.some((q) => q.startsWith('update "hosts"'))).toBe(true);
+      const insertHostQuery = hostQueries.find((q) => q.text.startsWith('insert into "hosts"'));
+      expect(insertHostQuery).toBeDefined();
+      expect(insertHostQuery?.values[1]).toBe("prod-edge-01");
+      expect(hostQueries.some((q) => q.text.startsWith('update "hosts"'))).toBe(true);
     } finally {
       for (const socket of socketsToClose) {
         socket.disconnect();

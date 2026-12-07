@@ -6,11 +6,16 @@ import type { Pool } from "pg";
 
 import type { AllowlistsService } from "../allowlists/allowlists.service.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
+import type { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { DatabaseService } from "../database/database.service.js";
 import * as schema from "../database/schema.js";
+import { HostsService } from "../hosts/hosts.service.js";
+import { IncidentsService } from "../incidents/incidents.service.js";
+import { LogsService } from "../logs/logs.service.js";
 import { RealtimeBusService } from "../realtime/realtime-bus.service.js";
 import type { RealtimeEvent } from "../realtime/realtime.events.js";
 import type { RedisService } from "../redis/redis.service.js";
+import { SettingsService } from "../settings/settings.service.js";
 import { MitigationsController } from "./mitigations.controller.js";
 import { MitigationsService } from "./mitigations.service.js";
 import type { AutoUnblockJobData, SoarQueueService } from "./soar.queue.js";
@@ -77,6 +82,80 @@ function makeDeliveryTuple(overrides: Partial<schema.MitigationDeliveryRow> = {}
   ];
 }
 
+function makeIncidentTuple(overrides: Partial<schema.IncidentRow> = {}): unknown[] {
+  const row: schema.IncidentRow = {
+    id: INCIDENT_ID,
+    organizationId: ORG_ID,
+    attackerIp: "203.0.113.45",
+    status: "mitigated",
+    riskScore: 92,
+    severity: "critical",
+    layersTouched: ["firewall", "linux_auth"],
+    mitreTactics: ["TA0006"],
+    mitreTechniques: ["T1110"],
+    title: "Multi-layer attack activity from 203.0.113.45",
+    aiStoryline: "Storyline",
+    remediationSteps: ["Block 203.0.113.45"],
+    timelineDigest: [],
+    eventCount: 4,
+    firstSeenAt: new Date("2026-12-03T18:08:00.000Z"),
+    lastSeenAt: new Date("2026-12-03T18:10:00.000Z"),
+    resolvedAt: null,
+    resolvedBy: null,
+    createdAt: new Date("2026-12-03T18:09:00.000Z"),
+    updatedAt: new Date("2026-12-03T18:10:00.000Z"),
+    ...overrides,
+  };
+  return [
+    row.id,
+    row.organizationId,
+    row.attackerIp,
+    row.status,
+    row.riskScore,
+    row.severity,
+    row.layersTouched,
+    row.mitreTactics,
+    row.mitreTechniques,
+    row.title,
+    row.aiStoryline,
+    row.remediationSteps,
+    row.timelineDigest,
+    row.eventCount,
+    row.firstSeenAt,
+    row.lastSeenAt,
+    row.resolvedAt,
+    row.resolvedBy,
+    row.createdAt,
+    row.updatedAt,
+  ];
+}
+
+function makeSettingsTuple(overrides: Partial<schema.OrganizationSettingsRow> = {}): unknown[] {
+  const row: schema.OrganizationSettingsRow = {
+    organizationId: ORG_ID,
+    autoBlockEnabled: true,
+    autoBlockThreshold: 90,
+    defaultBlockDurationMin: 60,
+    customFieldMappings: {},
+    noiseFilterEnabled: true,
+    noiseFilterRules: {},
+    createdAt: new Date("2026-12-03T18:00:00.000Z"),
+    updatedAt: new Date("2026-12-03T18:10:00.000Z"),
+    ...overrides,
+  };
+  return [
+    row.organizationId,
+    row.autoBlockEnabled,
+    row.autoBlockThreshold,
+    row.defaultBlockDurationMin,
+    row.customFieldMappings,
+    row.noiseFilterEnabled,
+    row.noiseFilterRules,
+    row.createdAt,
+    row.updatedAt,
+  ];
+}
+
 function createMitigationsHarness(
   options: {
     allowlistMatch?: schema.AllowlistRow | null;
@@ -84,6 +163,8 @@ function createMitigationsHarness(
     activeBlockRow?: [schema.MitigationRow["action"], Date | null] | null;
     insertedMitigation?: unknown[];
     updatedDelivery?: unknown[] | null;
+    mitigatedIncidentRow?: unknown[] | null;
+    settingsRow?: unknown[] | null;
   } = {},
 ) {
   const queries: RecordedQuery[] = [];
@@ -93,6 +174,13 @@ function createMitigationsHarness(
   const fakePool = {
     query(queryConfig: { text: string; rowMode?: string }, values: unknown[] = []) {
       queries.push({ text: queryConfig.text, values });
+
+      if (queryConfig.text.includes('from "organization_settings"')) {
+        return Promise.resolve({
+          rows: options.settingsRow ? [options.settingsRow] : [],
+          fields: [],
+        });
+      }
 
       if (queryConfig.text.startsWith('insert into "mitigations"')) {
         return Promise.resolve({
@@ -114,6 +202,16 @@ function createMitigationsHarness(
               updated_at: "2026-12-03T18:10:00.000Z",
             },
           ],
+          fields: [],
+        });
+      }
+
+      if (queryConfig.text.startsWith('update "incidents"')) {
+        return Promise.resolve({
+          rows:
+            options.mitigatedIncidentRow === null
+              ? []
+              : [options.mitigatedIncidentRow ?? makeIncidentTuple()],
           fields: [],
         });
       }
@@ -165,7 +263,25 @@ function createMitigationsHarness(
     publishedEvents.push(event);
   });
 
-  const service = new MitigationsService(database, allowlists, soarQueue, realtimeBus);
+  const hosts = new HostsService(database);
+  const logs = new LogsService(database);
+  const settings = new SettingsService(database);
+  const incidents = new IncidentsService(
+    database,
+    logs,
+    { getProfile: () => Promise.resolve(null) } as unknown as IpProfileService,
+    realtimeBus,
+  );
+
+  const service = new MitigationsService(
+    database,
+    allowlists,
+    hosts,
+    incidents,
+    settings,
+    soarQueue,
+    realtimeBus,
+  );
   const controller = new MitigationsController(service);
 
   return { service, controller, queries, scheduledJobs, publishedEvents };
@@ -179,7 +295,7 @@ describe("MitigationsService & MitigationsController", () => {
     role: "analyst",
   };
 
-  it("blocks an IP across all org hosts, updates open incident, schedules auto-unblock, and publishes realtime event", async () => {
+  it("blocks an IP across all org hosts atomically, marks open incident mitigated via IncidentsService with incident:upserted, schedules auto-unblock, and publishes mitigation:created", async () => {
     const { controller, queries, scheduledJobs, publishedEvents } = createMitigationsHarness();
 
     const result = await controller.block(analyst, {
@@ -193,12 +309,42 @@ describe("MitigationsService & MitigationsController", () => {
     expect(result.deliveries[0]?.hostId).toBe(HOST_ID);
     expect(result.deliveries[0]?.status).toBe("pending");
 
-    expect(queries.some((q) => q.text.includes('INSERT INTO "mitigation_deliveries"'))).toBe(true);
+    const fanOutQuery = queries.find((q) => q.text.includes('INSERT INTO "mitigation_deliveries"'));
+    expect(fanOutQuery?.text).toContain(
+      'FROM (SELECT "hosts"."id" AS "id" FROM "hosts" WHERE "hosts"."organization_id" = $2) AS org_hosts',
+    );
+    expect(fanOutQuery?.values).toEqual([MITIGATION_ID, ORG_ID]);
     expect(queries.some((q) => q.text.startsWith('update "incidents" set "status"'))).toBe(true);
     expect(scheduledJobs).toHaveLength(1);
     expect(scheduledJobs[0]?.data.mitigationId).toBe(MITIGATION_ID);
-    expect(publishedEvents).toHaveLength(1);
-    expect(publishedEvents[0]?.type).toBe("mitigation:created");
+    expect(publishedEvents.map((event) => event.type)).toEqual([
+      "incident:upserted",
+      "mitigation:created",
+    ]);
+    expect(publishedEvents[0]).toMatchObject({
+      type: "incident:upserted",
+      created: false,
+      incident: { id: INCIDENT_ID, status: "mitigated" },
+    });
+  });
+
+  it("does not emit incident:upserted when blocking an incident that is not open, and reads default duration from SettingsService", async () => {
+    const { controller, queries, publishedEvents } = createMitigationsHarness({
+      mitigatedIncidentRow: null,
+      settingsRow: makeSettingsTuple({ defaultBlockDurationMin: 120 }),
+      insertedMitigation: makeMitigationTuple({ durationMinutes: 120 }),
+    });
+
+    const result = await controller.block(analyst, {
+      target_ip: "203.0.113.45",
+      incident_id: INCIDENT_ID,
+    });
+
+    expect(result.mitigation.durationMinutes).toBe(120);
+    expect(queries[0]?.text).toContain('from "organization_settings"');
+    const insertMitigation = queries.find((q) => q.text.startsWith('insert into "mitigations"'));
+    expect(insertMitigation?.values).toContain(120);
+    expect(publishedEvents.map((event) => event.type)).toEqual(["mitigation:created"]);
   });
 
   it("refuses manual block on allowlisted IP with 409 Conflict and skips auto-SOAR cleanly", async () => {

@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   char,
+  check,
   cidr,
   index,
   inet,
@@ -151,6 +152,7 @@ export const hosts = pgTable(
   (table) => [
     unique("hosts_org_host_key_unique").on(table.organizationId, table.hostKey),
     index("hosts_org_status_idx").on(table.organizationId, table.status),
+    check("hosts_host_key_lowercase_check", sql`${table.hostKey} = lower(${table.hostKey})`),
   ],
 );
 

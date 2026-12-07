@@ -1,6 +1,5 @@
 import { Module } from "@nestjs/common";
 
-import { ApiKeyGuard } from "./api-key.guard.js";
 import { AuthBffController } from "./auth-bff.controller.js";
 import { NeonAuthProxyService } from "./neon-auth-proxy.service.js";
 import { NeonAuthGuard } from "./neon-auth.guard.js";
@@ -15,7 +14,6 @@ import { RedisApiKeyCache } from "./redis-api-key.cache.js";
     OrgMembershipService,
     RedisApiKeyCache,
     NeonAuthGuard,
-    ApiKeyGuard,
     NeonAuthProxyService,
   ],
   exports: [
@@ -23,7 +21,6 @@ import { RedisApiKeyCache } from "./redis-api-key.cache.js";
     OrgMembershipService,
     RedisApiKeyCache,
     NeonAuthGuard,
-    ApiKeyGuard,
     NeonAuthProxyService,
   ],
 })

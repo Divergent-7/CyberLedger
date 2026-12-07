@@ -5,16 +5,9 @@ import {
   Logger,
   UnauthorizedException,
 } from "@nestjs/common";
-import { and, eq, isNull } from "drizzle-orm";
 
-import { DatabaseService } from "../database/database.service.js";
-import { apiKeys } from "../database/schema.js";
-import {
-  type ApiKeyHash,
-  type ApiKeyPrefix,
-  hashApiKey,
-  parseRawApiKey,
-} from "./api-key.crypto.js";
+import { ApiKeysService } from "../api-keys/api-keys.service.js";
+import { type ApiKeyHash, hashApiKey, parseRawApiKey } from "./api-key.crypto.js";
 import {
   type AuthenticatedRequest,
   extractSingleHeader,
@@ -33,7 +26,7 @@ export class ApiKeyGuard implements CanActivate {
 
   constructor(
     private readonly cache: RedisApiKeyCache,
-    private readonly database: DatabaseService,
+    private readonly apiKeysService: ApiKeysService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -68,27 +61,18 @@ export class ApiKeyGuard implements CanActivate {
       };
     }
 
-    const [record] = await this.database.db
-      .select({
-        id: apiKeys.id,
-        organizationId: apiKeys.organizationId,
-        keyPrefix: apiKeys.keyPrefix,
-      })
-      .from(apiKeys)
-      .where(and(eq(apiKeys.keyHash, keyHash), isNull(apiKeys.revokedAt)))
-      .limit(1);
+    const record = await this.apiKeysService.findActiveByHash(keyHash);
 
     if (!record) {
       this.cacheInBackground(keyHash, { status: "invalid" }, API_KEY_INVALID_TTL_SEC);
       throw new UnauthorizedException("Invalid API key");
     }
 
-    const keyPrefix = record.keyPrefix as ApiKeyPrefix;
     const activeEntry: CachedApiKeyEntry = {
       status: "active",
       keyId: record.id,
       organizationId: record.organizationId,
-      keyPrefix,
+      keyPrefix: record.keyPrefix,
     };
     this.cacheInBackground(keyHash, activeEntry, API_KEY_CACHE_TTL_SEC);
 
@@ -96,7 +80,7 @@ export class ApiKeyGuard implements CanActivate {
     return {
       keyId: record.id,
       organizationId: record.organizationId,
-      keyPrefix,
+      keyPrefix: record.keyPrefix,
     };
   }
 
@@ -123,9 +107,6 @@ export class ApiKeyGuard implements CanActivate {
     if (!acquired) {
       return;
     }
-    await this.database.db
-      .update(apiKeys)
-      .set({ lastUsedAt: new Date() })
-      .where(eq(apiKeys.id, keyId));
+    await this.apiKeysService.touchLastUsed(keyId);
   }
 }

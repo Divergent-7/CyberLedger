@@ -1,8 +1,18 @@
 import { Injectable } from "@nestjs/common";
-import { and, desc, eq, gte, ilike, lte, or, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, lte, or, type SQL, sql } from "drizzle-orm";
 
-import { DatabaseService } from "../database/database.service.js";
-import { type LogSourceLayer, type NormalizedLogRow, normalizedLogs } from "../database/schema.js";
+import { DatabaseService, type DrizzleDbClient } from "../database/database.service.js";
+import {
+  type LogSourceLayer,
+  type NewNormalizedLogRow,
+  type NormalizedLogRow,
+  normalizedLogs,
+} from "../database/schema.js";
+
+export interface InsertedLogSummary {
+  readonly id: string;
+  readonly srcIp: string | null;
+}
 
 export interface ListLogsFilter {
   readonly sourceLayer?: LogSourceLayer;
@@ -92,5 +102,65 @@ export class LogsService {
       limit: filter.limit,
       offset: filter.offset,
     };
+  }
+
+  async insertBatch(rows: readonly NewNormalizedLogRow[]): Promise<InsertedLogSummary[]> {
+    if (rows.length === 0) {
+      return [];
+    }
+
+    return this.database.db
+      .insert(normalizedLogs)
+      .values([...rows])
+      .returning({ id: normalizedLogs.id, srcIp: normalizedLogs.srcIp });
+  }
+
+  async linkToIncident(
+    organizationId: string,
+    incidentId: string,
+    logIds: readonly string[],
+  ): Promise<void> {
+    if (logIds.length === 0) {
+      return;
+    }
+
+    await this.database.db
+      .update(normalizedLogs)
+      .set({ incidentId })
+      .where(
+        and(
+          eq(normalizedLogs.organizationId, organizationId),
+          inArray(normalizedLogs.id, [...logIds]),
+        ),
+      );
+  }
+
+  async listRecentForIncident(
+    organizationId: string,
+    incidentId: string,
+    limit = 50,
+  ): Promise<NormalizedLogRow[]> {
+    return this.database.db
+      .select()
+      .from(normalizedLogs)
+      .where(
+        and(
+          eq(normalizedLogs.organizationId, organizationId),
+          eq(normalizedLogs.incidentId, incidentId),
+        ),
+      )
+      .orderBy(desc(normalizedLogs.timestamp))
+      .limit(limit);
+  }
+
+  async deleteAllForOrganization(
+    organizationId: string,
+    db: DrizzleDbClient = this.database.db,
+  ): Promise<number> {
+    const deleted = await db
+      .delete(normalizedLogs)
+      .where(eq(normalizedLogs.organizationId, organizationId))
+      .returning({ id: normalizedLogs.id });
+    return deleted.length;
   }
 }
