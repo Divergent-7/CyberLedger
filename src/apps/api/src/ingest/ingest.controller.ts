@@ -1,4 +1,5 @@
 import { Body, Controller, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 
 import { ApiKeyGuard } from "../auth/api-key.guard.js";
 import { CurrentApiKey } from "../auth/auth.decorators.js";
@@ -17,6 +18,7 @@ export class IngestController {
   constructor(private readonly ingestQueue: IngestQueueService) {}
 
   @Post()
+  @Throttle({ default: { limit: 300, ttl: 60_000 } })
   @HttpCode(HttpStatus.ACCEPTED)
   async ingest(
     @CurrentApiKey() apiKey: VerifiedApiKeyAuth,

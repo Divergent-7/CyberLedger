@@ -8,6 +8,7 @@ import {
   Post,
   UseGuards,
 } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import { z } from "zod";
 
 import { CurrentUser } from "../auth/auth.decorators.js";
@@ -37,6 +38,7 @@ export class DeviceAuthController {
   constructor(private readonly deviceAuthService: DeviceAuthService) {}
 
   @Post("start")
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(HttpStatus.CREATED)
   async start(@Body() body: unknown): Promise<DeviceAuthStartResponse> {
     const parsed = parseOrThrowBadRequest(StartDeviceAuthSchema, body);
@@ -48,6 +50,7 @@ export class DeviceAuthController {
   }
 
   @Post("poll")
+  @Throttle({ default: { limit: 40, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
   async poll(@Body() body: unknown): Promise<DeviceAuthPollResponse> {
     const { device_code } = parseOrThrowBadRequest(PollDeviceAuthSchema, body);

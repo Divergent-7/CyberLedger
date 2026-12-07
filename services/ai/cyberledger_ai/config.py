@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-import os
-from dataclasses import dataclass
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-@dataclass(frozen=True)
-class AiServiceConfig:
+class AiServiceConfig(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="AI_",
+        extra="ignore",
+        frozen=True,
+    )
+
     internal_token: str | None = None
     stage2_threshold: int = 75
     llm_base_url: str | None = None
@@ -15,34 +20,50 @@ class AiServiceConfig:
     llm_model: str = "gpt-4o-mini"
     llm_timeout_s: float = 3.0
 
+    @field_validator("internal_token", "llm_api_key", mode="before")
+    @classmethod
+    def _normalize_optional_secret(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
+
+    @field_validator("llm_base_url", mode="before")
+    @classmethod
+    def _normalize_url(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip().rstrip("/")
+        return cleaned or None
+
+    @field_validator("llm_model", mode="before")
+    @classmethod
+    def _normalize_model(cls, value: object) -> str:
+        cleaned = str(value or "").strip()
+        return cleaned or "gpt-4o-mini"
+
+    @field_validator("stage2_threshold", mode="before")
+    @classmethod
+    def _clamp_threshold(cls, value: object) -> int:
+        try:
+            parsed = int(str(value).strip())
+        except (TypeError, ValueError):
+            return 75
+        return max(1, min(100, parsed))
+
+    @field_validator("llm_timeout_s", mode="before")
+    @classmethod
+    def _clamp_timeout(cls, value: object) -> float:
+        try:
+            parsed = float(str(value).strip())
+        except (TypeError, ValueError):
+            return 3.0
+        return max(0.5, min(4.5, parsed))
+
     @property
     def llm_enabled(self) -> bool:
         return bool(self.llm_base_url and self.llm_api_key)
 
     @classmethod
     def from_env(cls) -> AiServiceConfig:
-        raw_token = os.environ.get("AI_INTERNAL_TOKEN", "").strip()
-        raw_threshold = os.environ.get("AI_STAGE2_THRESHOLD", "75").strip()
-        try:
-            threshold = max(1, min(100, int(raw_threshold)))
-        except ValueError:
-            threshold = 75
-
-        raw_llm_url = os.environ.get("AI_LLM_BASE_URL", "").strip().rstrip("/")
-        raw_llm_key = os.environ.get("AI_LLM_API_KEY", "").strip()
-        raw_llm_model = os.environ.get("AI_LLM_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
-
-        raw_timeout = os.environ.get("AI_LLM_TIMEOUT_S", "3.0").strip()
-        try:
-            llm_timeout_s = max(0.5, min(4.5, float(raw_timeout)))
-        except ValueError:
-            llm_timeout_s = 3.0
-
-        return cls(
-            internal_token=raw_token or None,
-            stage2_threshold=threshold,
-            llm_base_url=raw_llm_url or None,
-            llm_api_key=raw_llm_key or None,
-            llm_model=raw_llm_model,
-            llm_timeout_s=llm_timeout_s,
-        )
+        return cls()

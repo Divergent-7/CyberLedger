@@ -1,4 +1,4 @@
-import { isIP } from "node:net";
+import ipaddr from "ipaddr.js";
 
 import type { CustomFieldMappings } from "../../database/schema.js";
 
@@ -124,16 +124,12 @@ export function normalizeIp(value: unknown): string | null {
       cleaned = cleaned.slice(0, cleaned.indexOf(":"));
     }
 
-    // Unwrap IPv4-mapped IPv6 ("::ffff:203.0.113.45" -> "203.0.113.45")
-    if (cleaned.toLowerCase().startsWith("::ffff:")) {
-      const mapped = cleaned.slice(7);
-      if (isIP(mapped) === 4) {
-        return mapped;
+    if (ipaddr.isValid(cleaned)) {
+      const parsed = ipaddr.parse(cleaned);
+      if (parsed.kind() === "ipv6" && (parsed as ipaddr.IPv6).isIPv4MappedAddress()) {
+        return (parsed as ipaddr.IPv6).toIPv4Address().toString();
       }
-    }
-
-    if (isIP(cleaned) !== 0) {
-      return cleaned;
+      return parsed.toString();
     }
   }
 

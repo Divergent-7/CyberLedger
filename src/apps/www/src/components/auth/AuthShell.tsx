@@ -1,10 +1,16 @@
 "use client";
 
+import { LoginFormSchema, SignupFormSchema } from "@cyberledger/contracts";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useQuery } from "@tanstack/react-query";
+import { Eye, EyeOff, Info } from "lucide-react";
 import Link from "next/link";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useForm } from "react-hook-form";
 
 import { CyberLedgerLogo } from "@/components/brand/CyberLedgerLogo";
 import { authClient } from "@/lib/auth/client";
+import { fetchMe, ME_QUERY_KEY } from "@/lib/auth/meQuery";
 import { DASHBOARD_URL } from "@/lib/config";
 
 export type AuthMode = "login" | "signup";
@@ -15,7 +21,13 @@ interface NoticeState {
   link?: { href: string; label: string };
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+interface AuthFormValues {
+  fullName: string;
+  email: string;
+  password: string;
+  remember: boolean;
+}
+
 const UPPER_RE = /[A-Z]/;
 const LOWER_RE = /[a-z]/;
 const DIGIT_RE = /\d/;
@@ -68,60 +80,6 @@ const GITHUB_ICON = (
   </svg>
 );
 
-const EYE_OFF_ICON = (
-  <svg
-    width="16"
-    height="16"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.9"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M9.9 9.9a3 3 0 1 0 4.2 4.2" />
-    <path d="M10.7 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a13.2 13.2 0 0 1-1.7 2.7" />
-    <path d="M6.6 6.6A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6" />
-    <line x1="2" y1="2" x2="22" y2="22" />
-  </svg>
-);
-
-const EYE_ICON = (
-  <svg
-    width="16"
-    height="16"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.9"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-    <circle cx="12" cy="12" r="3" />
-  </svg>
-);
-
-const INFO_ICON = (
-  <svg
-    width="15"
-    height="15"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    className="mt-0.5 shrink-0"
-  >
-    <circle cx="12" cy="12" r="10" />
-    <path d="M12 16v-4M12 8h.01" />
-  </svg>
-);
-
 function getPasswordStrength(value: string): { score: number; label: string } {
   if (!value) return { score: 0, label: STRENGTH_LABELS[0] };
   let score = 0;
@@ -144,88 +102,51 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
   const isSignup = mode === "signup";
   const alternateHref = isSignup ? "/login" : "/signup";
 
-  const [fullName, setFullName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [remember, setRemember] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
-  const [invalidFields, setInvalidFields] = useState<{
-    name?: boolean;
-    email?: boolean;
-    password?: boolean;
-  }>({});
   const [notice, setNotice] = useState<NoticeState | null>(null);
-  const [submitting, setSubmitting] = useState(false);
   const redirectingToDashboardRef = useRef(false);
 
+  const {
+    register,
+    handleSubmit,
+    watch,
+    formState: { errors, isSubmitting },
+  } = useForm<AuthFormValues>({
+    resolver: zodResolver(isSignup ? SignupFormSchema : LoginFormSchema) as never,
+    defaultValues: {
+      fullName: "",
+      email: "",
+      password: "",
+      remember: true,
+    },
+  });
+
+  const passwordValue = watch("password");
+
+  const { data: sessionUser } = useQuery({
+    queryKey: ME_QUERY_KEY,
+    queryFn: ({ signal }) => fetchMe(signal),
+    initialData: null,
+    refetchOnMount: false,
+    refetchOnWindowFocus: "always",
+  });
+
   useEffect(() => {
-    let active = true;
+    if (sessionUser && !redirectingToDashboardRef.current) {
+      window.location.replace("/");
+    }
+  }, [sessionUser]);
 
-    const redirectIfAuthenticated = async () => {
-      if (redirectingToDashboardRef.current) return;
-      const res = await fetch("/api/me", {
-        credentials: "same-origin",
-        cache: "no-store",
-      }).catch(() => null);
-      if (!res || !active || redirectingToDashboardRef.current) return;
-      if (res.ok) {
-        window.location.replace("/");
-      }
-    };
+  const strength = isSignup ? getPasswordStrength(passwordValue) : null;
 
-    const handlePageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        void redirectIfAuthenticated();
-      }
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        void redirectIfAuthenticated();
-      }
-    };
-
-    window.addEventListener("pageshow", handlePageShow);
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => {
-      active = false;
-      window.removeEventListener("pageshow", handlePageShow);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, []);
-
-  const strength = isSignup ? getPasswordStrength(password) : null;
-
-  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (submitting) return;
-
-    const trimmedEmail = email.trim();
-    const trimmedName = fullName.trim();
-
+  const onValidSubmit = async (values: AuthFormValues) => {
+    setNotice(null);
     if (!isSignup) {
-      const nextInvalid: { email?: boolean; password?: boolean } = {};
-      if (!trimmedEmail || !EMAIL_RE.test(trimmedEmail)) nextInvalid.email = true;
-      if (!password) nextInvalid.password = true;
-
-      setInvalidFields(nextInvalid);
-      if (nextInvalid.email || nextInvalid.password) {
-        setNotice({
-          tone: "error",
-          message: nextInvalid.email
-            ? "Enter a valid email address and your password to sign in."
-            : "Enter your password to sign in.",
-        });
-        return;
-      }
-
-      setSubmitting(true);
-      setNotice(null);
       try {
         const { error } = await authClient.signIn.email({
-          email: trimmedEmail,
-          password,
-          rememberMe: remember,
+          email: values.email.trim(),
+          password: values.password,
+          rememberMe: values.remember,
         });
         if (error) {
           setNotice({
@@ -241,34 +162,15 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
           tone: "error",
           message: err instanceof Error ? err.message : "Unable to sign in right now.",
         });
-      } finally {
-        setSubmitting(false);
       }
       return;
     }
 
-    const nextInvalid: { name?: boolean; email?: boolean; password?: boolean } = {};
-    if (!trimmedName) nextInvalid.name = true;
-    if (!trimmedEmail || !EMAIL_RE.test(trimmedEmail)) nextInvalid.email = true;
-    if (password.length < 8) nextInvalid.password = true;
-
-    setInvalidFields(nextInvalid);
-    if (nextInvalid.name || nextInvalid.email || nextInvalid.password) {
-      setNotice({
-        tone: "error",
-        message:
-          "Enter your full name, a valid work email, and a password of at least 8 characters.",
-      });
-      return;
-    }
-
-    setSubmitting(true);
-    setNotice(null);
     try {
       const { error } = await authClient.signUp.email({
-        email: trimmedEmail,
-        password,
-        name: trimmedName,
+        email: values.email.trim(),
+        password: values.password,
+        name: values.fullName.trim(),
       });
       if (error) {
         setNotice({
@@ -284,9 +186,18 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
         tone: "error",
         message: err instanceof Error ? err.message : "Unable to create account right now.",
       });
-    } finally {
-      setSubmitting(false);
     }
+  };
+
+  const onInvalidSubmit = () => {
+    setNotice({
+      tone: "error",
+      message: isSignup
+        ? "Enter your full name, a valid work email, and a password of at least 8 characters."
+        : errors.email
+          ? "Enter a valid email address and your password to sign in."
+          : "Enter your password to sign in.",
+    });
   };
 
   return (
@@ -394,7 +305,11 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
               <span className="bg-line h-px flex-1" aria-hidden="true" />
             </div>
 
-            <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
+            <form
+              onSubmit={(e) => void handleSubmit(onValidSubmit, onInvalidSubmit)(e)}
+              noValidate
+              className="flex flex-col gap-4"
+            >
               {isSignup ? (
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="fullName" className="text-ink-soft text-[12.5px] font-medium">
@@ -402,19 +317,13 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                   </label>
                   <input
                     id="fullName"
-                    name="name"
                     type="text"
                     autoComplete="name"
                     placeholder="Alex Rivera"
-                    value={fullName}
-                    aria-invalid={invalidFields.name || undefined}
-                    onChange={(e) => {
-                      setFullName(e.target.value);
-                      if (invalidFields.name)
-                        setInvalidFields((prev) => ({ ...prev, name: false }));
-                    }}
+                    aria-invalid={Boolean(errors.fullName) || undefined}
+                    {...register("fullName")}
                     className={`bg-well text-ink placeholder:text-ink-muted focus:border-line-strong h-10 w-full rounded-md border px-3 text-[13.5px] focus:outline-none ${
-                      invalidFields.name ? "border-danger" : "border-line"
+                      errors.fullName ? "border-danger" : "border-line"
                     }`}
                   />
                 </div>
@@ -426,21 +335,14 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                 </label>
                 <input
                   id="email"
-                  name="email"
                   type="email"
                   autoComplete="email"
                   placeholder="you@company.com"
                   required
-                  value={email}
-                  aria-invalid={invalidFields.email || undefined}
-                  onChange={(e) => {
-                    setEmail(e.target.value);
-                    if (invalidFields.email) {
-                      setInvalidFields((prev) => ({ ...prev, email: false }));
-                    }
-                  }}
+                  aria-invalid={Boolean(errors.email) || undefined}
+                  {...register("email")}
                   className={`bg-well text-ink placeholder:text-ink-muted focus:border-line-strong h-10 w-full rounded-md border px-3 text-[13.5px] focus:outline-none ${
-                    invalidFields.email ? "border-danger" : "border-line"
+                    errors.email ? "border-danger" : "border-line"
                   }`}
                 />
               </div>
@@ -470,24 +372,14 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                 <div className="relative">
                   <input
                     id="password"
-                    name="password"
                     type={showPassword ? "text" : "password"}
                     autoComplete={isSignup ? "new-password" : "current-password"}
                     placeholder={isSignup ? "At least 8 characters" : "Enter your password"}
                     required
-                    value={password}
-                    aria-invalid={invalidFields.password || undefined}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (invalidFields.password) {
-                        setInvalidFields((prev) => ({
-                          ...prev,
-                          password: false,
-                        }));
-                      }
-                    }}
+                    aria-invalid={Boolean(errors.password) || undefined}
+                    {...register("password")}
                     className={`bg-well text-ink placeholder:text-ink-muted focus:border-line-strong h-10 w-full rounded-md border pr-10 pl-3 text-[13.5px] focus:outline-none ${
-                      invalidFields.password ? "border-danger" : "border-line"
+                      errors.password ? "border-danger" : "border-line"
                     }`}
                   />
                   <button
@@ -497,7 +389,11 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                     onClick={() => setShowPassword((prev) => !prev)}
                     className="text-ink-muted hover:text-ink absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center transition-colors"
                   >
-                    {showPassword ? EYE_OFF_ICON : EYE_ICON}
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                    )}
                   </button>
                 </div>
 
@@ -524,8 +420,7 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                 <label className="text-ink-secondary flex cursor-pointer items-center gap-2 text-[13px]">
                   <input
                     type="checkbox"
-                    checked={remember}
-                    onChange={(e) => setRemember(e.target.checked)}
+                    {...register("remember")}
                     className="border-line bg-well accent-accent h-3.5 w-3.5 rounded"
                   />
                   <span>Keep me signed in for 30 days</span>
@@ -534,10 +429,10 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={isSubmitting}
                 className="bg-ink text-canvas mt-1 flex h-10 w-full cursor-pointer items-center justify-center rounded-md px-4 text-[13.5px] font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {submitting
+                {isSubmitting
                   ? isSignup
                     ? "Creating account..."
                     : "Signing in..."
@@ -553,7 +448,7 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
                 aria-live="polite"
                 className={`mt-4 flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-[12.5px] leading-[1.45] ${NOTICE_TONE_CLASS[notice.tone]}`}
               >
-                {INFO_ICON}
+                <Info className="mt-0.5 h-[15px] w-[15px] shrink-0" aria-hidden="true" />
                 <span>
                   {notice.message}
                   {notice.link ? (
