@@ -7,7 +7,6 @@ from collections.abc import Callable
 import csv
 import ctypes
 import ipaddress
-import json
 import logging
 import os
 from pathlib import Path
@@ -19,9 +18,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Sequence
-import urllib.error
-import urllib.request
+from typing import Annotated, Optional, Sequence
+
+import httpx
+from rich.console import Console
+from rich.table import Table
+import typer
 
 try:
     import grp
@@ -375,314 +377,377 @@ def _build_agent_env_values(
     return merged
 
 
-def _post_json(url: str, payload: dict[str, object], timeout: float = 10) -> dict[str, object]:
-    body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+def _post_json(url: str, payload: dict[str, object], timeout: float = 10.0) -> dict[str, object]:
+    resp = httpx.post(url, json=payload, timeout=timeout)
+    resp.raise_for_status()
+    return resp.json()
 
 
-def _cmd_auth(
-    args: argparse.Namespace,
-    *,
-    sleep_fn: Callable[[float], None] = time.sleep,
-) -> int:
-    file_env, _ = _safe_load_env_file(args.env_file)
-    api_url = _resolve_setting(
-        args.api_url,
-        "CYBERLEDGER_API_URL",
-        file_env,
-        "https://api.cyberledger.dev",
-    ).rstrip("/")
-    hostname = _resolve_setting(
-        args.hostname,
-        "CYBERLEDGER_HOSTNAME",
-        file_env,
-        socket.gethostname(),
-    )
-    allowlist = _resolve_setting(
-        args.allowlist,
-        "CYBERLEDGER_LOCAL_ALLOWLIST",
-        file_env,
-        "",
-    )
+def _stdout_console() -> Console:
+    return Console(highlight=False, soft_wrap=True)
 
-    if args.key_stdin:
-        raw_key = sys.stdin.readline().strip()
-        if not raw_key.startswith("cl_live_"):
-            print("Error: API key must start with 'cl_live_'.", file=sys.stderr)
-            return 2
-        values = _build_agent_env_values(
-            api_url=api_url,
-            api_key=raw_key,
-            hostname=hostname,
-            allowlist=allowlist,
-            dry_run=bool(args.dry_run),
-            file_env=file_env,
+
+def _stderr_console() -> Console:
+    return Console(stderr=True, highlight=False, soft_wrap=True)
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        _stdout_console().print(f"cyberledger {__version__}")
+        raise typer.Exit(code=0)
+
+
+def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.Typer:
+    app = typer.Typer(
+        name="cyberledger",
+        help="CyberLedger host CLI and SOAR responder (Linux & Windows)",
+        no_args_is_help=True,
+        add_completion=False,
+    )
+    allowlist_app = typer.Typer(
+        name="allowlist",
+        help="Manage local lockout-protection CIDR allowlist",
+        no_args_is_help=True,
+    )
+    app.add_typer(allowlist_app, name="allowlist")
+
+    @app.callback()
+    def _root(
+        version: Annotated[
+            Optional[bool],
+            typer.Option("--version", callback=_version_callback, is_eager=True, help="Show version"),
+        ] = None,
+    ) -> None:
+        _ = version
+
+    @app.command("run", help="Run the zero-inbound SOAR responder agent daemon")
+    def cmd_run() -> None:
+        raise typer.Exit(code=main([]))
+
+    @app.command("auth", help="Pair this host with CyberLedger via browser or stdin key")
+    def cmd_auth(
+        api_url: Annotated[Optional[str], typer.Option("--api-url", help="Override CyberLedger API URL")] = None,
+        hostname: Annotated[Optional[str], typer.Option("--hostname", help="Override host display name")] = None,
+        allowlist: Annotated[Optional[str], typer.Option("--allowlist", help="Comma-separated local CIDRs never to block")] = None,
+        dry_run: Annotated[bool, typer.Option("--dry-run", help="Configure agent in dry-run mode without modifying firewall rules")] = False,
+        env_file: Annotated[str, typer.Option("--env-file", help="Path to agent.env")] = DEFAULT_ENV_FILE,
+        key_stdin: Annotated[bool, typer.Option("--key-stdin", help="Read cl_live_ API key from stdin instead of browser device-code flow")] = False,
+        no_restart: Annotated[bool, typer.Option("--no-restart", help="Skip enabling/restarting cyberledger-agent.service")] = False,
+    ) -> None:
+        out = _stdout_console()
+        err = _stderr_console()
+        file_env, _ = _safe_load_env_file(env_file)
+        resolved_api_url = _resolve_setting(
+            api_url,
+            "CYBERLEDGER_API_URL",
+            file_env,
+            "https://api.cyberledger.dev",
+        ).rstrip("/")
+        resolved_hostname = _resolve_setting(
+            hostname,
+            "CYBERLEDGER_HOSTNAME",
+            file_env,
+            socket.gethostname(),
         )
-        try:
-            write_agent_env_atomic(args.env_file, values)
-        except PermissionError:
-            print(
-                f"Permission denied writing {args.env_file}. {_elevation_hint('cyberledger auth --key-stdin')}",
-                file=sys.stderr,
-            )
-            return 1
-        if not args.no_restart:
-            _restart_agent_service()
-        test_hint = "cyberledger test" if is_windows() else "sudo cyberledger test"
-        print(f"Host paired! Run 'cyberledger status' or '{test_hint}' to verify.")
-        return 0
-
-    os_info = platform.platform()
-    try:
-        start_resp = _post_json(
-            f"{api_url}/api/v1/device-auth/start",
-            {"hostname": hostname, "os_info": os_info},
+        resolved_allowlist = _resolve_setting(
+            allowlist,
+            "CYBERLEDGER_LOCAL_ALLOWLIST",
+            file_env,
+            "",
         )
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        print(f"Failed to start pairing: HTTP {exc.code} {detail}", file=sys.stderr)
-        return 1
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-        print(f"Failed to start pairing: {exc}", file=sys.stderr)
-        return 1
 
-    device_code = str(start_resp.get("device_code", "")).strip()
-    user_code = str(start_resp.get("user_code", "")).strip()
-    verification_uri = str(
-        start_resp.get("verification_uri_complete") or start_resp.get("verification_uri") or ""
-    ).strip()
-    raw_interval = start_resp.get("interval", 5)
-    interval = float(raw_interval) if isinstance(raw_interval, (int, float)) else 5.0
-
-    if not device_code or not user_code or not verification_uri:
-        print("Failed to start pairing: incomplete server response.", file=sys.stderr)
-        return 1
-
-    print("Open this URL in your browser to pair this host:")
-    print(f"  {verification_uri}")
-    print(f"Pairing code: {user_code}")
-    print("Waiting for approval...", flush=True)
-
-    while True:
-        try:
-            poll_resp = _post_json(
-                f"{api_url}/api/v1/device-auth/poll",
-                {"device_code": device_code},
-            )
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            try:
-                err_payload = json.loads(detail)
-            except ValueError:
-                err_payload = {}
-            err_status = err_payload.get("status") if isinstance(err_payload, dict) else None
-            if err_status == "denied":
-                print("Pairing request was denied.", file=sys.stderr)
-                return 1
-            if err_status == "expired":
-                print("Pairing code expired. Run 'cyberledger auth' to try again.", file=sys.stderr)
-                return 1
-            print(f"Pairing poll failed: HTTP {exc.code} {detail}", file=sys.stderr)
-            return 1
-        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-            print(f"Pairing poll failed: {exc}", file=sys.stderr)
-            return 1
-
-        status = str(poll_resp.get("status", "")).strip().lower()
-        if status == "pending":
-            sleep_fn(interval)
-            continue
-        if status == "approved":
-            api_key = str(poll_resp.get("api_key", "")).strip()
-            if not api_key.startswith("cl_live_"):
-                print("Pairing failed: server returned an invalid API key.", file=sys.stderr)
-                return 1
+        if key_stdin:
+            raw_key = sys.stdin.readline().strip()
+            if not raw_key.startswith("cl_live_"):
+                err.print("Error: API key must start with 'cl_live_'.")
+                raise typer.Exit(code=2)
             values = _build_agent_env_values(
-                api_url=api_url,
-                api_key=api_key,
-                hostname=hostname,
-                allowlist=allowlist,
-                dry_run=bool(args.dry_run),
+                api_url=resolved_api_url,
+                api_key=raw_key,
+                hostname=resolved_hostname,
+                allowlist=resolved_allowlist,
+                dry_run=dry_run,
                 file_env=file_env,
             )
             try:
-                write_agent_env_atomic(args.env_file, values)
+                write_agent_env_atomic(env_file, values)
             except PermissionError:
-                print(
-                    f"Permission denied writing {args.env_file}. {_elevation_hint('cyberledger auth')}",
-                    file=sys.stderr,
+                err.print(
+                    f"Permission denied writing {env_file}. {_elevation_hint('cyberledger auth --key-stdin')}"
                 )
-                return 1
-            if not args.no_restart:
+                raise typer.Exit(code=1)
+            if not no_restart:
                 _restart_agent_service()
             test_hint = "cyberledger test" if is_windows() else "sudo cyberledger test"
-            print(f"Host paired! Run 'cyberledger status' or '{test_hint}' to verify.")
-            return 0
-        if status == "denied":
-            print("Pairing request was denied.", file=sys.stderr)
-            return 1
-        if status == "expired":
-            print("Pairing code expired. Run 'cyberledger auth' to try again.", file=sys.stderr)
-            return 1
+            out.print(f"Host paired! Run 'cyberledger status' or '{test_hint}' to verify.")
+            return
 
-        print(f"Pairing failed: unexpected status '{status}'.", file=sys.stderr)
-        return 1
+        os_info = platform.platform()
+        try:
+            start_resp = _post_json(
+                f"{resolved_api_url}/api/v1/device-auth/start",
+                {"hostname": resolved_hostname, "os_info": os_info},
+            )
+        except httpx.HTTPStatusError as exc:
+            err.print(f"Failed to start pairing: HTTP {exc.response.status_code} {exc.response.text}")
+            raise typer.Exit(code=1)
+        except (httpx.HTTPError, ValueError) as exc:
+            err.print(f"Failed to start pairing: {exc}")
+            raise typer.Exit(code=1)
 
+        device_code = str(start_resp.get("device_code", "")).strip()
+        user_code = str(start_resp.get("user_code", "")).strip()
+        verification_uri = str(
+            start_resp.get("verification_uri_complete") or start_resp.get("verification_uri") or ""
+        ).strip()
+        raw_interval = start_resp.get("interval", 5)
+        interval = float(raw_interval) if isinstance(raw_interval, (int, float)) else 5.0
 
-def _cmd_status(args: argparse.Namespace) -> int:
-    file_env, env_perm_denied = _safe_load_env_file(args.env_file)
-    api_url = _resolve_setting(
-        args.api_url,
-        "CYBERLEDGER_API_URL",
-        file_env,
-        "https://api.cyberledger.dev",
-    ).rstrip("/")
-    hostname = _resolve_setting(None, "CYBERLEDGER_HOSTNAME", file_env, socket.gethostname())
-    backend = _resolve_setting(
-        None, "CYBERLEDGER_FIREWALL_BACKEND", file_env, default_firewall_backend()
-    )
-    allowlist_file = _resolve_setting(
-        None,
-        "CYBERLEDGER_ALLOWLIST_FILE",
-        file_env,
-        DEFAULT_ALLOWLIST_FILE,
-    )
+        if not device_code or not user_code or not verification_uri:
+            err.print("Failed to start pairing: incomplete server response.")
+            raise typer.Exit(code=1)
 
-    service_state = _get_service_state()
+        out.print("Open this URL in your browser to pair this host:")
+        out.print(f"  {verification_uri}")
+        out.print(f"Pairing code: [bold]{user_code}[/bold]")
+        out.print("Waiting for approval...")
 
-    api_status = "unreachable"
-    api_ok = False
-    try:
-        req = urllib.request.Request(f"{api_url}/health", method="GET")
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-            if resp.status == 200 and payload.get("status") == "ok":
+        with out.status("Waiting for browser approval...", spinner="dots") if sys.stdout.isatty() else _null_context():
+            while True:
+                try:
+                    poll_resp = _post_json(
+                        f"{resolved_api_url}/api/v1/device-auth/poll",
+                        {"device_code": device_code},
+                    )
+                except httpx.HTTPStatusError as exc:
+                    try:
+                        err_payload = exc.response.json()
+                    except ValueError:
+                        err_payload = {}
+                    err_status = err_payload.get("status") if isinstance(err_payload, dict) else None
+                    if err_status == "denied":
+                        err.print("Pairing request was denied.")
+                        raise typer.Exit(code=1)
+                    if err_status == "expired":
+                        err.print("Pairing code expired. Run 'cyberledger auth' to try again.")
+                        raise typer.Exit(code=1)
+                    err.print(
+                        f"Pairing poll failed: HTTP {exc.response.status_code} {exc.response.text}"
+                    )
+                    raise typer.Exit(code=1)
+                except (httpx.HTTPError, ValueError) as exc:
+                    err.print(f"Pairing poll failed: {exc}")
+                    raise typer.Exit(code=1)
+
+                status = str(poll_resp.get("status", "")).strip().lower()
+                if status == "pending":
+                    sleep_fn(interval)
+                    continue
+                if status == "approved":
+                    api_key = str(poll_resp.get("api_key", "")).strip()
+                    if not api_key.startswith("cl_live_"):
+                        err.print("Pairing failed: server returned an invalid API key.")
+                        raise typer.Exit(code=1)
+                    values = _build_agent_env_values(
+                        api_url=resolved_api_url,
+                        api_key=api_key,
+                        hostname=resolved_hostname,
+                        allowlist=resolved_allowlist,
+                        dry_run=dry_run,
+                        file_env=file_env,
+                    )
+                    try:
+                        write_agent_env_atomic(env_file, values)
+                    except PermissionError:
+                        err.print(
+                            f"Permission denied writing {env_file}. {_elevation_hint('cyberledger auth')}"
+                        )
+                        raise typer.Exit(code=1)
+                    if not no_restart:
+                        _restart_agent_service()
+                    test_hint = "cyberledger test" if is_windows() else "sudo cyberledger test"
+                    out.print(f"Host paired! Run 'cyberledger status' or '{test_hint}' to verify.")
+                    return
+                if status == "denied":
+                    err.print("Pairing request was denied.")
+                    raise typer.Exit(code=1)
+                if status == "expired":
+                    err.print("Pairing code expired. Run 'cyberledger auth' to try again.")
+                    raise typer.Exit(code=1)
+
+                err.print(f"Pairing failed: unexpected status '{status}'.")
+                raise typer.Exit(code=1)
+
+    @app.command("status", help="Show agent service, config, and API health")
+    def cmd_status(
+        env_file: Annotated[str, typer.Option("--env-file", help="Path to agent.env")] = DEFAULT_ENV_FILE,
+        api_url: Annotated[Optional[str], typer.Option("--api-url", help="Override CyberLedger API URL")] = None,
+    ) -> None:
+        out = _stdout_console()
+        file_env, env_perm_denied = _safe_load_env_file(env_file)
+        resolved_api_url = _resolve_setting(
+            api_url,
+            "CYBERLEDGER_API_URL",
+            file_env,
+            "https://api.cyberledger.dev",
+        ).rstrip("/")
+        hostname = _resolve_setting(None, "CYBERLEDGER_HOSTNAME", file_env, socket.gethostname())
+        backend = _resolve_setting(
+            None, "CYBERLEDGER_FIREWALL_BACKEND", file_env, default_firewall_backend()
+        )
+        allowlist_file = _resolve_setting(
+            None,
+            "CYBERLEDGER_ALLOWLIST_FILE",
+            file_env,
+            DEFAULT_ALLOWLIST_FILE,
+        )
+
+        service_state = _get_service_state()
+
+        api_status = "unreachable"
+        api_ok = False
+        try:
+            resp = httpx.get(f"{resolved_api_url}/health", timeout=5.0)
+            payload = resp.json()
+            if resp.status_code == 200 and payload.get("status") == "ok":
                 api_status = f"ok (db={payload.get('database')}, redis={payload.get('redis')})"
                 api_ok = True
             else:
-                api_status = f"http {resp.status}"
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-        api_status = f"error ({exc})"
+                api_status = f"http {resp.status_code}"
+        except (httpx.HTTPError, ValueError) as exc:
+            api_status = f"error ({exc})"
 
-    print(f"CyberLedger CLI {__version__}")
-    print(f"  Service:   {service_state}")
-    print(f"  API URL:   {api_url}")
-    print(f"  API:       {api_status}")
-    print(f"  Hostname:  {hostname}")
-    print(f"  Backend:   {backend}")
-    print(f"  Allowlist: {allowlist_file}")
-    if env_perm_denied:
-        hint = "re-run in Administrator PowerShell" if is_windows() else "re-run with sudo"
-        print(f"  Note:      Could not read {args.env_file} ({hint} for full config)")
-    return 0 if api_ok else 1
-
-
-def _cmd_test(args: argparse.Namespace) -> int:
-    file_env, env_perm_denied = _safe_load_env_file(args.env_file)
-    api_url = _resolve_setting(
-        args.api_url,
-        "CYBERLEDGER_API_URL",
-        file_env,
-        "https://api.cyberledger.dev",
-    ).rstrip("/")
-    api_key = _resolve_setting(args.api_key, "CYBERLEDGER_API_KEY", file_env)
-    hostname = _resolve_setting(args.hostname, "CYBERLEDGER_HOSTNAME", file_env, socket.gethostname())
-
-    if not api_key:
-        if env_perm_denied:
-            print(
-                f"Permission denied reading {args.env_file}. {_elevation_hint('cyberledger test')}",
-                file=sys.stderr,
-            )
-            return 1
-        print(
-            f"Error: missing API key. Pass --api-key or set CYBERLEDGER_API_KEY / {DEFAULT_ENV_FILE}.",
-            file=sys.stderr,
+        table = Table(
+            title=f"CyberLedger CLI {__version__}",
+            show_header=False,
+            box=None,
+            pad_edge=False,
         )
-        return 2
+        table.add_column("Field", style="bold")
+        table.add_column("Value")
+        table.add_row("Service:", service_state)
+        table.add_row("API URL:", resolved_api_url)
+        table.add_row("API:", api_status)
+        table.add_row("Hostname:", hostname)
+        table.add_row("Backend:", backend)
+        table.add_row("Allowlist:", allowlist_file)
+        if env_perm_denied:
+            hint = "re-run in Administrator PowerShell" if is_windows() else "re-run with sudo"
+            table.add_row("Note:", f"Could not read {env_file} ({hint} for full config)")
+        out.print(table)
+        raise typer.Exit(code=0 if api_ok else 1)
 
-    if is_windows():
-        event_payload: dict[str, object] = {
-            "hostname": hostname,
-            "source_layer": "linux_auth",
-            "service_name": "windows_security",
-            "events": [
-                {
-                    "source_layer": "linux_auth",
-                    "service_name": "windows_security",
-                    "EventID": 4625,
-                    "Channel": "Security",
-                    "ProviderName": "Microsoft-Windows-Security-Auditing",
-                    "TargetUserName": "Administrator",
-                    "IpAddress": "203.0.113.45",
-                    "IpPort": "54321",
-                    "LogonType": "10",
-                    "message": "Windows Security EventID=4625: Failed logon for Administrator from 203.0.113.45 port 54321 (LogonType=10, cyberledger cli test)",
-                }
-            ],
-        }
-    else:
-        event_payload = {
-            "hostname": hostname,
-            "source_layer": "linux_auth",
-            "events": [
-                "sshd[9999]: Failed password for root from 203.0.113.45 port 54321 ssh2 (cyberledger cli test)"
-            ],
-        }
+    @app.command("test", help="Send a synthetic test event to verify ingestion")
+    def cmd_test(
+        env_file: Annotated[str, typer.Option("--env-file", help="Path to agent.env")] = DEFAULT_ENV_FILE,
+        api_url: Annotated[Optional[str], typer.Option("--api-url", help="Override CyberLedger API URL")] = None,
+        api_key: Annotated[Optional[str], typer.Option("--api-key", help="Override organization API key")] = None,
+        hostname: Annotated[Optional[str], typer.Option("--hostname", help="Override hostname")] = None,
+    ) -> None:
+        out = _stdout_console()
+        err = _stderr_console()
+        file_env, env_perm_denied = _safe_load_env_file(env_file)
+        resolved_api_url = _resolve_setting(
+            api_url,
+            "CYBERLEDGER_API_URL",
+            file_env,
+            "https://api.cyberledger.dev",
+        ).rstrip("/")
+        resolved_api_key = _resolve_setting(api_key, "CYBERLEDGER_API_KEY", file_env)
+        resolved_hostname = _resolve_setting(
+            hostname, "CYBERLEDGER_HOSTNAME", file_env, socket.gethostname()
+        )
 
-    body = json.dumps(event_payload).encode("utf-8")
+        if not resolved_api_key:
+            if env_perm_denied:
+                err.print(
+                    f"Permission denied reading {env_file}. {_elevation_hint('cyberledger test')}"
+                )
+                raise typer.Exit(code=1)
+            err.print(
+                f"Error: missing API key. Pass --api-key or set CYBERLEDGER_API_KEY / {DEFAULT_ENV_FILE}."
+            )
+            raise typer.Exit(code=2)
 
-    req = urllib.request.Request(
-        f"{api_url}/api/v1/ingest",
-        data=body,
-        headers={"Content-Type": "application/json", "x-api-key": api_key},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-            print(
-                f"Test event accepted: HTTP {resp.status} "
+        if is_windows():
+            event_payload: dict[str, object] = {
+                "hostname": resolved_hostname,
+                "source_layer": "linux_auth",
+                "service_name": "windows_security",
+                "events": [
+                    {
+                        "source_layer": "linux_auth",
+                        "service_name": "windows_security",
+                        "EventID": 4625,
+                        "Channel": "Security",
+                        "ProviderName": "Microsoft-Windows-Security-Auditing",
+                        "TargetUserName": "Administrator",
+                        "IpAddress": "203.0.113.45",
+                        "IpPort": "54321",
+                        "LogonType": "10",
+                        "message": "Windows Security EventID=4625: Failed logon for Administrator from 203.0.113.45 port 54321 (LogonType=10, cyberledger cli test)",
+                    }
+                ],
+            }
+        else:
+            event_payload = {
+                "hostname": resolved_hostname,
+                "source_layer": "linux_auth",
+                "events": [
+                    "sshd[9999]: Failed password for root from 203.0.113.45 port 54321 ssh2 (cyberledger cli test)"
+                ],
+            }
+
+        try:
+            resp = httpx.post(
+                f"{resolved_api_url}/api/v1/ingest",
+                json=event_payload,
+                headers={"x-api-key": resolved_api_key},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            out.print(
+                f"Test event accepted: HTTP {resp.status_code} "
                 f"(job_id={payload.get('job_id')}, accepted={payload.get('accepted')})"
             )
-            return 0
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        print(f"Test event failed: HTTP {exc.code} {detail}", file=sys.stderr)
-        return 1
-    except (urllib.error.URLError, TimeoutError) as exc:
-        print(f"Test event failed: {exc}", file=sys.stderr)
-        return 1
+        except httpx.HTTPStatusError as exc:
+            err.print(f"Test event failed: HTTP {exc.response.status_code} {exc.response.text}")
+            raise typer.Exit(code=1)
+        except (httpx.HTTPError, ValueError) as exc:
+            err.print(f"Test event failed: {exc}")
+            raise typer.Exit(code=1)
 
-
-def _cmd_allowlist(args: argparse.Namespace) -> int:
-    path = Path(args.file)
-    if args.allowlist_cmd == "list":
+    @allowlist_app.command("list", help="List allowlisted CIDRs")
+    def cmd_allowlist_list(
+        file: Annotated[str, typer.Option("--file", help="Allowlist file path")] = DEFAULT_ALLOWLIST_FILE,
+    ) -> None:
+        out = _stdout_console()
+        path = Path(file)
         if not path.is_file():
-            print(f"No allowlist file at {path}")
-            return 0
+            out.print(f"No allowlist file at {path}")
+            return
         entries = [
             line.strip()
             for line in path.read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
         for entry in entries:
-            print(entry)
-        return 0
+            out.print(entry)
 
-    if args.allowlist_cmd == "add":
+    @allowlist_app.command("add", help="Add an IP or CIDR to the local allowlist")
+    def cmd_allowlist_add(
+        cidr: Annotated[str, typer.Argument(help="IPv4/IPv6 address or CIDR (e.g. 203.0.113.10/32)")],
+        file: Annotated[str, typer.Option("--file", help="Allowlist file path")] = DEFAULT_ALLOWLIST_FILE,
+    ) -> None:
+        out = _stdout_console()
+        err = _stderr_console()
+        path = Path(file)
         try:
-            network = str(ipaddress.ip_network(args.cidr.strip(), strict=False))
+            network = str(ipaddress.ip_network(cidr.strip(), strict=False))
         except ValueError as exc:
-            print(f"Invalid IP or CIDR '{args.cidr}': {exc}", file=sys.stderr)
-            return 2
+            err.print(f"Invalid IP or CIDR '{cidr}': {exc}")
+            raise typer.Exit(code=2)
 
         existing: list[str] = []
         if path.is_file():
@@ -692,69 +757,86 @@ def _cmd_allowlist(args: argparse.Namespace) -> int:
                 if line.strip() and not line.strip().startswith("#")
             ]
         if network in existing:
-            print(f"{network} is already in {path}")
-            return 0
+            out.print(f"{network} is already in {path}")
+            return
 
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
             fh.write(f"{network}\n")
-        print(f"Added {network} to {path}")
-        return 0
+        out.print(f"Added {network} to {path}")
 
-    return 2
+    @app.command(
+        "update",
+        help="Update the cyberledger CLI, SOAR agent, and Fluent Bit collectors in place",
+    )
+    def cmd_update(
+        ref: Annotated[Optional[str], typer.Option("--ref", help="GitHub branch or tag to update from (default: main)")] = None,
+        installer_url: Annotated[Optional[str], typer.Option("--installer-url", help="Override hosted install.sh URL")] = None,
+        env_file: Annotated[str, typer.Option("--env-file", help="Path to agent.env")] = DEFAULT_ENV_FILE,
+        skip_fluent_bit: Annotated[bool, typer.Option("--skip-fluent-bit", help="Skip updating Fluent Bit collectors")] = False,
+    ) -> None:
+        out = _stdout_console()
+        err = _stderr_console()
+        if not _is_privileged():
+            err.print(f"Permission denied: {_elevation_hint('cyberledger update')}")
+            raise typer.Exit(code=1)
 
+        resolved_installer_url = (
+            installer_url
+            or os.environ.get("CYBERLEDGER_INSTALLER_URL")
+            or DEFAULT_INSTALLER_URL
+        ).strip()
 
-def _cmd_update(args: argparse.Namespace) -> int:
-    if not _is_privileged():
-        print(f"Permission denied: {_elevation_hint('cyberledger update')}", file=sys.stderr)
-        return 1
-
-    installer_url = (
-        args.installer_url
-        or os.environ.get("CYBERLEDGER_INSTALLER_URL")
-        or DEFAULT_INSTALLER_URL
-    ).strip()
-
-    try:
-        req = urllib.request.Request(installer_url, method="GET")
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            script_bytes = resp.read()
-    except (urllib.error.URLError, TimeoutError) as exc:
-        print(f"Failed to download installer from {installer_url}: {exc}", file=sys.stderr)
-        return 1
-
-    suffix = ".ps1" if is_windows() else ".sh"
-    fd, tmp_path = tempfile.mkstemp(prefix="cyberledger-update-", suffix=suffix)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(script_bytes)
-        if is_windows():
-            ps_bin = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
-            cmd = [ps_bin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tmp_path]
-            if args.ref:
-                cmd.extend(["-Ref", args.ref])
-            if args.skip_fluent_bit:
-                cmd.append("-SkipFluentBit")
-        else:
-            cmd = ["bash", tmp_path]
-            if args.ref:
-                cmd.extend(["--ref", args.ref])
-            if args.skip_fluent_bit:
-                cmd.append("--skip-fluent-bit")
-
-        proc = subprocess.run(cmd, check=False)
-        if proc.returncode != 0:
-            return proc.returncode
-
-        if Path(args.env_file).is_file():
-            _restart_agent_service()
-        print("CyberLedger updated successfully.")
-        return 0
-    finally:
         try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+            with out.status(f"Downloading installer from {resolved_installer_url}...", spinner="dots") if sys.stdout.isatty() else _null_context():
+                resp = httpx.get(resolved_installer_url, timeout=20.0, follow_redirects=True)
+                resp.raise_for_status()
+                script_bytes = resp.content
+        except httpx.HTTPError as exc:
+            err.print(f"Failed to download installer from {resolved_installer_url}: {exc}")
+            raise typer.Exit(code=1)
+
+        suffix = ".ps1" if is_windows() else ".sh"
+        fd, tmp_path = tempfile.mkstemp(prefix="cyberledger-update-", suffix=suffix)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(script_bytes)
+            if is_windows():
+                ps_bin = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
+                cmd = [ps_bin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tmp_path]
+                if ref:
+                    cmd.extend(["-Ref", ref])
+                if skip_fluent_bit:
+                    cmd.append("-SkipFluentBit")
+            else:
+                cmd = ["bash", tmp_path]
+                if ref:
+                    cmd.extend(["--ref", ref])
+                if skip_fluent_bit:
+                    cmd.append("--skip-fluent-bit")
+
+            proc = subprocess.run(cmd, check=False)
+            if proc.returncode != 0:
+                raise typer.Exit(code=proc.returncode)
+
+            if Path(env_file).is_file():
+                _restart_agent_service()
+            out.print("CyberLedger updated successfully.")
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+    return app
+
+
+class _null_context:
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, *_args: object) -> None:
+        return None
 
 
 def main_cli(
@@ -766,83 +848,14 @@ def main_cli(
     if args_list and args_list[0] == "run":
         return main(args_list[1:])
 
-    parser = argparse.ArgumentParser(
-        prog="cyberledger",
-        description="CyberLedger host CLI and SOAR responder (Linux & Windows)",
-    )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    sub.add_parser("run", help="Run the zero-inbound SOAR responder agent daemon")
-
-    p_auth = sub.add_parser("auth", help="Pair this host with CyberLedger via browser or stdin key")
-    p_auth.add_argument("--api-url", help="Override CyberLedger API URL")
-    p_auth.add_argument("--hostname", help="Override host display name")
-    p_auth.add_argument("--allowlist", help="Comma-separated local CIDRs never to block")
-    p_auth.add_argument(
-        "--dry-run",
-        action="store_true",
-        default=False,
-        help="Configure agent in dry-run mode without modifying firewall rules",
-    )
-    p_auth.add_argument("--env-file", default=DEFAULT_ENV_FILE, help="Path to agent.env")
-    p_auth.add_argument(
-        "--key-stdin",
-        action="store_true",
-        default=False,
-        help="Read cl_live_ API key from stdin instead of browser device-code flow",
-    )
-    p_auth.add_argument(
-        "--no-restart",
-        action="store_true",
-        default=False,
-        help="Skip enabling/restarting cyberledger-agent.service",
-    )
-
-    p_status = sub.add_parser("status", help="Show agent service, config, and API health")
-    p_status.add_argument("--env-file", default=DEFAULT_ENV_FILE, help="Path to agent.env")
-    p_status.add_argument("--api-url", help="Override CyberLedger API URL")
-
-    p_test = sub.add_parser("test", help="Send a synthetic test event to verify ingestion")
-    p_test.add_argument("--env-file", default=DEFAULT_ENV_FILE, help="Path to agent.env")
-    p_test.add_argument("--api-url", help="Override CyberLedger API URL")
-    p_test.add_argument("--api-key", help="Override organization API key")
-    p_test.add_argument("--hostname", help="Override hostname")
-
-    p_allow = sub.add_parser("allowlist", help="Manage local lockout-protection CIDR allowlist")
-    allow_sub = p_allow.add_subparsers(dest="allowlist_cmd", required=True)
-    p_allow_list = allow_sub.add_parser("list", help="List allowlisted CIDRs")
-    p_allow_list.add_argument("--file", default=DEFAULT_ALLOWLIST_FILE, help="Allowlist file path")
-    p_allow_add = allow_sub.add_parser("add", help="Add an IP or CIDR to the local allowlist")
-    p_allow_add.add_argument("cidr", help="IPv4/IPv6 address or CIDR (e.g. 203.0.113.10/32)")
-    p_allow_add.add_argument("--file", default=DEFAULT_ALLOWLIST_FILE, help="Allowlist file path")
-
-    p_update = sub.add_parser(
-        "update",
-        help="Update the cyberledger CLI, SOAR agent, and Fluent Bit collectors in place",
-    )
-    p_update.add_argument("--ref", help="GitHub branch or tag to update from (default: main)")
-    p_update.add_argument("--installer-url", help="Override hosted install.sh URL")
-    p_update.add_argument("--env-file", default=DEFAULT_ENV_FILE, help="Path to agent.env")
-    p_update.add_argument(
-        "--skip-fluent-bit",
-        action="store_true",
-        default=False,
-        help="Skip updating Fluent Bit collectors",
-    )
-
-    parsed = parser.parse_args(args_list)
-    if parsed.command == "auth":
-        return _cmd_auth(parsed, sleep_fn=sleep_fn)
-    if parsed.command == "status":
-        return _cmd_status(parsed)
-    if parsed.command == "test":
-        return _cmd_test(parsed)
-    if parsed.command == "allowlist":
-        return _cmd_allowlist(parsed)
-    if parsed.command == "update":
-        return _cmd_update(parsed)
-    return 2
+    app = _create_cli_app(sleep_fn=sleep_fn)
+    try:
+        result = app(args=args_list, prog_name="cyberledger", standalone_mode=False)
+        return int(result) if isinstance(result, int) else 0
+    except typer.Exit as exc:
+        return int(exc.exit_code)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 0
 
 
 if __name__ == "__main__":

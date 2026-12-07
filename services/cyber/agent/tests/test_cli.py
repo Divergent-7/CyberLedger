@@ -6,28 +6,23 @@ from pathlib import Path
 import stat
 from unittest.mock import patch
 
+import httpx
+
 from cyberledger_agent.cli import load_env_file, main_cli, write_agent_env_atomic
 
 
-class _FakeHttpResponse:
-    def __init__(self, status: int, body: dict[str, object]) -> None:
-        self.status = status
-        self._raw = json.dumps(body).encode("utf-8")
-
-    def read(self) -> bytes:
-        return self._raw
-
-    def __enter__(self) -> _FakeHttpResponse:
-        return self
-
-    def __exit__(self, *_args: object) -> None:
-        return None
+def _json_response(status: int, body: dict[str, object], url: str = "https://api.cyberledger.dev") -> httpx.Response:
+    return httpx.Response(
+        status_code=status,
+        json=body,
+        request=httpx.Request("POST", url),
+    )
 
 
 def test_load_env_file_parses_key_values(tmp_path: Path) -> None:
     env_file = tmp_path / "agent.env"
     env_file.write_text(
-        "# comment\nCYBERLEDGER_API_URL=https://api.cyberledger.dev\nCYBERLEDGER_API_KEY=\"cl_live_abc\"\n",
+        '# comment\nCYBERLEDGER_API_URL=https://api.cyberledger.dev\nCYBERLEDGER_API_KEY="cl_live_abc"\n',
         encoding="utf-8",
     )
     parsed = load_env_file(env_file)
@@ -56,8 +51,12 @@ def test_status_reports_healthy_api(tmp_path: Path, capsys) -> None:
     env_file.write_text("CYBERLEDGER_API_URL=https://api.cyberledger.dev\n", encoding="utf-8")
 
     with patch(
-        "urllib.request.urlopen",
-        return_value=_FakeHttpResponse(200, {"status": "ok", "database": "neondb", "redis": "ok"}),
+        "cyberledger_agent.cli.httpx.get",
+        return_value=_json_response(
+            200,
+            {"status": "ok", "database": "neondb", "redis": "ok"},
+            "https://api.cyberledger.dev/health",
+        ),
     ):
         rc = main_cli(["status", "--env-file", str(env_file)])
 
@@ -75,8 +74,12 @@ def test_test_command_sends_ingest_event(tmp_path: Path, capsys) -> None:
     )
 
     with patch(
-        "urllib.request.urlopen",
-        return_value=_FakeHttpResponse(202, {"status": "accepted", "job_id": "42", "accepted": 1}),
+        "cyberledger_agent.cli.httpx.post",
+        return_value=_json_response(
+            202,
+            {"status": "accepted", "job_id": "42", "accepted": 1},
+            "https://api.cyberledger.dev/api/v1/ingest",
+        ),
     ) as mocked:
         rc = main_cli(["test", "--env-file", str(env_file), "--hostname", "web-01"])
 
@@ -84,9 +87,8 @@ def test_test_command_sends_ingest_event(tmp_path: Path, capsys) -> None:
     out = capsys.readouterr().out
     assert "HTTP 202" in out
     assert "job_id=42" in out
-    req = mocked.call_args.args[0]
-    assert req.full_url == "https://api.cyberledger.dev/api/v1/ingest"
-    assert req.headers["X-api-key"] == "cl_live_testkey"
+    assert mocked.call_args.args[0] == "https://api.cyberledger.dev/api/v1/ingest"
+    assert mocked.call_args.kwargs["headers"]["x-api-key"] == "cl_live_testkey"
 
 
 def test_test_command_requires_api_key(tmp_path: Path, capsys) -> None:
@@ -111,8 +113,12 @@ def test_status_handles_permission_denied_gracefully(tmp_path: Path, capsys) -> 
     with (
         patch("cyberledger_agent.cli.load_env_file", side_effect=PermissionError("denied")),
         patch(
-            "urllib.request.urlopen",
-            return_value=_FakeHttpResponse(200, {"status": "ok", "database": "neondb", "redis": "ok"}),
+            "cyberledger_agent.cli.httpx.get",
+            return_value=_json_response(
+                200,
+                {"status": "ok", "database": "neondb", "redis": "ok"},
+                "https://api.cyberledger.dev/health",
+            ),
         ),
     ):
         rc = main_cli(["status", "--env-file", str(env_file)])
@@ -132,22 +138,18 @@ def test_update_downloads_runs_installer_and_restarts_service(tmp_path: Path, ca
     env_file = tmp_path / "agent.env"
     env_file.write_text("CYBERLEDGER_API_KEY=cl_live_existing\n", encoding="utf-8")
 
-    class _FakeScriptResp:
-        def read(self) -> bytes:
-            return b"#!/usr/bin/env bash\nexit 0\n"
-
-        def __enter__(self) -> _FakeScriptResp:
-            return self
-
-        def __exit__(self, *_a: object) -> None:
-            return None
+    fake_script_resp = httpx.Response(
+        status_code=200,
+        content=b"#!/usr/bin/env bash\nexit 0\n",
+        request=httpx.Request("GET", "https://www.cyberledger.dev/install.sh"),
+    )
 
     class _FakeProc:
         returncode = 0
 
     with (
         patch("cyberledger_agent.cli.os.geteuid", return_value=0),
-        patch("urllib.request.urlopen", return_value=_FakeScriptResp()),
+        patch("cyberledger_agent.cli.httpx.get", return_value=fake_script_resp),
         patch("subprocess.run", return_value=_FakeProc()) as mocked_run,
         patch("shutil.which", return_value="/usr/bin/systemctl"),
     ):
@@ -199,7 +201,7 @@ def test_auth_device_code_flow_pending_then_approved(tmp_path: Path, capsys) -> 
     sleeps: list[float] = []
     responses = iter(
         [
-            _FakeHttpResponse(
+            _json_response(
                 200,
                 {
                     "device_code": "dev_123",
@@ -208,13 +210,13 @@ def test_auth_device_code_flow_pending_then_approved(tmp_path: Path, capsys) -> 
                     "interval": 2,
                 },
             ),
-            _FakeHttpResponse(200, {"status": "pending"}),
-            _FakeHttpResponse(200, {"status": "approved", "api_key": "cl_live_paired_999"}),
+            _json_response(200, {"status": "pending"}),
+            _json_response(200, {"status": "approved", "api_key": "cl_live_paired_999"}),
         ]
     )
 
     with (
-        patch("urllib.request.urlopen", side_effect=lambda *_a, **_kw: next(responses)) as mocked_http,
+        patch("cyberledger_agent.cli.httpx.post", side_effect=lambda *_a, **_kw: next(responses)) as mocked_http,
         patch("cyberledger_agent.cli.platform.platform", return_value="Linux-6.1-x86_64"),
         patch("shutil.which", return_value="/usr/bin/systemctl"),
         patch("subprocess.run") as mocked_subproc,
@@ -246,15 +248,13 @@ def test_auth_device_code_flow_pending_then_approved(tmp_path: Path, capsys) -> 
 
     # Verify HTTP requests
     assert mocked_http.call_count == 3
-    start_req = mocked_http.call_args_list[0].args[0]
-    assert start_req.full_url == "https://api.cyberledger.dev/api/v1/device-auth/start"
-    start_body = json.loads(start_req.data.decode("utf-8"))
+    assert mocked_http.call_args_list[0].args[0] == "https://api.cyberledger.dev/api/v1/device-auth/start"
+    start_body = mocked_http.call_args_list[0].kwargs["json"]
     assert start_body["hostname"] == "prod-web-01"
     assert start_body["os_info"]
 
-    poll_req = mocked_http.call_args_list[1].args[0]
-    assert poll_req.full_url == "https://api.cyberledger.dev/api/v1/device-auth/poll"
-    assert json.loads(poll_req.data.decode("utf-8")) == {"device_code": "dev_123"}
+    assert mocked_http.call_args_list[1].args[0] == "https://api.cyberledger.dev/api/v1/device-auth/poll"
+    assert mocked_http.call_args_list[1].kwargs["json"] == {"device_code": "dev_123"}
 
     # Verify written config and permissions
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o640
@@ -283,7 +283,7 @@ def test_auth_device_code_flow_denied(tmp_path: Path, capsys) -> None:
     env_file = tmp_path / "agent.env"
     responses = iter(
         [
-            _FakeHttpResponse(
+            _json_response(
                 200,
                 {
                     "device_code": "dev_denied",
@@ -292,11 +292,11 @@ def test_auth_device_code_flow_denied(tmp_path: Path, capsys) -> None:
                     "interval": 1,
                 },
             ),
-            _FakeHttpResponse(200, {"status": "denied"}),
+            _json_response(200, {"status": "denied"}),
         ]
     )
 
-    with patch("urllib.request.urlopen", side_effect=lambda *_a, **_kw: next(responses)):
+    with patch("cyberledger_agent.cli.httpx.post", side_effect=lambda *_a, **_kw: next(responses)):
         rc = main_cli(
             ["auth", "--env-file", str(env_file), "--no-restart"],
             sleep_fn=lambda _s: None,
@@ -311,7 +311,7 @@ def test_auth_device_code_flow_expired(tmp_path: Path, capsys) -> None:
     env_file = tmp_path / "agent.env"
     responses = iter(
         [
-            _FakeHttpResponse(
+            _json_response(
                 200,
                 {
                     "device_code": "dev_expired",
@@ -320,11 +320,11 @@ def test_auth_device_code_flow_expired(tmp_path: Path, capsys) -> None:
                     "interval": 1,
                 },
             ),
-            _FakeHttpResponse(200, {"status": "expired"}),
+            _json_response(200, {"status": "expired"}),
         ]
     )
 
-    with patch("urllib.request.urlopen", side_effect=lambda *_a, **_kw: next(responses)):
+    with patch("cyberledger_agent.cli.httpx.post", side_effect=lambda *_a, **_kw: next(responses)):
         rc = main_cli(
             ["auth", "--env-file", str(env_file), "--no-restart"],
             sleep_fn=lambda _s: None,
@@ -400,14 +400,18 @@ def test_windows_mode_auth_status_and_test_payload(tmp_path: Path, capsys) -> No
         patch("cyberledger_agent.cli.is_windows", return_value=True),
         patch("cyberledger_agent.config.is_windows", return_value=True),
         patch(
-            "urllib.request.urlopen",
-            return_value=_FakeHttpResponse(202, {"status": "accepted", "job_id": "99", "accepted": 1}),
+            "cyberledger_agent.cli.httpx.post",
+            return_value=_json_response(
+                202,
+                {"status": "accepted", "job_id": "99", "accepted": 1},
+                "https://api.cyberledger.dev/api/v1/ingest",
+            ),
         ) as mocked,
     ):
         rc = main_cli(["test", "--env-file", str(env_file)])
 
     assert rc == 0
-    body = json.loads(mocked.call_args.args[0].data.decode("utf-8"))
+    body = mocked.call_args.kwargs["json"]
     assert body["service_name"] == "windows_security"
     assert body["events"][0]["EventID"] == 4625
     assert body["events"][0]["IpAddress"] == "203.0.113.45"

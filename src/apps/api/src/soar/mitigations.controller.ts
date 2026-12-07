@@ -1,5 +1,9 @@
-import { isIP } from "node:net";
-
+import {
+  BlockIpBodySchema,
+  IpSchema,
+  MitigationActionSchema,
+  UnblockIpBodySchema,
+} from "@cyberledger/contracts";
 import {
   Body,
   Controller,
@@ -15,30 +19,14 @@ import { z } from "zod";
 import { CurrentUser } from "../auth/auth.decorators.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { NeonAuthGuard } from "../auth/neon-auth.guard.js";
-import { parseOrThrowBadRequest, UuidSchema } from "../common/validation.js";
+import { parseOrThrowBadRequest } from "../common/validation.js";
 import { MitigationsService, type MitigationWithDeliveries } from "./mitigations.service.js";
-
-const IpSchema = z
-  .string()
-  .trim()
-  .refine((value) => isIP(value) !== 0, "Expected a valid IPv4 or IPv6 address");
 
 const ListMitigationsQuerySchema = z.object({
   target_ip: IpSchema.optional(),
-  action: z.enum(["block", "unblock"]).optional(),
+  action: MitigationActionSchema.optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).default(0),
-});
-
-const BlockIpBodySchema = z.object({
-  target_ip: IpSchema,
-  incident_id: UuidSchema.nullable().optional(),
-  duration_minutes: z.number().int().min(1).max(43_200).nullable().optional(),
-});
-
-const UnblockIpBodySchema = z.object({
-  target_ip: IpSchema,
-  incident_id: UuidSchema.nullable().optional(),
 });
 
 @Controller("api/v1/mitigations")

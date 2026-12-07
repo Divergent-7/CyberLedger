@@ -1,5 +1,11 @@
-import { memo, useState } from "react";
+import { CreateApiKeySchema } from "@cyberledger/contracts";
+import { zodResolver } from "@hookform/resolvers/zod";
+import type { ColumnDef } from "@tanstack/react-table";
+import { memo, useCallback, useMemo, useState } from "react";
+import { useForm } from "react-hook-form";
+import type { z } from "zod";
 
+import { DataTable } from "@/components/DataTable";
 import { fmtRelativeTime } from "@/lib/telemetry";
 import type { ApiCreatedKey, ApiKeyMetadata } from "@/lib/types";
 
@@ -10,34 +16,39 @@ interface ApiKeysPanelProps {
   onRevokeKey: (id: string) => Promise<void>;
 }
 
+type CreateKeyFormValues = z.infer<typeof CreateApiKeySchema>;
+
 export const ApiKeysPanel = memo(function ApiKeysPanel({
   apiKeys,
   canManageOrg,
   onCreateKey,
   onRevokeKey,
 }: ApiKeysPanelProps) {
-  const [name, setName] = useState("");
-  const [creating, setCreating] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [latestCreated, setLatestCreated] = useState<ApiCreatedKey | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = name.trim();
-    if (!trimmed || creating) return;
-    setCreating(true);
-    try {
-      const created = await onCreateKey(trimmed);
-      if (created) {
-        setLatestCreated(created);
-        setName("");
-        setCopied(false);
-      }
-    } finally {
-      setCreating(false);
+  const {
+    register,
+    handleSubmit,
+    reset,
+    watch,
+    formState: { errors, isSubmitting },
+  } = useForm<CreateKeyFormValues>({
+    resolver: zodResolver(CreateApiKeySchema),
+    defaultValues: { name: "" },
+  });
+
+  const nameVal = watch("name");
+
+  const onSubmit = handleSubmit(async (values) => {
+    const created = await onCreateKey(values.name);
+    if (created) {
+      setLatestCreated(created);
+      reset({ name: "" });
+      setCopied(false);
     }
-  };
+  });
 
   const handleCopy = async () => {
     if (!latestCreated) return;
@@ -45,14 +56,96 @@ export const ApiKeysPanel = memo(function ApiKeysPanel({
     setCopied(true);
   };
 
-  const handleRevoke = async (id: string) => {
-    setRevokingId(id);
-    try {
-      await onRevokeKey(id);
-    } finally {
-      setRevokingId(null);
-    }
-  };
+  const handleRevoke = useCallback(
+    async (id: string) => {
+      setRevokingId(id);
+      try {
+        await onRevokeKey(id);
+      } finally {
+        setRevokingId(null);
+      }
+    },
+    [onRevokeKey],
+  );
+
+  const columns = useMemo<ColumnDef<ApiKeyMetadata, unknown>[]>(
+    () => [
+      {
+        accessorKey: "name",
+        header: "Name",
+        cell: ({ row }) => {
+          const key = row.original;
+          return (
+            <>
+              <div className="text-ink font-medium">{key.name}</div>
+              <div className="text-ink-muted font-mono text-[11px]">
+                Created {fmtRelativeTime(key.createdAt)}
+              </div>
+            </>
+          );
+        },
+      },
+      {
+        accessorKey: "keyPrefix",
+        header: "Prefix",
+        cell: ({ row }) => (
+          <span className="text-ink-secondary font-mono text-[12px]">
+            {row.original.keyPrefix}…
+          </span>
+        ),
+      },
+      {
+        accessorKey: "lastUsedAt",
+        header: "Last used",
+        cell: ({ row }) => (
+          <span className="text-ink-muted font-mono text-[11.5px]">
+            {fmtRelativeTime(row.original.lastUsedAt)}
+          </span>
+        ),
+      },
+      {
+        id: "status",
+        accessorFn: (row) => (row.revokedAt ? "revoked" : "active"),
+        header: "Status",
+        cell: ({ row }) => {
+          const revoked = Boolean(row.original.revokedAt);
+          return (
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                revoked ? "bg-well text-ink-muted border-line border" : "bg-safe/12 text-safe"
+              }`}
+            >
+              {revoked ? "Revoked" : "Active"}
+            </span>
+          );
+        },
+      },
+      {
+        id: "action",
+        header: "Action",
+        enableSorting: false,
+        meta: { align: "right" },
+        cell: ({ row }) => {
+          const key = row.original;
+          const revoked = Boolean(key.revokedAt);
+          if (revoked || !canManageOrg) {
+            return <span className="text-ink-muted font-mono text-[11px]">—</span>;
+          }
+          return (
+            <button
+              type="button"
+              disabled={revokingId === key.id}
+              onClick={() => void handleRevoke(key.id)}
+              className="border-danger/35 bg-danger/12 text-danger hover:bg-danger/20 h-7 cursor-pointer rounded border px-2.5 text-[11.5px] font-medium transition-colors disabled:opacity-50"
+            >
+              {revokingId === key.id ? "Revoking..." : "Revoke"}
+            </button>
+          );
+        },
+      },
+    ],
+    [canManageOrg, revokingId, handleRevoke],
+  );
 
   return (
     <div className="border-line bg-panel flex min-w-0 flex-col gap-4 rounded-lg border p-4 sm:p-5">
@@ -73,34 +166,35 @@ export const ApiKeysPanel = memo(function ApiKeysPanel({
 
       {canManageOrg ? (
         <form
-          onSubmit={(e) => void handleSubmit(e)}
-          className="border-line bg-well/60 flex flex-wrap items-end gap-2.5 rounded-md border p-3"
+          onSubmit={(e) => void onSubmit(e)}
+          className="border-line bg-well/60 flex flex-col gap-2 rounded-md border p-3"
         >
-          <div className="min-w-[220px] flex-1">
-            <label
-              htmlFor="newApiKeyName"
-              className="text-ink-secondary block text-[11.5px] font-medium"
+          <div className="flex flex-wrap items-end gap-2.5">
+            <div className="min-w-[220px] flex-1">
+              <label
+                htmlFor="newApiKeyName"
+                className="text-ink-secondary block text-[11.5px] font-medium"
+              >
+                Key label
+              </label>
+              <input
+                id="newApiKeyName"
+                type="text"
+                placeholder="prod-eu-fluent-bit"
+                maxLength={120}
+                {...register("name")}
+                className="border-line bg-canvas text-ink placeholder:text-ink-muted focus:border-line-strong mt-1 h-8 w-full rounded border px-2.5 text-[12.5px] focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isSubmitting || !nameVal.trim()}
+              className="bg-ink text-canvas h-8 cursor-pointer rounded px-3.5 text-[12px] font-medium transition-opacity hover:opacity-90 disabled:opacity-50"
             >
-              Key label
-            </label>
-            <input
-              id="newApiKeyName"
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="prod-eu-fluent-bit"
-              maxLength={120}
-              required
-              className="border-line bg-canvas text-ink placeholder:text-ink-muted focus:border-line-strong mt-1 h-8 w-full rounded border px-2.5 text-[12.5px] focus:outline-none"
-            />
+              {isSubmitting ? "Creating..." : "Create API key"}
+            </button>
           </div>
-          <button
-            type="submit"
-            disabled={creating || !name.trim()}
-            className="bg-ink text-canvas h-8 cursor-pointer rounded px-3.5 text-[12px] font-medium transition-opacity hover:opacity-90 disabled:opacity-50"
-          >
-            {creating ? "Creating..." : "Create API key"}
-          </button>
+          {errors.name ? <p className="text-danger text-[11.5px]">{errors.name.message}</p> : null}
         </form>
       ) : (
         <div className="border-line bg-well/60 text-ink-muted rounded-md border px-3 py-2 text-[12px]">
@@ -137,73 +231,12 @@ export const ApiKeysPanel = memo(function ApiKeysPanel({
         </div>
       ) : null}
 
-      <div className="border-line overflow-x-auto rounded-md border">
-        <table className="w-full border-collapse text-left text-[12.5px]">
-          <thead>
-            <tr className="border-line bg-well text-ink-muted border-b font-mono text-[10.5px] tracking-[0.04em] uppercase">
-              <th className="px-3 py-2.5 font-medium">Name</th>
-              <th className="px-3 py-2.5 font-medium">Prefix</th>
-              <th className="px-3 py-2.5 font-medium">Last used</th>
-              <th className="px-3 py-2.5 font-medium">Status</th>
-              <th className="px-3 py-2.5 text-right font-medium">Action</th>
-            </tr>
-          </thead>
-          <tbody className="divide-line divide-y">
-            {apiKeys.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="text-ink-muted px-4 py-8 text-center text-[12.5px]">
-                  No API keys created yet.
-                </td>
-              </tr>
-            ) : (
-              apiKeys.map((key) => {
-                const revoked = Boolean(key.revokedAt);
-                return (
-                  <tr key={key.id} className="hover:bg-surface/40">
-                    <td className="px-3 py-2.5">
-                      <div className="text-ink font-medium">{key.name}</div>
-                      <div className="text-ink-muted font-mono text-[11px]">
-                        Created {fmtRelativeTime(key.createdAt)}
-                      </div>
-                    </td>
-                    <td className="text-ink-secondary px-3 py-2.5 font-mono text-[12px]">
-                      {key.keyPrefix}…
-                    </td>
-                    <td className="text-ink-muted px-3 py-2.5 font-mono text-[11.5px]">
-                      {fmtRelativeTime(key.lastUsedAt)}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                          revoked
-                            ? "bg-well text-ink-muted border-line border"
-                            : "bg-safe/12 text-safe"
-                        }`}
-                      >
-                        {revoked ? "Revoked" : "Active"}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5 text-right">
-                      {!revoked && canManageOrg ? (
-                        <button
-                          type="button"
-                          disabled={revokingId === key.id}
-                          onClick={() => void handleRevoke(key.id)}
-                          className="border-danger/35 bg-danger/12 text-danger hover:bg-danger/20 h-7 cursor-pointer rounded border px-2.5 text-[11.5px] font-medium transition-colors disabled:opacity-50"
-                        >
-                          {revokingId === key.id ? "Revoking..." : "Revoke"}
-                        </button>
-                      ) : (
-                        <span className="text-ink-muted font-mono text-[11px]">—</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
+      <DataTable
+        data={apiKeys}
+        columns={columns}
+        getRowId={(key) => key.id}
+        emptyMessage="No API keys created yet."
+      />
     </div>
   );
 });

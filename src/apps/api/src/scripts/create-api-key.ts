@@ -1,7 +1,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
 
+import { Command } from "commander";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
@@ -25,24 +25,23 @@ const CliOptionsSchema = z.object({
 });
 
 export function parseCreateApiKeyArgs(argv: readonly string[]): CreateApiKeyCliOptions {
-  const { values } = parseArgs({
-    args: [...argv],
-    options: {
-      org: { type: "string" },
-      name: { type: "string" },
-      json: { type: "boolean", default: false },
-    },
-    strict: true,
-    allowPositionals: false,
-  });
+  const program = new Command();
+  program
+    .name("keys:create")
+    .description("Provision a CyberLedger organization API key")
+    .requiredOption("--org <uuid>", "Organization UUID")
+    .requiredOption("--name <string>", "API key display name")
+    .option("--json", "Output JSON payload", false)
+    .allowUnknownOption(false)
+    .allowExcessArguments(false)
+    .exitOverride()
+    .configureOutput({
+      writeOut: () => {},
+      writeErr: () => {},
+    });
 
-  if (values.org === undefined) {
-    throw new Error("Missing required flag: --org <uuid>");
-  }
-
-  if (values.name === undefined) {
-    throw new Error("Missing required flag: --name <string>");
-  }
+  program.parse([...argv], { from: "user" });
+  const values = program.opts<{ org: string; name: string; json: boolean }>();
 
   const parsed = CliOptionsSchema.safeParse({
     organizationId: values.org,

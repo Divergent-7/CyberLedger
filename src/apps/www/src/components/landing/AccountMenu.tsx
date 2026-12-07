@@ -1,7 +1,9 @@
 "use client";
 
+import * as Popover from "@radix-ui/react-popover";
+import { ChevronDown, LogOut, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { useLandingAuth } from "@/components/landing/LandingAuthContext";
 import { authClient } from "@/lib/auth/client";
@@ -12,60 +14,6 @@ const MEMBER_SINCE_FORMATTER = new Intl.DateTimeFormat("en-US", {
   day: "numeric",
   year: "numeric",
 });
-
-const CHEVRON_ICON = (
-  <svg
-    width="13"
-    height="13"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d="m6 9 6 6 6-6" />
-  </svg>
-);
-
-const SIGN_OUT_ICON = (
-  <svg
-    width="15"
-    height="15"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.8"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    className="text-ink-muted shrink-0"
-  >
-    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
-  </svg>
-);
-
-const TRASH_ICON = (
-  <svg
-    width="15"
-    height="15"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.8"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    className="shrink-0"
-  >
-    <path d="M3 6h18" />
-    <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-    <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-    <line x1="10" y1="11" x2="10" y2="17" />
-    <line x1="14" y1="11" x2="14" y2="17" />
-  </svg>
-);
 
 function formatMemberSince(iso: string | null): string | null {
   if (!iso) return null;
@@ -83,60 +31,17 @@ export function AccountMenu({ user }: { user: AuthUser }) {
   const [busyAction, setBusyAction] = useState<"signout" | "delete" | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const containerRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
   const displayName = getUserDisplayName(user);
   const initials = getUserInitials(user.name, user.email);
   const memberSince = formatMemberSince(user.createdAt);
   const isBusy = busyAction !== null;
-  const isBusyRef = useRef(isBusy);
-  isBusyRef.current = isBusy;
 
-  const closeMenu = (restoreFocus: boolean) => {
-    setOpen(false);
-    setConfirmingDelete(false);
-    setErrorMessage(null);
-    if (restoreFocus) {
-      triggerRef.current?.focus();
-    }
-  };
-
-  useEffect(() => {
-    if (!open) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      if (isBusyRef.current) return;
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
-        setConfirmingDelete(false);
-        setErrorMessage(null);
-      }
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isBusyRef.current) {
-        setOpen(false);
-        setConfirmingDelete(false);
-        setErrorMessage(null);
-        triggerRef.current?.focus();
-      }
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
-
-  const handleToggle = () => {
+  const handleOpenChange = (nextOpen: boolean) => {
     if (isBusy) return;
-    if (open) {
-      closeMenu(false);
-    } else {
-      setOpen(true);
+    setOpen(nextOpen);
+    if (!nextOpen) {
+      setConfirmingDelete(false);
+      setErrorMessage(null);
     }
   };
 
@@ -195,44 +100,46 @@ export function AccountMenu({ user }: { user: AuthUser }) {
   };
 
   return (
-    <div ref={containerRef} className="relative">
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={handleToggle}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        aria-controls="account-menu-panel"
-        aria-label={`Account menu for ${displayName}`}
-        className={`border-line inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border pr-2.5 pl-1.5 text-[13px] font-medium transition-colors ${
-          open
-            ? "border-line-hover bg-surface text-ink"
-            : "bg-panel text-ink hover:border-line-hover hover:bg-surface"
-        }`}
-      >
-        <span
-          aria-hidden="true"
-          className="border-line bg-surface text-ink-soft flex h-5 w-5 shrink-0 items-center justify-center rounded border font-mono text-[10px] font-medium"
-        >
-          {initials}
-        </span>
-        <span className="hidden max-w-[140px] truncate sm:inline">{displayName}</span>
-        <span
-          aria-hidden="true"
-          className={`text-ink-muted inline-flex shrink-0 transition-transform duration-150 ${
-            open ? "rotate-180" : ""
+    <Popover.Root open={open} onOpenChange={handleOpenChange}>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          aria-label={`Account menu for ${displayName}`}
+          className={`border-line inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border pr-2.5 pl-1.5 text-[13px] font-medium transition-colors ${
+            open
+              ? "border-line-hover bg-surface text-ink"
+              : "bg-panel text-ink hover:border-line-hover hover:bg-surface"
           }`}
         >
-          {CHEVRON_ICON}
-        </span>
-      </button>
+          <span
+            aria-hidden="true"
+            className="border-line bg-surface text-ink-soft flex h-5 w-5 shrink-0 items-center justify-center rounded border font-mono text-[10px] font-medium"
+          >
+            {initials}
+          </span>
+          <span className="hidden max-w-[140px] truncate sm:inline">{displayName}</span>
+          <ChevronDown
+            aria-hidden="true"
+            className={`text-ink-muted h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+              open ? "rotate-180" : ""
+            }`}
+          />
+        </button>
+      </Popover.Trigger>
 
-      {open ? (
-        <div
+      <Popover.Portal>
+        <Popover.Content
           id="account-menu-panel"
-          role="dialog"
+          align="end"
+          sideOffset={8}
           aria-label="Account details"
-          className="border-line bg-panel absolute top-[calc(100%+8px)] right-0 z-50 w-[296px] overflow-hidden rounded-lg border shadow-[0_18px_48px_rgba(0,0,0,0.55)] sm:w-[316px]"
+          onInteractOutside={(e) => {
+            if (isBusy) e.preventDefault();
+          }}
+          onEscapeKeyDown={(e) => {
+            if (isBusy) e.preventDefault();
+          }}
+          className="border-line bg-panel z-50 w-[296px] overflow-hidden rounded-lg border shadow-[0_18px_48px_rgba(0,0,0,0.55)] focus:outline-none sm:w-[316px]"
         >
           <div className="p-4">
             <div className="flex items-center gap-3">
@@ -288,11 +195,11 @@ export function AccountMenu({ user }: { user: AuthUser }) {
             <div className="border-line flex flex-col gap-1 border-t p-2">
               <button
                 type="button"
-                onClick={handleSignOut}
+                onClick={() => void handleSignOut()}
                 disabled={isBusy}
                 className="text-ink-soft hover:bg-surface hover:text-ink flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {SIGN_OUT_ICON}
+                <LogOut className="text-ink-muted h-[15px] w-[15px] shrink-0" aria-hidden="true" />
                 <span>{busyAction === "signout" ? "Signing out..." : "Sign out"}</span>
               </button>
 
@@ -305,7 +212,7 @@ export function AccountMenu({ user }: { user: AuthUser }) {
                 disabled={isBusy}
                 className="text-danger hover:bg-danger/10 flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {TRASH_ICON}
+                <Trash2 className="h-[15px] w-[15px] shrink-0" aria-hidden="true" />
                 <span>Delete account</span>
               </button>
             </div>
@@ -331,7 +238,7 @@ export function AccountMenu({ user }: { user: AuthUser }) {
                 </button>
                 <button
                   type="button"
-                  onClick={handleDeleteAccount}
+                  onClick={() => void handleDeleteAccount()}
                   disabled={isBusy}
                   className="bg-danger text-canvas inline-flex h-8 cursor-pointer items-center rounded-md px-3 text-[12.5px] font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
                 >
@@ -340,8 +247,8 @@ export function AccountMenu({ user }: { user: AuthUser }) {
               </div>
             </div>
           )}
-        </div>
-      ) : null}
-    </div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
