@@ -1,4 +1,4 @@
-const INSTALL_PS1_SCRIPT = String.raw`# CyberLedger Windows Host Installer (Windows 10 / 11 / Server 2019+)
+# CyberLedger Windows Host Installer (Windows 10 / 11 / Server 2019+)
 # Hosted at https://www.cyberledger.dev/install.ps1
 # Usage (Administrator PowerShell):
 #   irm https://www.cyberledger.dev/install.ps1 | iex
@@ -361,16 +361,4 @@ try {
     if (Test-Path $TmpDir) {
         Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
-}
-`;
-
-export function GET() {
-  return new Response(INSTALL_PS1_SCRIPT, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/plain; charset=utf-8",
-      "Cache-Control": "public, max-age=300",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
 }

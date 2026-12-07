@@ -1,4 +1,5 @@
 import type { AuthUser } from "@/lib/auth/types";
+import { API_URL } from "@/lib/config";
 
 export const ME_QUERY_KEY = ["auth", "me"] as const;
 
@@ -13,8 +14,8 @@ interface MeResponse {
 }
 
 export async function fetchMe(signal?: AbortSignal): Promise<AuthUser | null> {
-  const res = await fetch("/api/me", {
-    credentials: "same-origin",
+  const res = await fetch(`${API_URL}/api/me`, {
+    credentials: "include",
     cache: "no-store",
     signal,
   });

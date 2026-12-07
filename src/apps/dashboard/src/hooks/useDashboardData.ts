@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { ApiRequestError, CyberLedgerApiClient, WWW_URL } from "@/lib/api";
+import { API_URL, ApiRequestError, CyberLedgerApiClient, WWW_URL } from "@/lib/api";
 import { connectDashboardSocket, type SocketConnectionState } from "@/lib/socket";
 import {
   applyDeliveryUpdate,
@@ -101,7 +101,7 @@ export function useDashboardSession() {
   const sessionQuery = useQuery<SessionResponse | null>({
     queryKey: dashboardKeys.session,
     queryFn: async ({ signal }) => {
-      const res = await fetch(`${WWW_URL}/api/me`, {
+      const res = await fetch(`${API_URL}/api/me`, {
         credentials: "include",
         signal,
       });
@@ -142,7 +142,7 @@ export function useDashboardSession() {
 
   const refreshSessionToken = useCallback(async (): Promise<string | null> => {
     try {
-      const res = await fetch(`${WWW_URL}/api/me`, { credentials: "include" });
+      const res = await fetch(`${API_URL}/api/me`, { credentials: "include" });
       if (!res.ok) return null;
       const data = (await res.json()) as SessionResponse;
       if (data.token) {
@@ -170,7 +170,7 @@ export function useDashboardSession() {
 
   const createOrgMutation = useMutation({
     mutationFn: async (name: string) => {
-      const res = await fetch(`${WWW_URL}/api/me`, {
+      const res = await fetch(`${API_URL}/api/me`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
@@ -197,7 +197,7 @@ export function useDashboardSession() {
 
   const signOutMutation = useMutation({
     mutationFn: async () => {
-      await fetch(`${WWW_URL}/api/me`, {
+      await fetch(`${API_URL}/api/me`, {
         method: "DELETE",
         credentials: "include",
       }).catch(() => null);

@@ -13,19 +13,12 @@ interface LandingAuthContextValue {
 
 const LandingAuthContext = createContext<LandingAuthContextValue | null>(null);
 
-export function LandingAuthProvider({
-  initialUser,
-  children,
-}: {
-  initialUser: AuthUser | null;
-  children: ReactNode;
-}) {
+export function LandingAuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const { data: user = null } = useQuery<AuthUser | null>({
     queryKey: ME_QUERY_KEY,
     queryFn: ({ signal }) => fetchMe(signal),
-    initialData: initialUser,
-    refetchOnMount: false,
+    refetchOnMount: true,
     refetchOnWindowFocus: "always",
   });
 

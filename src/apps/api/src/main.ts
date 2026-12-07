@@ -30,7 +30,13 @@ async function bootstrap() {
     origin: true,
     credentials: true,
     methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "x-organization-id", "x-api-key"],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "x-organization-id",
+      "x-api-key",
+      "X-Neon-Client-Info",
+    ],
   });
 
   const openApiConfig = new DocumentBuilder()
