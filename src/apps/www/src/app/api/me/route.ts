@@ -1,13 +1,8 @@
+import { CreateOrganizationSchema, type UserOrganization } from "@cyberledger/contracts";
+
 import { auth } from "@/lib/auth/server";
 import { DASHBOARD_URL } from "@/lib/config";
 import { getDbPool } from "@/lib/db";
-
-interface UserOrganization {
-  id: string;
-  name: string;
-  slug: string;
-  role: string;
-}
 
 interface NeonAuthPluginExtensions {
   token: () => Promise<{ data: { token?: string } | null; error: { message?: string } | null }>;
@@ -184,16 +179,18 @@ export async function POST(request: Request) {
     return Response.json({ error: "Invalid JSON body" }, { status: 400, headers });
   }
 
-  const rawName =
-    rawBody && typeof rawBody === "object" && "name" in rawBody && typeof rawBody.name === "string"
-      ? rawBody.name.trim()
-      : "";
-  if (rawName.length < 2 || rawName.length > 80) {
+  const parsedBody = CreateOrganizationSchema.safeParse(rawBody);
+  if (!parsedBody.success) {
     return Response.json(
-      { error: "Organization name must be between 2 and 80 characters" },
+      {
+        error:
+          parsedBody.error.issues[0]?.message ??
+          "Organization name must be between 2 and 80 characters",
+      },
       { status: 400, headers },
     );
   }
+  const rawName = parsedBody.data.name;
 
   const created = await authPlugins.organization.create({
     name: rawName,

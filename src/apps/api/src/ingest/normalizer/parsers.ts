@@ -19,6 +19,10 @@ export type NormalizedEventFields = Omit<
 
 const UFW_ACTION_RE = /\[UFW\s+(BLOCK|ALLOW|LIMIT|AUDIT)\]/i;
 const UFW_KV_RE = /\b(SRC|DST|SPT|DPT|PROTO)=([^\s]+)/g;
+const PFIREWALL_RE =
+  /^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(DROP|ALLOW)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)/i;
+const WIN_SECURITY_TEXT_RE =
+  /Windows Security EventID=(\d+):\s*Failed logon for\s+(\S+)\s+from\s+(\S+)(?:\s+port\s+(\d+))?/i;
 
 const NGINX_COMBINED_RE =
   /^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"([A-Z]+)\s+([^\s"]+)(?:\s+HTTP\/[^"]+)?"\s+(\d{3})\s+(?:\d+|-)/;
@@ -138,6 +142,38 @@ function extractCommonStructuredFields(
   };
 }
 
+function parseWindowsEventId(record: Record<string, unknown> | null): number | null {
+  if (!record) {
+    return null;
+  }
+  const raw = record.EventID ?? record.event_id ?? record.eventId;
+  if (typeof raw === "number" && Number.isInteger(raw)) {
+    return raw;
+  }
+  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
+    return Number.parseInt(raw.trim(), 10);
+  }
+  return null;
+}
+
+function getWindowsStringInserts(record: Record<string, unknown> | null): string[] {
+  if (!record) {
+    return [];
+  }
+  const raw = record.StringInserts ?? record.string_inserts;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw.map((item) => (typeof item === "string" ? item : item == null ? "" : String(item)));
+}
+
+function getInsertString(inserts: readonly string[], index: number): string | null {
+  if (index < 0 || index >= inserts.length) {
+    return null;
+  }
+  return parseNonDashString(inserts[index]);
+}
+
 function parseFirewallEvent(
   event: QueuedIngestEvent,
   fallbackTimestamp: Date,
@@ -146,39 +182,80 @@ function parseFirewallEvent(
   const structured = extractCommonStructuredFields(event.rawData, customMappings);
   const message = event.message ?? "";
 
+  let timestamp = parseTimestamp(event.timestamp, fallbackTimestamp);
   let srcIp = structured.srcIp;
   let dstIp = structured.dstIp;
   let srcPort = structured.srcPort;
   let dstPort = structured.dstPort;
+  let action = structured.action;
+  let outcome = structured.outcome;
+  let severityInitial = structured.severityInitial;
+  let detectedService: string | null = null;
+  let rawMessage = event.message;
 
-  for (const match of message.matchAll(UFW_KV_RE)) {
-    const key = match[1];
-    const value = match[2];
-    if (key === "SRC" && !srcIp) srcIp = normalizeIp(value);
-    else if (key === "DST" && !dstIp) dstIp = normalizeIp(value);
-    else if (key === "SPT" && srcPort === null) srcPort = parsePort(value);
-    else if (key === "DPT" && dstPort === null) dstPort = parsePort(value);
+  const pfirewallMatch = PFIREWALL_RE.exec(message.trim());
+  const winEventId = parseWindowsEventId(event.rawData);
+
+  if (pfirewallMatch) {
+    detectedService = "windows_firewall";
+    if (event.timestamp === null && pfirewallMatch[1] && pfirewallMatch[2]) {
+      timestamp = parseTimestamp(`${pfirewallMatch[1]}T${pfirewallMatch[2]}Z`, fallbackTimestamp);
+    }
+    const verb = (pfirewallMatch[3] ?? "").toUpperCase();
+    srcIp = srcIp ?? normalizeIp(pfirewallMatch[5]);
+    dstIp = dstIp ?? normalizeIp(pfirewallMatch[6]);
+    srcPort = srcPort ?? parsePort(parseNonDashString(pfirewallMatch[7]));
+    dstPort = dstPort ?? parsePort(parseNonDashString(pfirewallMatch[8]));
+    action = action ?? (verb === "DROP" ? "block" : "allow");
+    outcome = outcome ?? (verb === "DROP" ? "denied" : "allowed");
+    severityInitial = severityInitial ?? (verb === "DROP" ? "medium" : "info");
+  } else if (winEventId === 5152 || winEventId === 5157) {
+    detectedService = "windows_wfp";
+    const inserts = getWindowsStringInserts(event.rawData);
+    srcIp = srcIp ?? normalizeIp(event.rawData?.SourceAddress ?? getInsertString(inserts, 3));
+    srcPort = srcPort ?? parsePort(event.rawData?.SourcePort ?? getInsertString(inserts, 4));
+    dstIp = dstIp ?? normalizeIp(event.rawData?.DestAddress ?? getInsertString(inserts, 5));
+    dstPort = dstPort ?? parsePort(event.rawData?.DestPort ?? getInsertString(inserts, 6));
+    action = action ?? "block";
+    outcome = outcome ?? "denied";
+    severityInitial = severityInitial ?? "medium";
+    if (!rawMessage) {
+      rawMessage = `Windows WFP EventID=${winEventId}: Blocked traffic from ${srcIp ?? "unknown"} to ${dstIp ?? "unknown"}${dstPort ? `:${dstPort}` : ""}`;
+    }
+  } else {
+    for (const match of message.matchAll(UFW_KV_RE)) {
+      const key = match[1];
+      const value = match[2];
+      if (key === "SRC" && !srcIp) srcIp = normalizeIp(value);
+      else if (key === "DST" && !dstIp) dstIp = normalizeIp(value);
+      else if (key === "SPT" && srcPort === null) srcPort = parsePort(value);
+      else if (key === "DPT" && dstPort === null) dstPort = parsePort(value);
+    }
+
+    const ufwMatch = UFW_ACTION_RE.exec(message);
+    const ufwVerb = ufwMatch?.[1]?.toLowerCase() ?? null;
+
+    action = action ?? ufwVerb ?? "packet_event";
+    outcome =
+      outcome ??
+      (ufwVerb === "block" || ufwVerb === "limit"
+        ? "denied"
+        : ufwVerb === "allow"
+          ? "allowed"
+          : "unknown");
+    severityInitial =
+      severityInitial ??
+      (ufwVerb === "block" || ufwVerb === "limit"
+        ? "medium"
+        : ufwVerb === "audit"
+          ? "low"
+          : "info");
   }
 
-  const ufwMatch = UFW_ACTION_RE.exec(message);
-  const ufwVerb = ufwMatch?.[1]?.toLowerCase() ?? null;
-
-  const action = structured.action ?? ufwVerb ?? "packet_event";
-  const outcome =
-    structured.outcome ??
-    (ufwVerb === "block" || ufwVerb === "limit"
-      ? "denied"
-      : ufwVerb === "allow"
-        ? "allowed"
-        : "unknown");
-  const severityInitial =
-    structured.severityInitial ??
-    (ufwVerb === "block" || ufwVerb === "limit" ? "medium" : ufwVerb === "audit" ? "low" : "info");
-
   return {
-    timestamp: parseTimestamp(event.timestamp, fallbackTimestamp),
+    timestamp,
     sourceLayer: "firewall",
-    serviceName: event.serviceName ?? structured.serviceName ?? "ufw",
+    serviceName: event.serviceName ?? structured.serviceName ?? detectedService ?? "ufw",
     srcIp,
     srcPort,
     dstIp,
@@ -187,10 +264,10 @@ function parseFirewallEvent(
     httpMethod: null,
     endpoint: null,
     statusCode: null,
-    action,
-    outcome,
-    severityInitial,
-    rawMessage: event.message,
+    action: action ?? "packet_event",
+    outcome: outcome ?? "unknown",
+    severityInitial: severityInitial ?? "info",
+    rawMessage,
     rawData: event.rawData,
   };
 }
@@ -284,10 +361,6 @@ function parseLinuxAuthEvent(
   const structured = extractCommonStructuredFields(event.rawData, customMappings);
   const message = event.message ?? "";
 
-  const tagMatch = SYSLOG_TAG_RE.exec(message);
-  const syslogService = tagMatch?.[1] ?? null;
-  const body = tagMatch?.[2] ?? message;
-
   let srcIp = structured.srcIp;
   let srcPort = structured.srcPort;
   let dstPort = structured.dstPort;
@@ -295,6 +368,116 @@ function parseLinuxAuthEvent(
   let action = structured.action;
   let outcome = structured.outcome;
   let severityInitial = structured.severityInitial;
+  let rawMessage = event.message;
+
+  const winEventId = parseWindowsEventId(event.rawData);
+  const winTextMatch = winEventId === null ? WIN_SECURITY_TEXT_RE.exec(message) : null;
+  const effectiveWinEventId =
+    winEventId ?? (winTextMatch?.[1] ? Number.parseInt(winTextMatch[1], 10) : null);
+
+  if (effectiveWinEventId !== null) {
+    const inserts = getWindowsStringInserts(event.rawData);
+    const namedUser = parseNonDashString(
+      event.rawData?.TargetUserName ?? event.rawData?.SubjectUserName,
+    );
+    const namedIp = normalizeIp(event.rawData?.IpAddress);
+    const namedPort = parsePort(event.rawData?.IpPort);
+    const namedLogonType = parseNonDashString(event.rawData?.LogonType);
+
+    if (effectiveWinEventId === 4625) {
+      username =
+        username ??
+        namedUser ??
+        getInsertString(inserts, 5) ??
+        parseNonDashString(winTextMatch?.[2]);
+      srcIp = srcIp ?? namedIp ?? normalizeIp(getInsertString(inserts, 19) ?? winTextMatch?.[3]);
+      srcPort =
+        srcPort ?? namedPort ?? parsePort(getInsertString(inserts, 20) ?? winTextMatch?.[4]);
+      const logonType = namedLogonType ?? getInsertString(inserts, 10);
+      if (dstPort === null) {
+        if (logonType === "10") dstPort = 3389;
+        else if (logonType === "3") dstPort = 445;
+      }
+      action = action ?? "win_logon";
+      outcome = outcome ?? "failure";
+      const isPrivilegedTarget =
+        username !== null && ["administrator", "admin", "root"].includes(username.toLowerCase());
+      severityInitial =
+        severityInitial ?? (isPrivilegedTarget || logonType === "10" ? "high" : "medium");
+      if (!rawMessage) {
+        rawMessage = `Windows Security 4625: Failed logon for ${username ?? "unknown"} from ${srcIp ?? "local"}${logonType ? ` (LogonType=${logonType})` : ""}`;
+      }
+    } else if (effectiveWinEventId === 4624) {
+      username = username ?? namedUser ?? getInsertString(inserts, 5);
+      const logonType = namedLogonType ?? getInsertString(inserts, 8);
+      srcIp = srcIp ?? namedIp ?? normalizeIp(getInsertString(inserts, 18));
+      srcPort = srcPort ?? namedPort ?? parsePort(getInsertString(inserts, 19));
+      if (dstPort === null) {
+        if (logonType === "10") dstPort = 3389;
+        else if (logonType === "3") dstPort = 445;
+      }
+      action = action ?? "win_logon";
+      outcome = outcome ?? "success";
+      severityInitial = severityInitial ?? "info";
+      if (!rawMessage) {
+        rawMessage = `Windows Security 4624: Successful logon for ${username ?? "unknown"} from ${srcIp ?? "local"}${logonType ? ` (LogonType=${logonType})` : ""}`;
+      }
+    } else if (effectiveWinEventId === 4740) {
+      username = username ?? namedUser ?? getInsertString(inserts, 0);
+      action = action ?? "win_account_lockout";
+      outcome = outcome ?? "failure";
+      severityInitial = severityInitial ?? "high";
+      if (!rawMessage) {
+        rawMessage = `Windows Security 4740: Account locked out for ${username ?? "unknown"}`;
+      }
+    } else if (effectiveWinEventId === 4672) {
+      username = username ?? namedUser ?? getInsertString(inserts, 1);
+      action = action ?? "win_priv_logon";
+      outcome = outcome ?? "success";
+      severityInitial = severityInitial ?? "low";
+      if (!rawMessage) {
+        rawMessage = `Windows Security 4672: Special privileges assigned to ${username ?? "unknown"}`;
+      }
+    } else if (effectiveWinEventId === 4720) {
+      username = username ?? namedUser ?? getInsertString(inserts, 0);
+      action = action ?? "win_user_created";
+      outcome = outcome ?? "success";
+      severityInitial = severityInitial ?? "medium";
+      if (!rawMessage) {
+        rawMessage = `Windows Security 4720: User account created (${username ?? "unknown"})`;
+      }
+    } else {
+      username = username ?? namedUser;
+      srcIp = srcIp ?? namedIp;
+      srcPort = srcPort ?? namedPort;
+      action = action ?? `win_event_${effectiveWinEventId}`;
+      outcome = outcome ?? "unknown";
+      severityInitial = severityInitial ?? "info";
+    }
+
+    return {
+      timestamp: parseTimestamp(event.timestamp, fallbackTimestamp),
+      sourceLayer: "linux_auth",
+      serviceName: event.serviceName ?? structured.serviceName ?? "windows_security",
+      srcIp,
+      srcPort,
+      dstIp: structured.dstIp,
+      dstPort,
+      username,
+      httpMethod: null,
+      endpoint: null,
+      statusCode: null,
+      action,
+      outcome,
+      severityInitial,
+      rawMessage,
+      rawData: event.rawData,
+    };
+  }
+
+  const tagMatch = SYSLOG_TAG_RE.exec(message);
+  const syslogService = tagMatch?.[1] ?? null;
+  const body = tagMatch?.[2] ?? message;
 
   const failedMatch = SSH_FAILED_RE.exec(body);
   const acceptedMatch = !failedMatch ? SSH_ACCEPTED_RE.exec(body) : null;

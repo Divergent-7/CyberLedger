@@ -253,8 +253,9 @@ describe("IngestProcessorService", () => {
     expect(queries[4]?.text).toContain('insert into "incidents"');
     expect(queries[5]?.text).toContain('update "normalized_logs" set "incident_id"');
 
-    expect(publishedEvents).toHaveLength(1);
-    expect(publishedEvents[0]?.type).toBe("incident:upserted");
+    expect(publishedEvents).toHaveLength(2);
+    expect(publishedEvents[0]?.type).toBe("logs:ingested");
+    expect(publishedEvents[1]?.type).toBe("incident:upserted");
     expect(autoBlocks).toEqual([
       {
         organizationId: ORG_ID,

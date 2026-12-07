@@ -1,5 +1,4 @@
-import { isIP } from "node:net";
-
+import { IpSchema } from "@cyberledger/contracts";
 import { z } from "zod";
 
 import { logSourceLayerEnum } from "../database/schema.js";
@@ -15,11 +14,7 @@ export const LogSourceLayerSchema = z.enum(logSourceLayerEnum.enumValues);
 const OptionalTrimmedString = (maxLength: number) =>
   z.string().trim().min(1).max(maxLength).optional();
 
-const OptionalIpSchema = z
-  .string()
-  .trim()
-  .refine((value) => isIP(value) !== 0, "Expected a valid IPv4 or IPv6 address")
-  .optional();
+const OptionalIpSchema = IpSchema.optional();
 
 const TimestampValueSchema = z.union([z.string().trim().min(1).max(64), z.number().finite()]);
 
@@ -32,7 +27,9 @@ const RawEventObjectSchema = z
     time_iso8601: TimestampValueSchema.optional(),
     time: TimestampValueSchema.optional(),
     ts: TimestampValueSchema.optional(),
+    TimeCreated: TimestampValueSchema.optional(),
     message: z.string().max(MAX_RAW_MESSAGE_LENGTH).optional(),
+    Message: z.string().max(MAX_RAW_MESSAGE_LENGTH).optional(),
     log: z.string().max(MAX_RAW_MESSAGE_LENGTH).optional(),
     msg: z.string().max(MAX_RAW_MESSAGE_LENGTH).optional(),
   })
@@ -120,8 +117,9 @@ export const IngestBatchSchema: z.ZodType<ParsedIngestBatch> = z
         event.time_iso8601 ??
         event.time ??
         event.ts ??
+        event.TimeCreated ??
         null;
-      const message = event.message ?? event.log ?? event.msg ?? null;
+      const message = event.message ?? event.Message ?? event.log ?? event.msg ?? null;
 
       return {
         sourceLayer,

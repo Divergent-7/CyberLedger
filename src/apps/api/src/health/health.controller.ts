@@ -1,4 +1,5 @@
-import { Controller, Get, ServiceUnavailableException } from "@nestjs/common";
+import { Controller, Get, Logger, ServiceUnavailableException } from "@nestjs/common";
+import { SkipThrottle } from "@nestjs/throttler";
 import { sql } from "drizzle-orm";
 
 import { DatabaseService } from "../database/database.service.js";
@@ -11,7 +12,10 @@ interface HealthRow extends Record<string, unknown> {
 }
 
 @Controller("health")
+@SkipThrottle()
 export class HealthController {
+  private readonly logger = new Logger(HealthController.name);
+
   constructor(
     private readonly database: DatabaseService,
     private readonly redis: RedisService,
@@ -26,7 +30,8 @@ export class HealthController {
       );
       row = result.rows[0];
     } catch (error) {
-      console.error("Database health check failed:", error);
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Database health check failed: ${message}`);
       throw new ServiceUnavailableException({
         status: "error",
         message: "Database connection failed",

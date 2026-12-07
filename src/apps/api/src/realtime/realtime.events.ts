@@ -3,6 +3,7 @@ import type {
   IncidentRow,
   MitigationDeliveryRow,
   MitigationRow,
+  NormalizedLogRow,
 } from "../database/schema.js";
 
 export type RealtimeEvent =
@@ -31,6 +32,11 @@ export type RealtimeEvent =
       readonly hostname: string;
       readonly status: HostRow["status"];
       readonly lastSeenAt: string;
+    }
+  | {
+      readonly type: "logs:ingested";
+      readonly organizationId: string;
+      readonly logs: NormalizedLogRow[];
     };
 
 export interface AgentMitigateCommand {

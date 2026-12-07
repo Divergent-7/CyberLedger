@@ -1,6 +1,8 @@
+import * as Dialog from "@radix-ui/react-dialog";
+import { Check, Copy } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 
-import { API_URL } from "@/lib/api";
+import { API_URL, WWW_URL } from "@/lib/api";
 import type { ApiCreatedKey } from "@/lib/types";
 
 interface AddServerModalProps {
@@ -11,6 +13,8 @@ interface AddServerModalProps {
   onDone: () => void;
 }
 
+type TargetOs = "linux" | "windows";
+
 export const AddServerModal = memo(function AddServerModal({
   open,
   canCreateKey,
@@ -18,17 +22,15 @@ export const AddServerModal = memo(function AddServerModal({
   onClose,
   onDone,
 }: AddServerModalProps) {
-  const copyBtnRef = useRef<HTMLButtonElement>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const [targetOs, setTargetOs] = useState<TargetOs>("linux");
   const [copied, setCopied] = useState(false);
-  const [keyName, setKeyName] = useState("linux-edge-agent");
+  const [keyName, setKeyName] = useState("edge-agent");
   const [creating, setCreating] = useState(false);
   const [createdKey, setCreatedKey] = useState<string | null>(null);
 
   useEffect(() => {
-    if (open) {
-      copyBtnRef.current?.focus();
-    } else {
+    if (!open) {
       setCreatedKey(null);
       setCopied(false);
     }
@@ -42,13 +44,21 @@ export const AddServerModal = memo(function AddServerModal({
     };
   }, []);
 
-  if (!open) return null;
+  const isCustomApi = API_URL !== "https://api.cyberledger.dev";
+  const linuxApiUrlFlag = isCustomApi ? ` --api-url "${API_URL}"` : "";
+  const windowsApiUrlFlag = isCustomApi ? ` -ApiUrl "${API_URL}"` : "";
 
-  const displayKey = createdKey ?? "<YOUR_CL_LIVE_API_KEY>";
-  const sampleCommand = `curl -sS -X POST "${API_URL}/api/v1/ingest" -H "x-api-key: ${displayKey}" -H "Content-Type: application/json" -d '{"hostname":"$(hostname)","source_layer":"linux_auth","events":["Failed password for root from 203.0.113.45 port 54321 ssh2"]}'`;
+  const installCommand =
+    targetOs === "linux"
+      ? createdKey
+        ? `curl -sSL "${WWW_URL}/install.sh" | sudo bash -s -- --key "${createdKey}"${linuxApiUrlFlag}`
+        : `curl -sSL "${WWW_URL}/install.sh" | sudo bash && sudo cyberledger auth${linuxApiUrlFlag}`
+      : createdKey
+        ? `& ([scriptblock]::Create((irm "${WWW_URL}/install.ps1"))) -Key "${createdKey}"${windowsApiUrlFlag}`
+        : `irm "${WWW_URL}/install.ps1" | iex; cyberledger auth${linuxApiUrlFlag}`;
 
   const handleCopy = async () => {
-    await navigator.clipboard?.writeText(sampleCommand).catch(() => null);
+    await navigator.clipboard?.writeText(installCommand).catch(() => null);
     setCopied(true);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
@@ -71,91 +81,148 @@ export const AddServerModal = memo(function AddServerModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="modalTitle"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+    <Dialog.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-[2px]"
     >
-      <div className="border-line-strong bg-panel w-full max-w-[580px] rounded-lg border p-6 shadow-2xl">
-        <h2 id="modalTitle" className="text-ink text-[16px] font-semibold tracking-[-0.02em]">
-          Connect a Linux server
-        </h2>
-        <p className="text-ink-secondary mt-1.5 text-[13px] leading-[1.55]">
-          Point Fluent Bit at <code className="font-mono text-[12px]">{API_URL}/api/v1/ingest</code>{" "}
-          and connect the outbound SOAR agent to{" "}
-          <code className="font-mono text-[12px]">/agent</code> using an organization API key.
-        </p>
-
-        {canCreateKey ? (
-          <div className="border-line bg-well/60 mt-4 rounded-md border p-3">
-            <label
-              htmlFor="modalKeyName"
-              className="text-ink-secondary block text-[11.5px] font-medium"
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px]" />
+        <Dialog.Content className="border-line-strong bg-panel fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-[580px] -translate-x-1/2 -translate-y-1/2 rounded-lg border p-6 shadow-2xl focus:outline-none">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Dialog.Title className="text-ink text-[16px] font-semibold tracking-[-0.02em]">
+              Connect a host
+            </Dialog.Title>
+            <div
+              role="tablist"
+              aria-label="Target operating system"
+              className="border-line bg-well inline-flex rounded-md border p-0.5"
             >
-              Generate a dedicated host API key (shown once)
-            </label>
-            <div className="mt-2 flex items-center gap-2">
-              <input
-                id="modalKeyName"
-                type="text"
-                value={keyName}
-                onChange={(e) => setKeyName(e.target.value)}
-                placeholder="prod-edge-01"
-                className="border-line bg-canvas text-ink placeholder:text-ink-muted focus:border-line-strong h-8 flex-1 rounded border px-2.5 font-mono text-[12px] focus:outline-none"
-              />
+              {(
+                [
+                  { id: "linux", label: "Linux" },
+                  { id: "windows", label: "Windows" },
+                ] as const
+              ).map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={targetOs === option.id}
+                  onClick={() => {
+                    setTargetOs(option.id);
+                    setCopied(false);
+                  }}
+                  className={`cursor-pointer rounded px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                    targetOs === option.id
+                      ? "bg-surface text-ink shadow-xs"
+                      : "text-ink-muted hover:text-ink"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <Dialog.Description className="text-ink-secondary mt-1.5 text-[13px] leading-[1.55]">
+            {targetOs === "linux" ? (
+              <>
+                Run the installer on Ubuntu or Debian to set up the{" "}
+                <code className="font-mono text-[12px]">cyberledger</code> CLI, systemd SOAR agent,
+                and Fluent Bit templates, then approve the host in your browser.
+              </>
+            ) : (
+              <>
+                Run in an <strong>Administrator PowerShell</strong> window on Windows 10/11 or
+                Server 2019+ to install the{" "}
+                <code className="font-mono text-[12px]">cyberledger</code> CLI, Windows Defender
+                Firewall SOAR agent, and Fluent Bit Event Log collectors.
+              </>
+            )}
+          </Dialog.Description>
+
+          <div className="border-line bg-well mt-4 flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
+            <code className="text-ink-soft overflow-x-auto font-mono text-[11.5px] whitespace-nowrap">
+              <span className="text-accent mr-1.5 select-none">
+                {targetOs === "linux" ? "$" : "PS>"}
+              </span>
+              {installCommand}
+            </code>
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className="border-line bg-surface text-ink hover:border-line-hover hover:bg-surface-hover inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded border px-2.5 py-1 text-[12px] font-medium transition-colors"
+            >
+              {copied ? (
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{copied ? "Copied" : "Copy"}</span>
+            </button>
+          </div>
+
+          {canCreateKey ? (
+            <div className="border-line bg-well/60 mt-4 rounded-md border p-3">
+              <label
+                htmlFor="modalKeyName"
+                className="text-ink-secondary block text-[11.5px] font-medium"
+              >
+                Headless / CI mode: generate a dedicated host API key (shown once)
+              </label>
+              <div className="mt-2 flex items-center gap-2">
+                <input
+                  id="modalKeyName"
+                  type="text"
+                  value={keyName}
+                  onChange={(e) => setKeyName(e.target.value)}
+                  placeholder="prod-edge-01"
+                  className="border-line bg-canvas text-ink placeholder:text-ink-muted focus:border-line-strong h-8 flex-1 rounded border px-2.5 font-mono text-[12px] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleMintKey()}
+                  disabled={creating || !keyName.trim()}
+                  className="bg-ink text-canvas h-8 shrink-0 cursor-pointer rounded px-3 text-[12px] font-medium transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {creating ? "Generating..." : "Generate key"}
+                </button>
+              </div>
+              {createdKey ? (
+                <p className="text-safe mt-2 font-mono text-[11px]">
+                  Key created and inserted into the command above — copy it now; it will not be
+                  shown again.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <p className="text-ink-muted mt-2.5 text-[11.5px]">
+            After install, run <code className="font-mono">cyberledger status</code> or{" "}
+            <code className="font-mono">cyberledger test</code> on the host to verify connectivity.
+          </p>
+
+          <div className="mt-5 flex items-center justify-end gap-2">
+            <Dialog.Close asChild>
               <button
                 type="button"
-                onClick={() => void handleMintKey()}
-                disabled={creating || !keyName.trim()}
-                className="bg-ink text-canvas h-8 shrink-0 cursor-pointer rounded px-3 text-[12px] font-medium transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="border-line bg-surface text-ink hover:border-line-hover hover:bg-surface-hover h-8 cursor-pointer rounded-md border px-3 text-[12.5px] font-medium transition-colors"
               >
-                {creating ? "Generating..." : "Generate key"}
+                Close
               </button>
-            </div>
-            {createdKey ? (
-              <p className="text-safe mt-2 font-mono text-[11px]">
-                Key created and inserted below — copy it now; it will not be shown again.
-              </p>
-            ) : null}
+            </Dialog.Close>
+            <button
+              type="button"
+              onClick={onDone}
+              className="bg-ink text-canvas h-8 cursor-pointer rounded-md px-3.5 text-[12.5px] font-medium transition-opacity hover:opacity-90"
+            >
+              Refresh fleet
+            </button>
           </div>
-        ) : null}
-
-        <div className="border-line bg-well mt-4 flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
-          <code className="text-ink-soft overflow-x-auto font-mono text-[11.5px] whitespace-nowrap">
-            <span className="text-accent mr-1.5 select-none">$</span>
-            {sampleCommand}
-          </code>
-          <button
-            ref={copyBtnRef}
-            type="button"
-            onClick={() => void handleCopy()}
-            className="border-line bg-surface text-ink hover:border-line-hover hover:bg-surface-hover shrink-0 cursor-pointer rounded border px-2.5 py-1 text-[12px] font-medium transition-colors"
-          >
-            {copied ? "Copied" : "Copy"}
-          </button>
-        </div>
-
-        <div className="mt-5 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="border-line bg-surface text-ink hover:border-line-hover hover:bg-surface-hover h-8 cursor-pointer rounded-md border px-3 text-[12.5px] font-medium transition-colors"
-          >
-            Close
-          </button>
-          <button
-            type="button"
-            onClick={onDone}
-            className="bg-ink text-canvas h-8 cursor-pointer rounded-md px-3.5 text-[12.5px] font-medium transition-opacity hover:opacity-90"
-          >
-            Refresh fleet
-          </button>
-        </div>
-      </div>
-    </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 });

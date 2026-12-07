@@ -1,6 +1,6 @@
 import type { Server as HttpServer } from "node:http";
-import { isIP } from "node:net";
 
+import { IpSchema } from "@cyberledger/contracts";
 import {
   Injectable,
   Logger,
@@ -31,12 +31,7 @@ const BEARER_PATTERN = /^Bearer\s+(\S+)$/i;
 const AgentHandshakeSchema = z.object({
   hostname: z.string().trim().min(1).max(255),
   hostKey: z.string().trim().min(1).max(255).optional(),
-  hostIp: z
-    .string()
-    .trim()
-    .refine((value) => isIP(value) !== 0, "Invalid host IP")
-    .nullable()
-    .optional(),
+  hostIp: IpSchema.nullable().optional(),
   osInfo: z.string().trim().max(255).nullable().optional(),
   agentVersion: z.string().trim().max(120).nullable().optional(),
 });
@@ -338,6 +333,12 @@ export class RealtimeGatewayService implements OnApplicationBootstrap, OnModuleD
           hostname: event.hostname,
           status: event.status,
           lastSeenAt: event.lastSeenAt,
+        });
+        return;
+
+      case "logs:ingested":
+        this.dashboardNs?.to(room).emit("logs:ingested", {
+          logs: event.logs,
         });
         return;
 

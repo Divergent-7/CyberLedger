@@ -61,10 +61,12 @@ function createAllowlistsHarness(
 }
 
 describe("normalizeCidrInput", () => {
-  it("normalizes bare IPv4/IPv6 addresses and validates CIDR prefix bounds", () => {
+  it("normalizes bare IPv4/IPv6 addresses, canonicalizes network host bits, and validates CIDR prefix bounds", () => {
     expect(normalizeCidrInput("203.0.113.10")).toBe("203.0.113.10/32");
     expect(normalizeCidrInput("2001:db8::1")).toBe("2001:db8::1/128");
     expect(normalizeCidrInput("10.0.0.0/8")).toBe("10.0.0.0/8");
+    expect(normalizeCidrInput("10.0.0.5/8")).toBe("10.0.0.0/8");
+    expect(normalizeCidrInput("2001:0db8::1/32")).toBe("2001:db8::/32");
     expect(normalizeCidrInput("2001:db8::/32")).toBe("2001:db8::/32");
     expect(normalizeCidrInput("10.0.0.0/33")).toBeNull();
     expect(normalizeCidrInput("not-an-ip/24")).toBeNull();

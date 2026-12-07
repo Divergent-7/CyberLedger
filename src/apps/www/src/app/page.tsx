@@ -16,12 +16,6 @@ export default async function HomePage() {
 
   return (
     <LandingAuthProvider initialUser={initialUser}>
-      <a
-        href="#main"
-        className="focus:bg-ink focus:text-canvas sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:px-3 focus:py-2 focus:text-sm focus:font-medium"
-      >
-        Skip to content
-      </a>
       <Navbar />
       <main id="main">
         <Hero />
