@@ -2,6 +2,7 @@
 
 import { LoginFormSchema, SignupFormSchema } from "@cyberledger/contracts";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { useQuery } from "@tanstack/react-query";
 import { Eye, EyeOff, Info } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -9,6 +10,7 @@ import { useForm } from "react-hook-form";
 
 import { CyberLedgerLogo } from "@/components/brand/CyberLedgerLogo";
 import { authClient } from "@/lib/auth/client";
+import { fetchMe, ME_QUERY_KEY } from "@/lib/auth/meQuery";
 import { DASHBOARD_URL } from "@/lib/config";
 
 export type AuthMode = "login" | "signup";
@@ -121,41 +123,19 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
 
   const passwordValue = watch("password");
 
+  const { data: sessionUser } = useQuery({
+    queryKey: ME_QUERY_KEY,
+    queryFn: ({ signal }) => fetchMe(signal),
+    initialData: null,
+    refetchOnMount: false,
+    refetchOnWindowFocus: "always",
+  });
+
   useEffect(() => {
-    let active = true;
-
-    const redirectIfAuthenticated = async () => {
-      if (redirectingToDashboardRef.current) return;
-      const res = await fetch("/api/me", {
-        credentials: "same-origin",
-        cache: "no-store",
-      }).catch(() => null);
-      if (!res || !active || redirectingToDashboardRef.current) return;
-      if (res.ok) {
-        window.location.replace("/");
-      }
-    };
-
-    const handlePageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        void redirectIfAuthenticated();
-      }
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        void redirectIfAuthenticated();
-      }
-    };
-
-    window.addEventListener("pageshow", handlePageShow);
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => {
-      active = false;
-      window.removeEventListener("pageshow", handlePageShow);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, []);
+    if (sessionUser && !redirectingToDashboardRef.current) {
+      window.location.replace("/");
+    }
+  }, [sessionUser]);
 
   const strength = isSignup ? getPasswordStrength(passwordValue) : null;
 
