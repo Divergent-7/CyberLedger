@@ -34,3 +34,10 @@ Thumbs.db
 docs/
 archive/
 .neon
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
