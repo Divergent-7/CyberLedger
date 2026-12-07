@@ -7,15 +7,10 @@ import { HowItWorks } from "@/components/landing/HowItWorks";
 import { LandingAuthProvider } from "@/components/landing/LandingAuthContext";
 import { Navbar } from "@/components/landing/Navbar";
 import { WorkbenchPreview } from "@/components/landing/WorkbenchPreview";
-import { getServerUser } from "@/lib/auth/session";
 
-export const dynamic = "force-dynamic";
-
-export default async function HomePage() {
-  const initialUser = await getServerUser();
-
+export default function HomePage() {
   return (
-    <LandingAuthProvider initialUser={initialUser}>
+    <LandingAuthProvider>
       <Navbar />
       <main id="main">
         <Hero />

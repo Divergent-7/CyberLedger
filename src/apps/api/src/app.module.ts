@@ -5,6 +5,7 @@ import { LoggerModule } from "nestjs-pino";
 
 import { AllowlistsModule } from "./allowlists/allowlists.module.js";
 import { ApiKeysModule } from "./api-keys/api-keys.module.js";
+import { AuthModule } from "./auth/auth.module.js";
 import { DatabaseModule } from "./database/database.module.js";
 import { DeviceAuthModule } from "./device-auth/device-auth.module.js";
 import { HealthController } from "./health/health.controller.js";
@@ -39,6 +40,7 @@ import { RedisThrottlerStorage } from "./throttler/redis-throttler.storage.js";
     }),
     DatabaseModule,
     RedisModule,
+    AuthModule,
     ThrottlerModule.forRootAsync({
       imports: [RedisModule],
       inject: [RedisService],

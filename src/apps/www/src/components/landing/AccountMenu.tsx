@@ -8,6 +8,7 @@ import { useState } from "react";
 import { useLandingAuth } from "@/components/landing/LandingAuthContext";
 import { authClient } from "@/lib/auth/client";
 import { type AuthUser, getUserDisplayName, getUserInitials } from "@/lib/auth/types";
+import { API_URL } from "@/lib/config";
 
 const MEMBER_SINCE_FORMATTER = new Intl.DateTimeFormat("en-US", {
   month: "short",
@@ -74,9 +75,9 @@ export function AccountMenu({ user }: { user: AuthUser }) {
     setErrorMessage(null);
 
     try {
-      const res = await fetch("/api/account", {
+      const res = await fetch(`${API_URL}/api/account`, {
         method: "DELETE",
-        credentials: "same-origin",
+        credentials: "include",
       });
 
       if (!res.ok) {

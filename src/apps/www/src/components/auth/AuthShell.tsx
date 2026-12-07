@@ -126,8 +126,7 @@ export function AuthShell({ mode }: { mode: AuthMode }) {
   const { data: sessionUser } = useQuery({
     queryKey: ME_QUERY_KEY,
     queryFn: ({ signal }) => fetchMe(signal),
-    initialData: null,
-    refetchOnMount: false,
+    refetchOnMount: true,
     refetchOnWindowFocus: "always",
   });
 
