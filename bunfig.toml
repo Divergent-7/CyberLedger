@@ -28,6 +28,69 @@ typeAware = true
 # General cleanliness
 "eslint/no-console" = ["warn", { allow = ["warn", "error"] }]
 
+# Repository invariants (migrated from scripts/check-invariants.ts)
+[[lint.overrides]]
+files = ["src/**/*.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-syntax" = ["error", {
+  selector = ':is(Property[key.name="tls"], AssignmentExpression[left.type="MemberExpression"][left.property.name="tls"], AssignmentExpression[left.type="Identifier"][left.name="tls"], VariableDeclarator[id.name="tls"]) > ObjectExpression > Property[key.name="servername"]',
+  message = "Pass REDIS_URL directly to new Redis(url, opts) in RedisService instead of hand-parsing TLS servername.",
+}]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/**/*.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-syntax" = [
+  "error",
+  {
+    selector = ':is(Property[key.name="tls"], AssignmentExpression[left.type="MemberExpression"][left.property.name="tls"], AssignmentExpression[left.type="Identifier"][left.name="tls"], VariableDeclarator[id.name="tls"]) > ObjectExpression > Property[key.name="servername"]',
+    message = "Pass REDIS_URL directly to new Redis(url, opts) in RedisService instead of hand-parsing TLS servername.",
+  },
+  {
+    selector = 'Decorator > CallExpression[callee.name="Inject"][arguments.0.type="Identifier"][arguments.0.name=/^[A-Z]/]',
+    message = "Inject the concrete class directly instead of using a single-implementation interface with @Inject(...).",
+  },
+  {
+    selector = ':is(CallExpression[callee.type="MemberExpression"][callee.object.name="z"][callee.property.name="uuid"], CallExpression[callee.type="MemberExpression"][callee.property.name="uuid"][callee.object.type="CallExpression"][callee.object.callee.type="MemberExpression"][callee.object.callee.object.name="z"][callee.object.callee.property.name="string"])',
+    message = "Import UuidSchema from src/apps/api/src/common/validation.ts instead of defining another UUID schema.",
+  },
+]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/common/validation.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-syntax" = [
+  "error",
+  {
+    selector = ':is(Property[key.name="tls"], AssignmentExpression[left.type="MemberExpression"][left.property.name="tls"], AssignmentExpression[left.type="Identifier"][left.name="tls"], VariableDeclarator[id.name="tls"]) > ObjectExpression > Property[key.name="servername"]',
+    message = "Pass REDIS_URL directly to new Redis(url, opts) in RedisService instead of hand-parsing TLS servername.",
+  },
+  {
+    selector = 'Decorator > CallExpression[callee.name="Inject"][arguments.0.type="Identifier"][arguments.0.name=/^[A-Z]/]',
+    message = "Inject the concrete class directly instead of using a single-implementation interface with @Inject(...).",
+  },
+]
+
+[[lint.overrides]]
+files = ["src/**/*.test.{ts,tsx}"]
+[lint.overrides.rules]
+"eslint/no-restricted-syntax" = "off"
+"eslint/no-restricted-properties" = ["error", {
+  object = "Bun",
+  property = "sleep",
+  message = "Synchronize on the real promise or flush microtasks instead of calling Bun.sleep() in unit tests.",
+}]
+
+[[lint.overrides]]
+files = ["src/apps/www/src/**/*.{ts,tsx}"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = ["error", {
+  paths = [{
+    name = "next/font/google",
+    message = 'Import fonts from the local "geist" package instead of "next/font/google".',
+  }],
+}]
+
 [fmt]
 printWidth = 100
 sortTailwindcss = true

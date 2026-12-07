@@ -18,9 +18,8 @@
     "lint": "bun lint",
     "fmt": "bun fmt",
     "fmt:check": "bun fmt --check",
-    "invariants": "bun scripts/check-invariants.ts",
     "test": "bun test",
-    "verify": "bun run fmt:check && bun run lint && bun run check && bun test && bun run --filter @cyberledger/api build && bun run invariants"
+    "verify": "bun run fmt:check && bun run lint && bun run check && bun test && bun run --filter @cyberledger/api build"
   },
   "dependencies": {
     "@neon/config": "^1.14.8",
