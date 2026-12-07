@@ -1,25 +1,12 @@
 import { UpdateSettingsBodySchema } from "@cyberledger/contracts";
-import {
-  Body,
-  Controller,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Patch,
-  Post,
-  UseGuards,
-} from "@nestjs/common";
+import { Body, Controller, Get, Patch, UseGuards } from "@nestjs/common";
 
 import { CurrentUser } from "../auth/auth.decorators.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { NeonAuthGuard } from "../auth/neon-auth.guard.js";
 import { parseOrThrowBadRequest } from "../common/validation.js";
 import type { OrganizationSettingsRow } from "../database/schema.js";
-import {
-  type OrganizationSettingsResponse,
-  type ResetTelemetryResponse,
-  SettingsService,
-} from "./settings.service.js";
+import { type OrganizationSettingsResponse, SettingsService } from "./settings.service.js";
 
 @Controller("api/v1/settings")
 @UseGuards(NeonAuthGuard)
@@ -45,11 +32,5 @@ export class SettingsController {
       noiseFilterRules: parsed.noise_filter_rules,
       customFieldMappings: parsed.custom_field_mappings,
     });
-  }
-
-  @Post("reset-telemetry")
-  @HttpCode(HttpStatus.OK)
-  async resetTelemetry(@CurrentUser() auth: VerifiedUserAuth): Promise<ResetTelemetryResponse> {
-    return this.settingsService.resetTelemetry(auth);
   }
 }

@@ -54,6 +54,420 @@ files = ["src/apps/api/src/**/*.ts"]
     selector = ':is(CallExpression[callee.type="MemberExpression"][callee.object.name="z"][callee.property.name="uuid"], CallExpression[callee.type="MemberExpression"][callee.property.name="uuid"][callee.object.type="CallExpression"][callee.object.callee.type="MemberExpression"][callee.object.callee.object.name="z"][callee.object.callee.property.name="string"])',
     message = "Import UuidSchema from src/apps/api/src/common/validation.ts instead of defining another UUID schema.",
   },
+  {
+    selector = ':is(Literal[value=/^ip_profile:/], TemplateElement[value.raw=/^ip_profile:/])',
+    message = "Access the ip_profile:* Redis keyspace only through IpProfileService.",
+  },
+  {
+    selector = ':is(Literal[value=/^apikey:/], TemplateElement[value.raw=/^apikey:/])',
+    message = "Access the apikey:* Redis keyspace only through RedisApiKeyCache.",
+  },
+  {
+    selector = ':is(Literal[value=/^device_pair:/], TemplateElement[value.raw=/^device_pair:/])',
+    message = "Access the device_pair:* Redis keyspace only through DeviceAuthService.",
+  },
+  {
+    selector = ':is(Literal[value=/^throttle:/], TemplateElement[value.raw=/^throttle:/])',
+    message = "Access the throttle:* Redis keyspace only through RedisThrottlerStorage.",
+  },
+  {
+    selector = 'TemplateElement[value.raw=/\bneon_auth\./]',
+    message = "Query neon_auth.* tables only through OrgMembershipService.",
+  },
+]
+"eslint/no-restricted-imports" = ["error", {
+  patterns = [{
+    regex = "(^|/)database/schema(\\.js)?$",
+    importNames = [
+      "allowlists",
+      "apiKeys",
+      "hosts",
+      "incidents",
+      "mitigationDeliveries",
+      "mitigations",
+      "normalizedLogs",
+      "organizationSettings",
+    ],
+    allowTypeImports = true,
+    message = "Import Drizzle table definitions only inside their owning domain service (AllowlistsService, ApiKeysService, HostsService, IncidentsService, LogsService, MitigationsService, or SettingsService).",
+  }],
+}]
+
+# Domain table ownership: each owning service may import only its own Drizzle table(s)
+[[lint.overrides]]
+files = ["src/apps/api/src/allowlists/allowlists.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = ["error", {
+  patterns = [{
+    regex = "(^|/)database/schema(\\.js)?$",
+    importNames = [
+      "apiKeys",
+      "hosts",
+      "incidents",
+      "mitigationDeliveries",
+      "mitigations",
+      "normalizedLogs",
+      "organizationSettings",
+    ],
+    allowTypeImports = true,
+    message = "AllowlistsService owns only the allowlists table; route other tables through their owning services.",
+  }],
+}]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/api-keys/api-keys.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = ["error", {
+  patterns = [{
+    regex = "(^|/)database/schema(\\.js)?$",
+    importNames = [
+      "allowlists",
+      "hosts",
+      "incidents",
+      "mitigationDeliveries",
+      "mitigations",
+      "normalizedLogs",
+      "organizationSettings",
+    ],
+    allowTypeImports = true,
+    message = "ApiKeysService owns only the api_keys table; route other tables through their owning services.",
+  }],
+}]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/hosts/hosts.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = ["error", {
+  patterns = [{
+    regex = "(^|/)database/schema(\\.js)?$",
+    importNames = [
+      "allowlists",
+      "apiKeys",
+      "incidents",
+      "mitigationDeliveries",
+      "mitigations",
+      "normalizedLogs",
+      "organizationSettings",
+    ],
+    allowTypeImports = true,
+    message = "HostsService owns only the hosts table; route other tables through their owning services.",
+  }],
+}]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/incidents/incidents.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = ["error", {
+  patterns = [{
+    regex = "(^|/)database/schema(\\.js)?$",
+    importNames = [
+      "allowlists",
+      "apiKeys",
+      "hosts",
+      "mitigationDeliveries",
+      "mitigations",
+      "normalizedLogs",
+      "organizationSettings",
+    ],
+    allowTypeImports = true,
+    message = "IncidentsService owns only the incidents table; route other tables through their owning services.",
+  }],
+}]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/logs/logs.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = ["error", {
+  patterns = [{
+    regex = "(^|/)database/schema(\\.js)?$",
+    importNames = [
+      "allowlists",
+      "apiKeys",
+      "hosts",
+      "incidents",
+      "mitigationDeliveries",
+      "mitigations",
+      "organizationSettings",
+    ],
+    allowTypeImports = true,
+    message = "LogsService owns only the normalized_logs table; route other tables through their owning services.",
+  }],
+}]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/settings/settings.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = ["error", {
+  patterns = [{
+    regex = "(^|/)database/schema(\\.js)?$",
+    importNames = [
+      "allowlists",
+      "apiKeys",
+      "hosts",
+      "incidents",
+      "mitigationDeliveries",
+      "mitigations",
+      "normalizedLogs",
+    ],
+    allowTypeImports = true,
+    message = "SettingsService owns only the organization_settings table; route other tables through their owning services.",
+  }],
+}]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/soar/mitigations.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = ["error", {
+  patterns = [{
+    regex = "(^|/)database/schema(\\.js)?$",
+    importNames = [
+      "allowlists",
+      "apiKeys",
+      "hosts",
+      "incidents",
+      "normalizedLogs",
+      "organizationSettings",
+    ],
+    allowTypeImports = true,
+    message = "MitigationsService owns only mitigations and mitigation_deliveries; route other tables through their owning services.",
+  }],
+}]
+
+# Domain controllers must delegate storage to services rather than injecting DatabaseService directly
+[[lint.overrides]]
+files = ["src/apps/api/src/**/*.controller.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = ["error", {
+  patterns = [
+    {
+      regex = "(^|/)database/schema(\\.js)?$",
+      importNames = [
+        "allowlists",
+        "apiKeys",
+        "hosts",
+        "incidents",
+        "mitigationDeliveries",
+        "mitigations",
+        "normalizedLogs",
+        "organizationSettings",
+      ],
+      allowTypeImports = true,
+      message = "Controllers must not import Drizzle tables directly; delegate to the owning domain service.",
+    },
+    {
+      regex = "(^|/)database/database\\.service(\\.js)?$",
+      importNames = ["DatabaseService"],
+      allowTypeImports = true,
+      message = "Controllers must not inject DatabaseService directly; delegate to a domain service.",
+    },
+  ],
+}]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/health/health.controller.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = "off"
+
+[[lint.overrides]]
+files = ["src/apps/api/src/database/database.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = "off"
+
+# Redis keyspace & neon_auth.* ownership allowlists
+[[lint.overrides]]
+files = ["src/apps/api/src/correlation/ip-profile.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-syntax" = [
+  "error",
+  {
+    selector = ':is(Property[key.name="tls"], AssignmentExpression[left.type="MemberExpression"][left.property.name="tls"], AssignmentExpression[left.type="Identifier"][left.name="tls"], VariableDeclarator[id.name="tls"]) > ObjectExpression > Property[key.name="servername"]',
+    message = "Pass REDIS_URL directly to new Redis(url, opts) in RedisService instead of hand-parsing TLS servername.",
+  },
+  {
+    selector = 'Decorator > CallExpression[callee.name="Inject"][arguments.0.type="Identifier"][arguments.0.name=/^[A-Z]/]',
+    message = "Inject the concrete class directly instead of using a single-implementation interface with @Inject(...).",
+  },
+  {
+    selector = ':is(CallExpression[callee.type="MemberExpression"][callee.object.name="z"][callee.property.name="uuid"], CallExpression[callee.type="MemberExpression"][callee.property.name="uuid"][callee.object.type="CallExpression"][callee.object.callee.type="MemberExpression"][callee.object.callee.object.name="z"][callee.object.callee.property.name="string"])',
+    message = "Import UuidSchema from src/apps/api/src/common/validation.ts instead of defining another UUID schema.",
+  },
+  {
+    selector = ':is(Literal[value=/^apikey:/], TemplateElement[value.raw=/^apikey:/])',
+    message = "Access the apikey:* Redis keyspace only through RedisApiKeyCache.",
+  },
+  {
+    selector = ':is(Literal[value=/^device_pair:/], TemplateElement[value.raw=/^device_pair:/])',
+    message = "Access the device_pair:* Redis keyspace only through DeviceAuthService.",
+  },
+  {
+    selector = ':is(Literal[value=/^throttle:/], TemplateElement[value.raw=/^throttle:/])',
+    message = "Access the throttle:* Redis keyspace only through RedisThrottlerStorage.",
+  },
+  {
+    selector = 'TemplateElement[value.raw=/\bneon_auth\./]',
+    message = "Query neon_auth.* tables only through OrgMembershipService.",
+  },
+]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/auth/redis-api-key.cache.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-syntax" = [
+  "error",
+  {
+    selector = ':is(Property[key.name="tls"], AssignmentExpression[left.type="MemberExpression"][left.property.name="tls"], AssignmentExpression[left.type="Identifier"][left.name="tls"], VariableDeclarator[id.name="tls"]) > ObjectExpression > Property[key.name="servername"]',
+    message = "Pass REDIS_URL directly to new Redis(url, opts) in RedisService instead of hand-parsing TLS servername.",
+  },
+  {
+    selector = 'Decorator > CallExpression[callee.name="Inject"][arguments.0.type="Identifier"][arguments.0.name=/^[A-Z]/]',
+    message = "Inject the concrete class directly instead of using a single-implementation interface with @Inject(...).",
+  },
+  {
+    selector = ':is(CallExpression[callee.type="MemberExpression"][callee.object.name="z"][callee.property.name="uuid"], CallExpression[callee.type="MemberExpression"][callee.property.name="uuid"][callee.object.type="CallExpression"][callee.object.callee.type="MemberExpression"][callee.object.callee.object.name="z"][callee.object.callee.property.name="string"])',
+    message = "Import UuidSchema from src/apps/api/src/common/validation.ts instead of defining another UUID schema.",
+  },
+  {
+    selector = ':is(Literal[value=/^ip_profile:/], TemplateElement[value.raw=/^ip_profile:/])',
+    message = "Access the ip_profile:* Redis keyspace only through IpProfileService.",
+  },
+  {
+    selector = ':is(Literal[value=/^device_pair:/], TemplateElement[value.raw=/^device_pair:/])',
+    message = "Access the device_pair:* Redis keyspace only through DeviceAuthService.",
+  },
+  {
+    selector = ':is(Literal[value=/^throttle:/], TemplateElement[value.raw=/^throttle:/])',
+    message = "Access the throttle:* Redis keyspace only through RedisThrottlerStorage.",
+  },
+  {
+    selector = 'TemplateElement[value.raw=/\bneon_auth\./]',
+    message = "Query neon_auth.* tables only through OrgMembershipService.",
+  },
+]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/device-auth/device-auth.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-syntax" = [
+  "error",
+  {
+    selector = ':is(Property[key.name="tls"], AssignmentExpression[left.type="MemberExpression"][left.property.name="tls"], AssignmentExpression[left.type="Identifier"][left.name="tls"], VariableDeclarator[id.name="tls"]) > ObjectExpression > Property[key.name="servername"]',
+    message = "Pass REDIS_URL directly to new Redis(url, opts) in RedisService instead of hand-parsing TLS servername.",
+  },
+  {
+    selector = 'Decorator > CallExpression[callee.name="Inject"][arguments.0.type="Identifier"][arguments.0.name=/^[A-Z]/]',
+    message = "Inject the concrete class directly instead of using a single-implementation interface with @Inject(...).",
+  },
+  {
+    selector = ':is(CallExpression[callee.type="MemberExpression"][callee.object.name="z"][callee.property.name="uuid"], CallExpression[callee.type="MemberExpression"][callee.property.name="uuid"][callee.object.type="CallExpression"][callee.object.callee.type="MemberExpression"][callee.object.callee.object.name="z"][callee.object.callee.property.name="string"])',
+    message = "Import UuidSchema from src/apps/api/src/common/validation.ts instead of defining another UUID schema.",
+  },
+  {
+    selector = ':is(Literal[value=/^ip_profile:/], TemplateElement[value.raw=/^ip_profile:/])',
+    message = "Access the ip_profile:* Redis keyspace only through IpProfileService.",
+  },
+  {
+    selector = ':is(Literal[value=/^apikey:/], TemplateElement[value.raw=/^apikey:/])',
+    message = "Access the apikey:* Redis keyspace only through RedisApiKeyCache.",
+  },
+  {
+    selector = ':is(Literal[value=/^throttle:/], TemplateElement[value.raw=/^throttle:/])',
+    message = "Access the throttle:* Redis keyspace only through RedisThrottlerStorage.",
+  },
+  {
+    selector = 'TemplateElement[value.raw=/\bneon_auth\./]',
+    message = "Query neon_auth.* tables only through OrgMembershipService.",
+  },
+]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/throttler/redis-throttler.storage.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-syntax" = [
+  "error",
+  {
+    selector = ':is(Property[key.name="tls"], AssignmentExpression[left.type="MemberExpression"][left.property.name="tls"], AssignmentExpression[left.type="Identifier"][left.name="tls"], VariableDeclarator[id.name="tls"]) > ObjectExpression > Property[key.name="servername"]',
+    message = "Pass REDIS_URL directly to new Redis(url, opts) in RedisService instead of hand-parsing TLS servername.",
+  },
+  {
+    selector = 'Decorator > CallExpression[callee.name="Inject"][arguments.0.type="Identifier"][arguments.0.name=/^[A-Z]/]',
+    message = "Inject the concrete class directly instead of using a single-implementation interface with @Inject(...).",
+  },
+  {
+    selector = ':is(CallExpression[callee.type="MemberExpression"][callee.object.name="z"][callee.property.name="uuid"], CallExpression[callee.type="MemberExpression"][callee.property.name="uuid"][callee.object.type="CallExpression"][callee.object.callee.type="MemberExpression"][callee.object.callee.object.name="z"][callee.object.callee.property.name="string"])',
+    message = "Import UuidSchema from src/apps/api/src/common/validation.ts instead of defining another UUID schema.",
+  },
+  {
+    selector = ':is(Literal[value=/^ip_profile:/], TemplateElement[value.raw=/^ip_profile:/])',
+    message = "Access the ip_profile:* Redis keyspace only through IpProfileService.",
+  },
+  {
+    selector = ':is(Literal[value=/^apikey:/], TemplateElement[value.raw=/^apikey:/])',
+    message = "Access the apikey:* Redis keyspace only through RedisApiKeyCache.",
+  },
+  {
+    selector = ':is(Literal[value=/^device_pair:/], TemplateElement[value.raw=/^device_pair:/])',
+    message = "Access the device_pair:* Redis keyspace only through DeviceAuthService.",
+  },
+  {
+    selector = 'TemplateElement[value.raw=/\bneon_auth\./]',
+    message = "Query neon_auth.* tables only through OrgMembershipService.",
+  },
+]
+
+[[lint.overrides]]
+files = ["src/apps/api/src/auth/org-membership.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-syntax" = [
+  "error",
+  {
+    selector = ':is(Property[key.name="tls"], AssignmentExpression[left.type="MemberExpression"][left.property.name="tls"], AssignmentExpression[left.type="Identifier"][left.name="tls"], VariableDeclarator[id.name="tls"]) > ObjectExpression > Property[key.name="servername"]',
+    message = "Pass REDIS_URL directly to new Redis(url, opts) in RedisService instead of hand-parsing TLS servername.",
+  },
+  {
+    selector = 'Decorator > CallExpression[callee.name="Inject"][arguments.0.type="Identifier"][arguments.0.name=/^[A-Z]/]',
+    message = "Inject the concrete class directly instead of using a single-implementation interface with @Inject(...).",
+  },
+  {
+    selector = ':is(CallExpression[callee.type="MemberExpression"][callee.object.name="z"][callee.property.name="uuid"], CallExpression[callee.type="MemberExpression"][callee.property.name="uuid"][callee.object.type="CallExpression"][callee.object.callee.type="MemberExpression"][callee.object.callee.object.name="z"][callee.object.callee.property.name="string"])',
+    message = "Import UuidSchema from src/apps/api/src/common/validation.ts instead of defining another UUID schema.",
+  },
+  {
+    selector = ':is(Literal[value=/^ip_profile:/], TemplateElement[value.raw=/^ip_profile:/])',
+    message = "Access the ip_profile:* Redis keyspace only through IpProfileService.",
+  },
+  {
+    selector = ':is(Literal[value=/^apikey:/], TemplateElement[value.raw=/^apikey:/])',
+    message = "Access the apikey:* Redis keyspace only through RedisApiKeyCache.",
+  },
+  {
+    selector = ':is(Literal[value=/^device_pair:/], TemplateElement[value.raw=/^device_pair:/])',
+    message = "Access the device_pair:* Redis keyspace only through DeviceAuthService.",
+  },
+  {
+    selector = ':is(Literal[value=/^throttle:/], TemplateElement[value.raw=/^throttle:/])',
+    message = "Access the throttle:* Redis keyspace only through RedisThrottlerStorage.",
+  },
+]
+
+# Standalone CLI script (runs outside NestJS DI)
+[[lint.overrides]]
+files = ["src/apps/api/src/scripts/create-api-key.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = "off"
+"eslint/no-restricted-syntax" = [
+  "error",
+  {
+    selector = ':is(Property[key.name="tls"], AssignmentExpression[left.type="MemberExpression"][left.property.name="tls"], AssignmentExpression[left.type="Identifier"][left.name="tls"], VariableDeclarator[id.name="tls"]) > ObjectExpression > Property[key.name="servername"]',
+    message = "Pass REDIS_URL directly to new Redis(url, opts) in RedisService instead of hand-parsing TLS servername.",
+  },
+  {
+    selector = 'Decorator > CallExpression[callee.name="Inject"][arguments.0.type="Identifier"][arguments.0.name=/^[A-Z]/]',
+    message = "Inject the concrete class directly instead of using a single-implementation interface with @Inject(...).",
+  },
+  {
+    selector = ':is(CallExpression[callee.type="MemberExpression"][callee.object.name="z"][callee.property.name="uuid"], CallExpression[callee.type="MemberExpression"][callee.property.name="uuid"][callee.object.type="CallExpression"][callee.object.callee.type="MemberExpression"][callee.object.callee.object.name="z"][callee.object.callee.property.name="string"])',
+    message = "Import UuidSchema from src/apps/api/src/common/validation.ts instead of defining another UUID schema.",
+  },
 ]
 
 [[lint.overrides]]
@@ -74,6 +488,7 @@ files = ["src/apps/api/src/common/validation.ts"]
 [[lint.overrides]]
 files = ["src/**/*.test.{ts,tsx}"]
 [lint.overrides.rules]
+"eslint/no-restricted-imports" = "off"
 "eslint/no-restricted-syntax" = "off"
 "eslint/no-restricted-properties" = ["error", {
   object = "Bun",

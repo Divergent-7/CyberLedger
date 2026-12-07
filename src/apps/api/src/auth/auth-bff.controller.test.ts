@@ -5,6 +5,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import type { DatabaseService } from "../database/database.service.js";
 import { AuthBffController } from "./auth-bff.controller.js";
 import type { NeonAuthProxyService } from "./neon-auth-proxy.service.js";
+import { OrgMembershipService } from "./org-membership.service.js";
 
 const USER_ID = "11111111-1111-4111-8111-111111111111";
 const ORG_ID = "22222222-2222-4222-8222-222222222222";
@@ -101,7 +102,8 @@ function createController(auth: ReturnType<typeof createAuth>, executed: unknown
     },
   } as unknown as DatabaseService;
 
-  return new AuthBffController(proxy, database);
+  const orgMembership = new OrgMembershipService(database);
+  return new AuthBffController(proxy, orgMembership);
 }
 
 const SESSION: FakeSession = {

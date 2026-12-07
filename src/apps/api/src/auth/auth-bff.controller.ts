@@ -1,11 +1,10 @@
 import { CreateOrganizationSchema, type UserOrganization } from "@cyberledger/contracts";
 import { serializeSetCookie } from "@neon/auth/server";
 import { All, Body, Controller, Delete, Get, Header, Logger, Post, Req, Res } from "@nestjs/common";
-import { sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
-import { DatabaseService } from "../database/database.service.js";
 import { appendSetCookie, NeonAuthProxyService } from "./neon-auth-proxy.service.js";
+import { OrgMembershipService } from "./org-membership.service.js";
 
 interface NeonAuthPluginExtensions {
   token: () => Promise<{ data: { token?: string } | null; error: { message?: string } | null }>;
@@ -19,13 +18,6 @@ interface NeonAuthPluginExtensions {
       error: { message?: string } | null;
     }>;
   };
-}
-
-interface OrganizationRow extends Record<string, unknown> {
-  id: string;
-  name: string;
-  slug: string;
-  role: string;
 }
 
 function readHeaderValue(value: string | string[] | undefined): string | null {
@@ -56,7 +48,7 @@ export class AuthBffController {
 
   constructor(
     private readonly neonAuthProxy: NeonAuthProxyService,
-    private readonly database: DatabaseService,
+    private readonly orgMembership: OrgMembershipService,
   ) {}
 
   @All("api/auth/*")
@@ -192,9 +184,7 @@ export class AuthBffController {
         return { error: "Unauthorized" };
       }
 
-      await this.database.db.execute(
-        sql`DELETE FROM neon_auth."user" WHERE id = ${session.user.id}`,
-      );
+      await this.orgMembership.deleteUser(session.user.id);
       await auth.signOut().catch(() => undefined);
 
       const isHttps =
@@ -236,19 +226,7 @@ export class AuthBffController {
 
   private async listUserOrganizations(userId: string): Promise<UserOrganization[]> {
     try {
-      const result = await this.database.db.execute<OrganizationRow>(
-        sql`SELECT o.id, o.name, o.slug, m.role
-            FROM neon_auth.member m
-            INNER JOIN neon_auth.organization o ON o.id = m."organizationId"
-            WHERE m."userId" = ${userId}
-            ORDER BY o."createdAt" ASC`,
-      );
-      return result.rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        slug: row.slug,
-        role: row.role,
-      }));
+      return await this.orgMembership.listUserOrganizations(userId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Failed to load user organizations: ${message}`);

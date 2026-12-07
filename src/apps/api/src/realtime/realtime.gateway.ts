@@ -9,15 +9,14 @@ import {
   Optional,
 } from "@nestjs/common";
 import { HttpAdapterHost } from "@nestjs/core";
-import { and, eq, sql } from "drizzle-orm";
 import { type Namespace, Server, type Socket } from "socket.io";
 import { z } from "zod";
 
 import { ApiKeyGuard } from "../auth/api-key.guard.js";
 import { extractSingleHeader, type VerifiedUserAuth } from "../auth/auth.types.js";
 import { NeonAuthGuard } from "../auth/neon-auth.guard.js";
-import { DatabaseService } from "../database/database.service.js";
-import { hosts, type MitigationRow } from "../database/schema.js";
+import type { MitigationRow } from "../database/schema.js";
+import { HostsService } from "../hosts/hosts.service.js";
 import { MitigationsService } from "../soar/mitigations.service.js";
 import { RealtimeBusService } from "./realtime-bus.service.js";
 import { type RealtimeEvent, toAgentMitigateCommand } from "./realtime.events.js";
@@ -87,7 +86,7 @@ export class RealtimeGatewayService implements OnApplicationBootstrap, OnModuleD
   constructor(
     private readonly neonAuthGuard: NeonAuthGuard,
     private readonly apiKeyGuard: ApiKeyGuard,
-    private readonly database: DatabaseService,
+    private readonly hosts: HostsService,
     private readonly mitigations: MitigationsService,
     private readonly realtimeBus: RealtimeBusService,
     @Optional() private readonly httpAdapterHost?: HttpAdapterHost,
@@ -271,43 +270,20 @@ export class RealtimeGatewayService implements OnApplicationBootstrap, OnModuleD
       throw new Error("Invalid agent handshake metadata: hostname is required");
     }
 
-    const hostname = parsedHandshake.data.hostname;
-    const hostKey = (parsedHandshake.data.hostKey ?? hostname).toLowerCase();
-
-    const [host] = await this.database.db
-      .insert(hosts)
-      .values({
-        organizationId: verifiedKey.organizationId,
-        hostKey,
-        hostname,
-        ipAddress: parsedHandshake.data.hostIp ?? null,
-        osInfo: parsedHandshake.data.osInfo ?? null,
-        agentVersion: parsedHandshake.data.agentVersion ?? null,
-        status: "online",
-        lastSeenAt: sql`NOW()`,
-      })
-      .onConflictDoUpdate({
-        target: [hosts.organizationId, hosts.hostKey],
-        set: {
-          hostname: sql`EXCLUDED.hostname`,
-          ipAddress: sql`COALESCE(EXCLUDED.ip_address, ${hosts.ipAddress})`,
-          osInfo: sql`COALESCE(EXCLUDED.os_info, ${hosts.osInfo})`,
-          agentVersion: sql`COALESCE(EXCLUDED.agent_version, ${hosts.agentVersion})`,
-          status: "online",
-          lastSeenAt: sql`NOW()`,
-        },
-      })
-      .returning({ id: hosts.id });
-
-    if (!host) {
-      throw new Error(`Failed to register host "${hostKey}"`);
-    }
+    const host = await this.hosts.registerAgentOnline({
+      organizationId: verifiedKey.organizationId,
+      hostKey: parsedHandshake.data.hostKey,
+      hostname: parsedHandshake.data.hostname,
+      ipAddress: parsedHandshake.data.hostIp ?? null,
+      osInfo: parsedHandshake.data.osInfo ?? null,
+      agentVersion: parsedHandshake.data.agentVersion ?? null,
+    });
 
     return {
       organizationId: verifiedKey.organizationId,
       hostId: host.id,
-      hostKey,
-      hostname,
+      hostKey: host.hostKey,
+      hostname: host.hostname,
     };
   }
 
@@ -434,10 +410,7 @@ export class RealtimeGatewayService implements OnApplicationBootstrap, OnModuleD
 
   private async touchHostOnline(organizationId: string, hostId: string): Promise<void> {
     try {
-      await this.database.db
-        .update(hosts)
-        .set({ status: "online", lastSeenAt: sql`NOW()` })
-        .where(and(eq(hosts.id, hostId), eq(hosts.organizationId, organizationId)));
+      await this.hosts.touchHeartbeat(organizationId, hostId);
     } catch (error) {
       this.logger.warn(
         `Failed to update heartbeat for host ${hostId}: ${error instanceof Error ? error.message : String(error)}`,
@@ -447,10 +420,7 @@ export class RealtimeGatewayService implements OnApplicationBootstrap, OnModuleD
 
   private async markHostOffline(agent: NonNullable<AgentSocketData["agent"]>): Promise<void> {
     try {
-      await this.database.db
-        .update(hosts)
-        .set({ status: "offline", lastSeenAt: sql`NOW()` })
-        .where(and(eq(hosts.id, agent.hostId), eq(hosts.organizationId, agent.organizationId)));
+      await this.hosts.markOffline(agent.organizationId, agent.hostId);
 
       await this.realtimeBus.publish({
         type: "host:status",

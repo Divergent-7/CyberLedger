@@ -2,6 +2,7 @@ import { IpSchema } from "@cyberledger/contracts";
 import { z } from "zod";
 
 import { logSourceLayerEnum } from "../database/schema.js";
+import { normalizeHostKey } from "../hosts/hosts.service.js";
 
 export const MAX_INGEST_BATCH_SIZE = 500;
 export const MAX_RAW_MESSAGE_LENGTH = 16_384;
@@ -131,7 +132,7 @@ export const IngestBatchSchema: z.ZodType<ParsedIngestBatch> = z
     });
 
     return {
-      hostKey: batch.host_key ?? batch.hostname.toLowerCase(),
+      hostKey: normalizeHostKey(batch.host_key ?? batch.hostname),
       hostname: batch.hostname,
       hostIp: batch.host_ip ?? null,
       osInfo: batch.os_info ?? null,

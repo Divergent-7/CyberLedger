@@ -6,6 +6,8 @@ import { loadMonorepoEnv } from "./env.js";
 import * as schema from "./schema.js";
 
 export type DrizzleDb = NodePgDatabase<typeof schema>;
+export type DrizzleTransaction = Parameters<Parameters<DrizzleDb["transaction"]>[0]>[0];
+export type DrizzleDbClient = DrizzleDb | DrizzleTransaction;
 
 @Injectable()
 export class DatabaseService implements OnModuleDestroy {

@@ -392,6 +392,33 @@ export class IpProfileService {
     }
   }
 
+  async clearOrganizationProfiles(organizationId: string): Promise<number> {
+    const client = this.redis.getClient();
+    if (!client) {
+      return 0;
+    }
+
+    let deletedCount = 0;
+    try {
+      let cursor = "0";
+      const pattern = `ip_profile:${organizationId}:*`;
+      do {
+        const [nextCursor, keys] = await client.scan(cursor, "MATCH", pattern, "COUNT", 200);
+        cursor = nextCursor;
+        if (keys.length > 0) {
+          deletedCount += await client.del(...keys);
+        }
+      } while (cursor !== "0");
+    } catch (error) {
+      // Non-fatal: IP profiles expire naturally within 1h.
+      this.logger.warn(
+        `Failed to clear Redis IP profiles for org ${organizationId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    return deletedCount;
+  }
+
   private async updateIpProfile(
     organizationId: string,
     hostId: string,

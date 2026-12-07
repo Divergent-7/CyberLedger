@@ -5,15 +5,11 @@ import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { DatabaseService } from "../database/database.service.js";
 import {
   type CustomFieldMappings,
-  incidents,
-  mitigations,
   type NewOrganizationSettingsRow,
   type NoiseFilterRules,
-  normalizedLogs,
   organizationSettings,
   type OrganizationSettingsRow,
 } from "../database/schema.js";
-import { RedisService } from "../redis/redis.service.js";
 
 const SETTINGS_ADMIN_ROLES = new Set<string>(["owner", "admin"]);
 
@@ -51,19 +47,9 @@ function assertCanManageSettings(auth: VerifiedUserAuth): void {
   }
 }
 
-export interface ResetTelemetryResponse {
-  readonly cleared: true;
-  readonly logsDeleted: number;
-  readonly incidentsDeleted: number;
-  readonly mitigationsDeleted: number;
-}
-
 @Injectable()
 export class SettingsService {
-  constructor(
-    private readonly database: DatabaseService,
-    private readonly redis?: RedisService,
-  ) {}
+  constructor(private readonly database: DatabaseService) {}
 
   async get(organizationId: string): Promise<OrganizationSettingsResponse> {
     const [row] = await this.database.db
@@ -163,47 +149,5 @@ export class SettingsService {
     }
 
     return saved;
-  }
-
-  async resetTelemetry(auth: VerifiedUserAuth): Promise<ResetTelemetryResponse> {
-    assertCanManageSettings(auth);
-
-    const orgId = auth.organizationId;
-    const deletedLogs = await this.database.db
-      .delete(normalizedLogs)
-      .where(eq(normalizedLogs.organizationId, orgId))
-      .returning({ id: normalizedLogs.id });
-    const deletedMitigations = await this.database.db
-      .delete(mitigations)
-      .where(eq(mitigations.organizationId, orgId))
-      .returning({ id: mitigations.id });
-    const deletedIncidents = await this.database.db
-      .delete(incidents)
-      .where(eq(incidents.organizationId, orgId))
-      .returning({ id: incidents.id });
-
-    const redisClient = this.redis?.getClient();
-    if (redisClient) {
-      try {
-        let cursor = "0";
-        const pattern = `ip_profile:${orgId}:*`;
-        do {
-          const [nextCursor, keys] = await redisClient.scan(cursor, "MATCH", pattern, "COUNT", 200);
-          cursor = nextCursor;
-          if (keys.length > 0) {
-            await redisClient.del(...keys);
-          }
-        } while (cursor !== "0");
-      } catch {
-        // Non-fatal: IP profiles expire naturally within 1h.
-      }
-    }
-
-    return {
-      cleared: true,
-      logsDeleted: deletedLogs.length,
-      incidentsDeleted: deletedIncidents.length,
-      mitigationsDeleted: deletedMitigations.length,
-    };
   }
 }

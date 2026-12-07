@@ -1,20 +1,14 @@
 import { Injectable } from "@nestjs/common";
-import { eq, sql } from "drizzle-orm";
 
 import { AiTriageService } from "../correlation/ai-triage.service.js";
 import { INCIDENT_CREATION_THRESHOLD } from "../correlation/fallback-scorer.js";
 import { IpProfileService } from "../correlation/ip-profile.service.js";
-import { DatabaseService } from "../database/database.service.js";
-import {
-  type CustomFieldMappings,
-  hosts,
-  type NewNormalizedLogRow,
-  type NoiseFilterRules,
-  normalizedLogs,
-  organizationSettings,
-} from "../database/schema.js";
+import type { NewNormalizedLogRow } from "../database/schema.js";
+import { HostsService } from "../hosts/hosts.service.js";
 import { IncidentsService } from "../incidents/incidents.service.js";
+import { LogsService } from "../logs/logs.service.js";
 import { RealtimeBusService } from "../realtime/realtime-bus.service.js";
+import { SettingsService } from "../settings/settings.service.js";
 import { MitigationsService } from "../soar/mitigations.service.js";
 import type { IngestBatchJobData } from "./ingest.schema.js";
 import { shouldDropNormalizedLog } from "./normalizer/noise-filter.js";
@@ -30,28 +24,12 @@ export interface IngestBatchResult {
   readonly autoBlockedIps: string[];
 }
 
-interface EffectiveOrgIngestSettings {
-  readonly customFieldMappings: CustomFieldMappings;
-  readonly noiseFilterEnabled: boolean;
-  readonly noiseFilterRules: NoiseFilterRules;
-  readonly autoBlockEnabled: boolean;
-  readonly autoBlockThreshold: number;
-  readonly defaultBlockDurationMin: number;
-}
-
-const DEFAULT_ORG_INGEST_SETTINGS: EffectiveOrgIngestSettings = {
-  customFieldMappings: {},
-  noiseFilterEnabled: true,
-  noiseFilterRules: {},
-  autoBlockEnabled: true,
-  autoBlockThreshold: 90,
-  defaultBlockDurationMin: 60,
-};
-
 @Injectable()
 export class IngestProcessorService {
   constructor(
-    private readonly database: DatabaseService,
+    private readonly settings: SettingsService,
+    private readonly hosts: HostsService,
+    private readonly logs: LogsService,
     private readonly ipProfiles: IpProfileService,
     private readonly aiTriage: AiTriageService,
     private readonly incidents: IncidentsService,
@@ -62,7 +40,7 @@ export class IngestProcessorService {
   async processBatch(jobData: IngestBatchJobData): Promise<IngestBatchResult> {
     const receivedAt = new Date(jobData.receivedAt);
     const fallbackTimestamp = Number.isNaN(receivedAt.getTime()) ? new Date() : receivedAt;
-    const settings = await this.loadOrgSettings(jobData.organizationId);
+    const settings = await this.settings.get(jobData.organizationId);
 
     let latestLogAt = fallbackTimestamp;
     const survivingEvents: NormalizedEventFields[] = [];
@@ -87,7 +65,15 @@ export class IngestProcessorService {
       survivingEvents.push(normalized);
     }
 
-    const hostId = await this.upsertHost(jobData, latestLogAt);
+    const hostId = await this.hosts.upsertFromIngest({
+      organizationId: jobData.organizationId,
+      hostKey: jobData.hostKey,
+      hostname: jobData.hostname,
+      ipAddress: jobData.hostIp,
+      osInfo: jobData.osInfo,
+      agentVersion: jobData.agentVersion,
+      lastLogAt: latestLogAt,
+    });
     const incidentsTouched: string[] = [];
     const autoBlockedIps: string[] = [];
     let correlatedIps = 0;
@@ -99,10 +85,7 @@ export class IngestProcessorService {
         hostId,
         incidentId: null,
       }));
-      const insertedLogs = await this.database.db
-        .insert(normalizedLogs)
-        .values(rows)
-        .returning({ id: normalizedLogs.id, srcIp: normalizedLogs.srcIp });
+      const insertedLogs = await this.logs.insertBatch(rows);
 
       if (insertedLogs.length > 0) {
         const now = new Date();
@@ -182,7 +165,7 @@ export class IngestProcessorService {
         );
 
         if (assessment.riskScore >= INCIDENT_CREATION_THRESHOLD) {
-          const { incident, created } = await this.incidents.correlateAndUpsertIncident({
+          const { incident } = await this.incidents.correlateAndUpsertIncident({
             organizationId: jobData.organizationId,
             attackerIp: ip,
             profile,
@@ -191,13 +174,6 @@ export class IngestProcessorService {
             batchEventCount: ipEvents.length,
           });
           incidentsTouched.push(incident.id);
-
-          await this.realtimeBus.publish({
-            type: "incident:upserted",
-            organizationId: jobData.organizationId,
-            created,
-            incident,
-          });
 
           if (
             settings.autoBlockEnabled &&
@@ -227,64 +203,5 @@ export class IngestProcessorService {
       incidentsTouched,
       autoBlockedIps,
     };
-  }
-
-  private async loadOrgSettings(organizationId: string): Promise<EffectiveOrgIngestSettings> {
-    const [row] = await this.database.db
-      .select({
-        customFieldMappings: organizationSettings.customFieldMappings,
-        noiseFilterEnabled: organizationSettings.noiseFilterEnabled,
-        noiseFilterRules: organizationSettings.noiseFilterRules,
-        autoBlockEnabled: organizationSettings.autoBlockEnabled,
-        autoBlockThreshold: organizationSettings.autoBlockThreshold,
-        defaultBlockDurationMin: organizationSettings.defaultBlockDurationMin,
-      })
-      .from(organizationSettings)
-      .where(eq(organizationSettings.organizationId, organizationId))
-      .limit(1);
-
-    if (!row) {
-      return DEFAULT_ORG_INGEST_SETTINGS;
-    }
-
-    return {
-      customFieldMappings: row.customFieldMappings,
-      noiseFilterEnabled: row.noiseFilterEnabled,
-      noiseFilterRules: row.noiseFilterRules,
-      autoBlockEnabled: row.autoBlockEnabled,
-      autoBlockThreshold: row.autoBlockThreshold,
-      defaultBlockDurationMin: row.defaultBlockDurationMin,
-    };
-  }
-
-  private async upsertHost(jobData: IngestBatchJobData, latestLogAt: Date): Promise<string> {
-    const [host] = await this.database.db
-      .insert(hosts)
-      .values({
-        organizationId: jobData.organizationId,
-        hostKey: jobData.hostKey,
-        hostname: jobData.hostname,
-        ipAddress: jobData.hostIp,
-        osInfo: jobData.osInfo,
-        agentVersion: jobData.agentVersion,
-        lastLogAt: latestLogAt,
-      })
-      .onConflictDoUpdate({
-        target: [hosts.organizationId, hosts.hostKey],
-        set: {
-          hostname: sql`EXCLUDED.hostname`,
-          ipAddress: sql`COALESCE(EXCLUDED.ip_address, ${hosts.ipAddress})`,
-          osInfo: sql`COALESCE(EXCLUDED.os_info, ${hosts.osInfo})`,
-          agentVersion: sql`COALESCE(EXCLUDED.agent_version, ${hosts.agentVersion})`,
-          lastLogAt: sql`GREATEST(COALESCE(${hosts.lastLogAt}, EXCLUDED.last_log_at), EXCLUDED.last_log_at)`,
-        },
-      })
-      .returning({ id: hosts.id });
-
-    if (!host) {
-      throw new Error(`Failed to upsert host "${jobData.hostKey}"`);
-    }
-
-    return host.id;
   }
 }

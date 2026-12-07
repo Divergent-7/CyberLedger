@@ -7,10 +7,13 @@ import { AiTriageService } from "../correlation/ai-triage.service.js";
 import { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { DatabaseService } from "../database/database.service.js";
 import * as schema from "../database/schema.js";
+import { HostsService } from "../hosts/hosts.service.js";
 import { IncidentsService } from "../incidents/incidents.service.js";
+import { LogsService } from "../logs/logs.service.js";
 import { RealtimeBusService } from "../realtime/realtime-bus.service.js";
 import type { RealtimeEvent } from "../realtime/realtime.events.js";
 import type { RedisService } from "../redis/redis.service.js";
+import { SettingsService } from "../settings/settings.service.js";
 import type { AutoBlockInput, MitigationsService } from "../soar/mitigations.service.js";
 import { IngestProcessorService } from "./ingest-processor.service.js";
 import type { IngestBatchJobData } from "./ingest.schema.js";
@@ -72,19 +75,23 @@ function createProcessorHarness(
     query(queryConfig: { text: string }, values: unknown[] = []) {
       queries.push({ text: queryConfig.text, values });
 
-      if (queryConfig.text.startsWith('select "custom_field_mappings"')) {
+      if (queryConfig.text.includes('from "organization_settings"')) {
         if (!options.settingsRow) {
           return Promise.resolve({ rows: [], fields: [] });
         }
+        const now = new Date("2026-12-03T18:00:00.000Z");
         return Promise.resolve({
           rows: [
             [
-              options.settingsRow.customFieldMappings,
-              options.settingsRow.noiseFilterEnabled,
-              options.settingsRow.noiseFilterRules,
+              ORG_ID,
               options.settingsRow.autoBlockEnabled,
               options.settingsRow.autoBlockThreshold,
               options.settingsRow.defaultBlockDurationMin,
+              options.settingsRow.customFieldMappings,
+              options.settingsRow.noiseFilterEnabled,
+              options.settingsRow.noiseFilterRules,
+              now,
+              now,
             ],
           ],
           fields: [],
@@ -118,9 +125,17 @@ function createProcessorHarness(
     getClient: () => null,
     createBlockingClient: () => null,
   } as unknown as RedisService;
+  const realtimeBus = new RealtimeBusService(unconfiguredRedis);
+  realtimeBus.subscribe((event) => {
+    publishedEvents.push(event);
+  });
+
+  const settings = new SettingsService(database);
+  const hosts = new HostsService(database);
+  const logs = new LogsService(database);
   const ipProfiles = new IpProfileService(unconfiguredRedis);
   const aiTriage = new AiTriageService();
-  const incidents = new IncidentsService(database, ipProfiles);
+  const incidents = new IncidentsService(database, logs, ipProfiles, realtimeBus);
   const mitigations = {
     triggerAutoBlock: (input: AutoBlockInput) => {
       autoBlocks.push(input);
@@ -131,13 +146,11 @@ function createProcessorHarness(
       });
     },
   } as unknown as MitigationsService;
-  const realtimeBus = new RealtimeBusService(unconfiguredRedis);
-  realtimeBus.subscribe((event) => {
-    publishedEvents.push(event);
-  });
 
   const processor = new IngestProcessorService(
-    database,
+    settings,
+    hosts,
+    logs,
     ipProfiles,
     aiTriage,
     incidents,
@@ -173,7 +186,7 @@ describe("IngestProcessorService", () => {
       organizationId: ORG_ID,
       apiKeyId: "11111111-1111-4111-8111-111111111111",
       receivedAt: "2026-12-03T18:10:00.000Z",
-      hostKey: "prod-edge-01",
+      hostKey: "Prod-Edge-01",
       hostname: "prod-edge-01.internal",
       hostIp: "10.0.1.12",
       osInfo: "Ubuntu 24.04 LTS",
@@ -249,6 +262,7 @@ describe("IngestProcessorService", () => {
 
     expect(queries[0]?.text).toContain('from "organization_settings"');
     expect(queries[1]?.text).toContain('insert into "hosts"');
+    expect(queries[1]?.values[1]).toBe("prod-edge-01");
     expect(queries[2]?.text).toContain('insert into "normalized_logs"');
     expect(queries[4]?.text).toContain('insert into "incidents"');
     expect(queries[5]?.text).toContain('update "normalized_logs" set "incident_id"');
