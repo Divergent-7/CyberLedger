@@ -48,7 +48,7 @@ jobs:
           python-version: "3.12"
 
       - name: Validate installer script syntax
-        run: bash -n services/cyber/scripts/install-agent.sh
+        run: bash -n src/apps/www/public/install.sh
 
       - name: Run SOAR agent pytest suite
         working-directory: services/cyber/agent

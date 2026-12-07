@@ -424,6 +424,31 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
     def cmd_run() -> None:
         raise typer.Exit(code=main([]))
 
+    @app.command("setup", help="Configure host user, UFW sudoers, systemd unit, and Fluent Bit")
+    def cmd_setup(
+        skip_fluent_bit: Annotated[
+            bool,
+            typer.Option("--skip-fluent-bit", help="Skip installing and configuring Fluent Bit"),
+        ] = False,
+    ) -> None:
+        from cyberledger_agent.setup_host import setup_linux_host
+
+        out = _stdout_console()
+        err = _stderr_console()
+        if is_windows():
+            err.print("cyberledger setup is currently supported on Linux hosts only.")
+            raise typer.Exit(code=1)
+        if not _is_privileged():
+            err.print(f"Permission denied: {_elevation_hint('cyberledger setup')}")
+            raise typer.Exit(code=1)
+
+        try:
+            setup_linux_host(skip_fluent_bit=skip_fluent_bit)
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+            err.print(f"Host setup failed: {exc}")
+            raise typer.Exit(code=1)
+        out.print("CyberLedger host setup complete.")
+
     @app.command("auth", help="Pair this host with CyberLedger via browser or stdin key")
     def cmd_auth(
         api_url: Annotated[Optional[str], typer.Option("--api-url", help="Override CyberLedger API URL")] = None,
@@ -801,6 +826,7 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
         try:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(script_bytes)
+            run_env = os.environ.copy()
             if is_windows():
                 ps_bin = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
                 cmd = [ps_bin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tmp_path]
@@ -811,11 +837,11 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
             else:
                 cmd = ["bash", tmp_path]
                 if ref:
-                    cmd.extend(["--ref", ref])
+                    run_env["CYBERLEDGER_INSTALL_REF"] = ref
                 if skip_fluent_bit:
-                    cmd.append("--skip-fluent-bit")
+                    run_env["CYBERLEDGER_SKIP_FLUENT_BIT"] = "true"
 
-            proc = subprocess.run(cmd, check=False)
+            proc = subprocess.run(cmd, env=run_env, check=False)
             if proc.returncode != 0:
                 raise typer.Exit(code=proc.returncode)
 

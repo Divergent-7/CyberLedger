@@ -26,6 +26,9 @@ cyberledger-agent = "cyberledger_agent.cli:main"
 where = ["."]
 include = ["cyberledger_agent*"]
 
+[tool.setuptools.package-data]
+cyberledger_agent = ["assets/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
