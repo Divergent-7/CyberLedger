@@ -9,6 +9,6 @@ import { ApiKeysService } from "./api-keys.service.js";
   imports: [AuthModule],
   controllers: [ApiKeysController],
   providers: [ApiKeysService, ApiKeyGuard],
-  exports: [ApiKeysService, ApiKeyGuard],
+  exports: [AuthModule, ApiKeysService, ApiKeyGuard],
 })
 export class ApiKeysModule {}
