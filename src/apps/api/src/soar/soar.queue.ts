@@ -32,7 +32,7 @@ export class SoarQueueService implements OnModuleDestroy {
     }
 
     const delayMs = Math.max(0, expiresAt.getTime() - Date.now());
-    const jobId = `unblock:${data.mitigationId}`;
+    const jobId = `unblock-${data.mitigationId}`;
 
     try {
       const job = await queue.add(AUTO_UNBLOCK_JOB_NAME, data, {

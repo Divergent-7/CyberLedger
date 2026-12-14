@@ -251,7 +251,7 @@ function createMitigationsHarness(
   const soarQueue = {
     scheduleAutoUnblock: (data: AutoUnblockJobData, expiresAt: Date) => {
       scheduledJobs.push({ data, expiresAt });
-      return Promise.resolve(`unblock:${data.mitigationId}`);
+      return Promise.resolve(`unblock-${data.mitigationId}`);
     },
   } as unknown as SoarQueueService;
 

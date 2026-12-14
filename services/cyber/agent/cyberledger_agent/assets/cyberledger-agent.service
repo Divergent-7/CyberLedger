@@ -23,6 +23,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictNamespaces=yes
 ReadOnlyPaths=/etc/cyberledger
+ReadWritePaths=-/etc/ufw -/var/lib/ufw /run
 
 [Install]
 WantedBy=multi-user.target

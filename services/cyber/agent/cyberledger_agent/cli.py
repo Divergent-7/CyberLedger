@@ -885,4 +885,4 @@ def main_cli(
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main_cli())

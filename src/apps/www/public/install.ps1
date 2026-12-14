@@ -115,7 +115,7 @@ function Find-Python311 {
     if ($pyLauncher -and $pyLauncher.Source) {
         try {
             $pyPath = (& $pyLauncher.Source -3 -c "import sys; print(sys.executable)" 2>$null).Trim()
-            if ($pyPath -and (Test-Path $pyPath)) {
+            if ($pyPath -and ($pyPath -notlike "*WindowsApps*") -and (Test-Path $pyPath)) {
                 $candidates.Add($pyPath)
             }
         } catch {}
@@ -190,8 +190,9 @@ try {
         foreach ($dir in @($BaseDir, $BinDir, $FlbDir, $FlbConfDir, $FlbStorageDir, $LogsDir)) {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
         }
-        # Universal SIDs: *S-1-5-18 (SYSTEM), *S-1-5-32-544 (Administrators) - works on all Windows locales
-        & icacls.exe $BaseDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+        # Universal SIDs: *S-1-5-18 (SYSTEM), *S-1-5-32-544 (Administrators), *S-1-5-32-545 (Users)
+        # Allow Users read/execute so non-elevated shells can invoke cyberledger CLI, while agent.env stays admin/SYSTEM-only.
+        & icacls.exe $BaseDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "Failed to apply ACLs on $BaseDir"
         }
@@ -256,8 +257,15 @@ try {
             Write-Utf8NoBom -Path $EnvFile -Content (($envLines -join $LF) + $LF)
         }
 
+        if (Test-Path $EnvFile) {
+            & icacls.exe $EnvFile /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to apply ACLs on $EnvFile"
+            }
+        }
+
         $venvPython = Join-Path $VenvDir "Scripts\python.exe"
-        $taskArgs = '-m cyberledger_agent.cli run --env-file "' + $EnvFile + '"'
+        $taskArgs = '-m cyberledger_agent --env-file "' + $EnvFile + '"'
         $action = New-ScheduledTaskAction -Execute $venvPython -Argument $taskArgs -WorkingDirectory $BaseDir
         $trigger = New-ScheduledTaskTrigger -AtStartup
         $principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
