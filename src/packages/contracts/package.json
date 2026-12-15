@@ -14,8 +14,8 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "check": "tsc --noEmit"
+    "build": "bun build src/index.ts --outdir dist --target bun --packages external --sourcemap=linked",
+    "check": "bun check --no-script"
   },
   "dependencies": {
     "ipaddr.js": "^2.5.0",

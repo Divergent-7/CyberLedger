@@ -2,15 +2,13 @@ import { describe, expect, it } from "bun:test";
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { drizzle } from "drizzle-orm/node-postgres";
-import type { Pool } from "pg";
 import { io as createClient, type Socket as ClientSocket } from "socket.io-client";
 
 import type { ApiKeyPrefix } from "../auth/api-key.crypto.js";
 import type { ApiKeyGuard } from "../auth/api-key.guard.js";
 import type { NeonAuthGuard } from "../auth/neon-auth.guard.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import type * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { HostsService } from "../hosts/hosts.service.js";
 import type { RedisService } from "../redis/redis.service.js";
 import type { MitigationsService, PendingHostDelivery } from "../soar/mitigations.service.js";
@@ -99,17 +97,13 @@ describe("RealtimeGatewayService (Socket.io /dashboard & /agent)", () => {
     const baseUrl = `http://127.0.0.1:${port}`;
 
     const hostQueries: Array<{ text: string; values: unknown[] }> = [];
-    const fakePool = {
-      query(queryConfig: { text: string }, values: unknown[] = []) {
-        hostQueries.push({ text: queryConfig.text, values });
-        if (queryConfig.text.startsWith('insert into "hosts"')) {
-          return Promise.resolve({ rows: [[HOST_ID]], fields: [] });
-        }
-        return Promise.resolve({ rows: [], fields: [] });
-      },
-    } as unknown as Pool;
-
-    const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+    const database = createTestDatabaseService((text, values) => {
+      hostQueries.push({ text, values });
+      if (text.startsWith('insert into "hosts"')) {
+        return [[HOST_ID]];
+      }
+      return [];
+    });
     const hostsService = new HostsService(database);
 
     const neonAuthGuard = {

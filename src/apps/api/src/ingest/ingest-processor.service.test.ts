@@ -1,12 +1,9 @@
 import { describe, expect, it } from "bun:test";
 
-import { drizzle } from "drizzle-orm/node-postgres";
-import type { Pool } from "pg";
-
 import { AiTriageService } from "../correlation/ai-triage.service.js";
 import { IpProfileService } from "../correlation/ip-profile.service.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import type * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { HostsService } from "../hosts/hosts.service.js";
 import { IncidentsService } from "../incidents/incidents.service.js";
 import { LogsService } from "../logs/logs.service.js";
@@ -71,56 +68,43 @@ function createProcessorHarness(
   const autoBlocks: AutoBlockInput[] = [];
   const publishedEvents: RealtimeEvent[] = [];
 
-  const fakePool = {
-    query(queryConfig: { text: string }, values: unknown[] = []) {
-      queries.push({ text: queryConfig.text, values });
+  const database = createTestDatabaseService((text, values) => {
+    queries.push({ text, values });
 
-      if (queryConfig.text.includes('from "organization_settings"')) {
-        if (!options.settingsRow) {
-          return Promise.resolve({ rows: [], fields: [] });
-        }
-        const now = new Date("2026-12-03T18:00:00.000Z");
-        return Promise.resolve({
-          rows: [
-            [
-              ORG_ID,
-              options.settingsRow.autoBlockEnabled,
-              options.settingsRow.autoBlockThreshold,
-              options.settingsRow.defaultBlockDurationMin,
-              options.settingsRow.customFieldMappings,
-              options.settingsRow.noiseFilterEnabled,
-              options.settingsRow.noiseFilterRules,
-              now,
-              now,
-            ],
-          ],
-          fields: [],
-        });
+    if (text.includes('from "organization_settings"')) {
+      if (!options.settingsRow) {
+        return [];
       }
+      const now = new Date("2026-12-03T18:00:00.000Z");
+      return [
+        [
+          ORG_ID,
+          options.settingsRow.autoBlockEnabled,
+          options.settingsRow.autoBlockThreshold,
+          options.settingsRow.defaultBlockDurationMin,
+          options.settingsRow.customFieldMappings,
+          options.settingsRow.noiseFilterEnabled,
+          options.settingsRow.noiseFilterRules,
+          now,
+          now,
+        ],
+      ];
+    }
 
-      if (queryConfig.text.startsWith('insert into "hosts"')) {
-        return Promise.resolve({ rows: [[HOST_ID]], fields: [] });
-      }
+    if (text.startsWith('insert into "hosts"')) {
+      return [[HOST_ID]];
+    }
 
-      if (queryConfig.text.startsWith('insert into "normalized_logs"')) {
-        return Promise.resolve({
-          rows: options.insertedLogRows ?? [],
-          fields: [],
-        });
-      }
+    if (text.startsWith('insert into "normalized_logs"')) {
+      return options.insertedLogRows ?? [];
+    }
 
-      if (queryConfig.text.startsWith('insert into "incidents"')) {
-        return Promise.resolve({
-          rows: [makeIncidentTuple("203.0.113.45", options.incidentRiskScore ?? 92)],
-          fields: [],
-        });
-      }
+    if (text.startsWith('insert into "incidents"')) {
+      return [makeIncidentTuple("203.0.113.45", options.incidentRiskScore ?? 92)];
+    }
 
-      return Promise.resolve({ rows: [], fields: [] });
-    },
-  } as unknown as Pool;
-
-  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+    return [];
+  });
   const unconfiguredRedis = {
     getClient: () => null,
     createBlockingClient: () => null,

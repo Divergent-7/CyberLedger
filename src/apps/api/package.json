@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun run --cwd ../../packages/contracts build && tsc -p tsconfig.json",
-    "check": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "build": "bun run --cwd ../../packages/contracts build && bun build src/main.ts src/worker.ts --outdir dist --target bun --packages external --sourcemap=linked",
+    "check": "bun check --no-script -p tsconfig.test.json",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
@@ -13,8 +13,8 @@
     "dev": "bun --watch src/main.ts",
     "dev:worker": "bun --watch src/worker.ts",
     "keys:create": "bun src/scripts/create-api-key.ts",
-    "start": "node dist/main.js",
-    "start:worker": "node dist/worker.js"
+    "start": "bun dist/main.js",
+    "start:worker": "bun dist/worker.js"
   },
   "dependencies": {
     "@cyberledger/contracts": "workspace:*",

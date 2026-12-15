@@ -1,12 +1,10 @@
 import { describe, expect, it } from "bun:test";
 
 import { BadRequestException, ForbiddenException } from "@nestjs/common";
-import { drizzle } from "drizzle-orm/node-postgres";
-import type { Pool } from "pg";
 
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import type * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { SettingsController } from "./settings.controller.js";
 import { DEFAULT_ORGANIZATION_SETTINGS, SettingsService } from "./settings.service.js";
 
@@ -47,20 +45,13 @@ function makeSettingsTuple(overrides: Partial<schema.OrganizationSettingsRow> = 
 
 function createSettingsHarness(options: { selectRows?: unknown[][]; upsertRow?: unknown[] } = {}) {
   const queries: RecordedQuery[] = [];
-  const fakePool = {
-    query(queryConfig: { text: string }, values: unknown[] = []) {
-      queries.push({ text: queryConfig.text, values });
-      if (queryConfig.text.startsWith('insert into "organization_settings"')) {
-        return Promise.resolve({
-          rows: [options.upsertRow ?? makeSettingsTuple()],
-          fields: [],
-        });
-      }
-      return Promise.resolve({ rows: options.selectRows ?? [], fields: [] });
-    },
-  } as unknown as Pool;
-
-  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+  const database = createTestDatabaseService((text, values) => {
+    queries.push({ text, values });
+    if (text.startsWith('insert into "organization_settings"')) {
+      return [options.upsertRow ?? makeSettingsTuple()];
+    }
+    return options.selectRows ?? [];
+  });
   const service = new SettingsService(database);
   const controller = new SettingsController(service);
   return { service, controller, queries };

@@ -444,7 +444,7 @@ export class MitigationsService {
       RETURNING "id", "mitigation_id", "host_id", "status", "error_message", "applied_at", "updated_at"
     `);
 
-    return (result.rows as unknown as RawDeliveryRow[]).map(mapRawDeliveryRow);
+    return (Array.from(result) as RawDeliveryRow[]).map(mapRawDeliveryRow);
   }
 
   private async hasActiveBlock(organizationId: string, targetIp: string): Promise<boolean> {

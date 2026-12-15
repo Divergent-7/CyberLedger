@@ -1,10 +1,10 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { SQL } from "bun";
 import { Command } from "commander";
 import { sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
-import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/bun-sql";
 import { z } from "zod";
 
 import { generateApiKey } from "../auth/api-key.crypto.js";
@@ -68,18 +68,18 @@ async function runCli(argv: readonly string[]): Promise<void> {
     );
   }
 
-  const pool = new Pool({
-    connectionString,
+  const client = new SQL({
+    url: connectionString,
     max: 2,
-    connectionTimeoutMillis: 10_000,
+    connectionTimeout: 10,
   });
 
   try {
-    const db = drizzle(pool, { schema });
+    const db = drizzle({ client, schema });
     const orgCheck = await db.execute(
       sql`SELECT 1 FROM neon_auth.organization WHERE id = ${options.organizationId} LIMIT 1`,
     );
-    if (orgCheck.rows.length === 0) {
+    if (orgCheck.length === 0) {
       throw new Error(`Organization ${options.organizationId} does not exist`);
     }
 
@@ -133,7 +133,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
       );
     }
   } finally {
-    await pool.end();
+    await client.close();
   }
 }
 

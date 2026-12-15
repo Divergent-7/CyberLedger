@@ -14,13 +14,14 @@
     "start:api": "bun --filter @cyberledger/api start",
     "start:worker": "bun --filter @cyberledger/api start:worker",
     "build": "bun --filter './src/apps/*' build",
+    "build:api": "bun run --filter @cyberledger/api build",
     "db:query": "bun --cwd src/apps/api src/scripts/db-query.ts",
     "check": "bun --workspaces run check",
     "lint": "bun lint",
     "fmt": "bun fmt",
     "fmt:check": "bun fmt --check",
-    "test": "bun test",
-    "verify": "bun run fmt:check && bun run lint && bun run check && bun test && bun run --filter @cyberledger/api build"
+    "test": "bun test --concurrent",
+    "verify": "bun run --parallel fmt:check lint check test build:api"
   },
   "dependencies": {
     "@neon/config": "^1.14.8",

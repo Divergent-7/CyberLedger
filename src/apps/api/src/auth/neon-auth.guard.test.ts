@@ -331,7 +331,7 @@ describe("NeonAuthGuard", () => {
   });
 });
 
-describe("NeonJwksVerifier config validation", () => {
+describe.serial("NeonJwksVerifier config validation", () => {
   const origJwks = process.env.NEON_AUTH_JWKS_URL;
   const origBase = process.env.NEON_AUTH_BASE_URL;
 
@@ -369,17 +369,15 @@ describe("OrgMembershipService", () => {
         execute: (query: unknown) => {
           executed.push(query);
           if (executed.length === 1) {
-            return Promise.resolve({ rows: [{ organization_id: ORG_A, role: "owner" }] });
+            return Promise.resolve([{ organization_id: ORG_A, role: "owner" }]);
           }
           if (executed.length === 2) {
-            return Promise.resolve({ rows: [] });
+            return Promise.resolve([]);
           }
-          return Promise.resolve({
-            rows: [
-              { organization_id: ORG_A, role: "owner" },
-              { organization_id: ORG_B, role: "member" },
-            ],
-          });
+          return Promise.resolve([
+            { organization_id: ORG_A, role: "owner" },
+            { organization_id: ORG_B, role: "member" },
+          ]);
         },
       },
     } as unknown as DatabaseService;

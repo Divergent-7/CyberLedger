@@ -6,12 +6,10 @@ import {
   ForbiddenException,
   NotFoundException,
 } from "@nestjs/common";
-import { drizzle } from "drizzle-orm/node-postgres";
-import type { Pool } from "pg";
 
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import type * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { AllowlistsController } from "./allowlists.controller.js";
 import { AllowlistsService, normalizeCidrInput } from "./allowlists.service.js";
 
@@ -44,17 +42,13 @@ function createAllowlistsHarness(
   } = {},
 ) {
   const queries: RecordedQuery[] = [];
-  const fakePool = {
-    query(queryConfig: { text: string }, values: unknown[] = []) {
-      queries.push({ text: queryConfig.text, values });
-      if (queryConfig.text.startsWith('insert into "allowlists"') && options.insertError) {
-        return Promise.reject(options.insertError);
-      }
-      return Promise.resolve({ rows: options.rows ?? [], fields: [] });
-    },
-  } as unknown as Pool;
-
-  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+  const database = createTestDatabaseService((text, values) => {
+    queries.push({ text, values });
+    if (text.startsWith('insert into "allowlists"') && options.insertError) {
+      throw options.insertError;
+    }
+    return options.rows ?? [];
+  });
   const service = new AllowlistsService(database);
   const controller = new AllowlistsController(service);
   return { service, controller, queries };

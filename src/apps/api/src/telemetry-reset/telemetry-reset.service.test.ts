@@ -1,15 +1,12 @@
 import { describe, expect, it } from "bun:test";
 
 import { ForbiddenException } from "@nestjs/common";
-import { drizzle } from "drizzle-orm/node-postgres";
 import type { Redis } from "ioredis";
-import type { Pool } from "pg";
 
 import type { AllowlistsService } from "../allowlists/allowlists.service.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { IpProfileService } from "../correlation/ip-profile.service.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { HostsService } from "../hosts/hosts.service.js";
 import { IncidentsService } from "../incidents/incidents.service.js";
 import { LogsService } from "../logs/logs.service.js";
@@ -38,43 +35,26 @@ function createResetHarness(options: { failOnIncidentsDelete?: boolean } = {}) {
     `ip_profile:${OTHER_ORG_ID}:198.51.100.10`,
   ]);
 
-  const executeQuery = (queryConfig: string | { text: string }, values: unknown[] = []) => {
-    const text = typeof queryConfig === "string" ? queryConfig : queryConfig.text;
-    queries.push({ text, values });
+  const database = createTestDatabaseService(
+    (text, values) => {
+      queries.push({ text, values });
 
-    if (text.startsWith('delete from "normalized_logs"')) {
-      return Promise.resolve({
-        rows: [["019a4f30-7c1b-7000-8000-000000000001"], ["019a4f30-7c1b-7000-8000-000000000002"]],
-        fields: [],
-      });
-    }
-    if (text.startsWith('delete from "mitigations"')) {
-      return Promise.resolve({
-        rows: [["019a4f30-7c1b-7000-8000-000000000501"]],
-        fields: [],
-      });
-    }
-    if (text.startsWith('delete from "incidents"')) {
-      if (options.failOnIncidentsDelete) {
-        return Promise.reject(new Error("simulated DB failure"));
+      if (text.startsWith('delete from "normalized_logs"')) {
+        return [["019a4f30-7c1b-7000-8000-000000000001"], ["019a4f30-7c1b-7000-8000-000000000002"]];
       }
-      return Promise.resolve({
-        rows: [["019a4f30-7c1b-7000-8000-000000000010"]],
-        fields: [],
-      });
-    }
-    return Promise.resolve({ rows: [], fields: [] });
-  };
-
-  const fakeClient = {
-    query: executeQuery,
-    release: () => {},
-  };
-
-  const fakePool = {
-    connect: () => Promise.resolve(fakeClient),
-    query: executeQuery,
-  } as unknown as Pool;
+      if (text.startsWith('delete from "mitigations"')) {
+        return [["019a4f30-7c1b-7000-8000-000000000501"]];
+      }
+      if (text.startsWith('delete from "incidents"')) {
+        if (options.failOnIncidentsDelete) {
+          throw new Error("simulated DB failure");
+        }
+        return [["019a4f30-7c1b-7000-8000-000000000010"]];
+      }
+      return [];
+    },
+    { recordTransactions: true },
+  );
 
   const redisClient = {
     scan(_cursor: string, _match: string, pattern: string) {
@@ -93,7 +73,6 @@ function createResetHarness(options: { failOnIncidentsDelete?: boolean } = {}) {
     },
   } as unknown as Redis;
 
-  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
   const redisService = { getClient: () => redisClient } as unknown as RedisService;
   const ipProfiles = new IpProfileService(redisService);
   const logs = new LogsService(database);

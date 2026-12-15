@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { SQL } from "bun";
 import { Command } from "commander";
-import { Client } from "pg";
 
 import { loadMonorepoEnv } from "../database/env.js";
 
@@ -89,23 +89,20 @@ async function runCli(argv: readonly string[]): Promise<void> {
   const options = parseDbQueryArgs(argv);
   const connectionString = resolveDatabaseUrl(options.railwayService);
 
-  const client = new Client({
-    connectionString,
-    connectionTimeoutMillis: 10_000,
+  const client = new SQL({
+    url: connectionString,
+    max: 1,
+    connectionTimeout: 10,
   });
 
-  await client.connect();
   try {
-    await client.query("BEGIN TRANSACTION READ ONLY");
-    const result = await client.query(options.sql, options.params);
-    await client.query("COMMIT");
+    const rows = await client.begin("READ ONLY", async (tx) => {
+      return await tx.unsafe(options.sql, options.params);
+    });
     // eslint-disable-next-line no-console -- CLI stdout output
-    console.log(JSON.stringify(result.rows, null, 2));
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw error;
+    console.log(JSON.stringify(Array.from(rows), null, 2));
   } finally {
-    await client.end();
+    await client.close();
   }
 }
 

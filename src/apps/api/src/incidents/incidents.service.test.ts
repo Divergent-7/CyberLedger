@@ -1,15 +1,13 @@
 import { describe, expect, it } from "bun:test";
 
 import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
-import { drizzle } from "drizzle-orm/node-postgres";
-import type { Pool } from "pg";
 
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import type { ThreatAssessment } from "../correlation/fallback-scorer.js";
 import type { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { IpProfile } from "../correlation/ip-profile.types.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import type * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { LogsService } from "../logs/logs.service.js";
 import type { RealtimeBusService } from "../realtime/realtime-bus.service.js";
 import type { RealtimeEvent } from "../realtime/realtime.events.js";
@@ -116,42 +114,28 @@ function createIncidentsHarness(
 ) {
   const queries: RecordedQuery[] = [];
 
-  const fakePool = {
-    query(queryConfig: { text: string }, values: unknown[] = []) {
-      queries.push({ text: queryConfig.text, values });
+  const database = createTestDatabaseService((text, values) => {
+    queries.push({ text, values });
 
-      if (queryConfig.text.includes('from "incidents"')) {
-        if (options.listRows !== undefined) {
-          return Promise.resolve({ rows: options.listRows, fields: [] });
-        }
-        return Promise.resolve({
-          rows: options.existingIncident ? [options.existingIncident] : [],
-          fields: [],
-        });
+    if (text.includes('from "incidents"')) {
+      if (options.listRows !== undefined) {
+        return options.listRows;
       }
+      return options.existingIncident ? [options.existingIncident] : [];
+    }
 
-      if (queryConfig.text.startsWith('insert into "incidents"')) {
-        return Promise.resolve({
-          rows: [makeIncidentTuple({ riskScore: 88, severity: "critical" })],
-          fields: [],
-        });
-      }
+    if (text.startsWith('insert into "incidents"')) {
+      return [makeIncidentTuple({ riskScore: 88, severity: "critical" })];
+    }
 
-      if (queryConfig.text.startsWith('update "incidents"')) {
-        return Promise.resolve({
-          rows:
-            options.updatedRow === null
-              ? []
-              : [options.updatedRow ?? makeIncidentTuple({ riskScore: 88, severity: "critical" })],
-          fields: [],
-        });
-      }
+    if (text.startsWith('update "incidents"')) {
+      return options.updatedRow === null
+        ? []
+        : [options.updatedRow ?? makeIncidentTuple({ riskScore: 88, severity: "critical" })];
+    }
 
-      return Promise.resolve({ rows: [], fields: [] });
-    },
-  } as unknown as Pool;
-
-  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+    return [];
+  });
   const logs = new LogsService(database);
   const ipProfiles = {
     getProfile: () => Promise.resolve(options.ipProfile ?? null),

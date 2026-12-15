@@ -2,12 +2,10 @@ import { describe, expect, it } from "bun:test";
 
 import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
-import type { Pool } from "pg";
 
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import type * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { IngestBatchSchema } from "../ingest/ingest.schema.js";
 import { HostsController } from "./hosts.controller.js";
 import {
@@ -58,23 +56,19 @@ function makeHostTuple(overrides: Partial<schema.HostRow> = {}): unknown[] {
 
 function createHostsHarness(listRows: unknown[][] = [], deleteRows: unknown[][] = []) {
   const queries: RecordedQuery[] = [];
-  const fakePool = {
-    query(queryConfig: { text: string }, values: unknown[] = []) {
-      queries.push({ text: queryConfig.text, values });
-      if (queryConfig.text.startsWith('insert into "hosts"')) {
-        return Promise.resolve({ rows: [[HOST_ID]], fields: [] });
-      }
-      if (queryConfig.text.startsWith('select "id", "organization_id"')) {
-        return Promise.resolve({ rows: listRows, fields: [] });
-      }
-      if (queryConfig.text.startsWith('delete from "hosts"')) {
-        return Promise.resolve({ rows: deleteRows, fields: [] });
-      }
-      return Promise.resolve({ rows: [], fields: [] });
-    },
-  } as unknown as Pool;
-
-  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+  const database = createTestDatabaseService((text, values) => {
+    queries.push({ text, values });
+    if (text.startsWith('insert into "hosts"')) {
+      return [[HOST_ID]];
+    }
+    if (text.startsWith('select "id", "organization_id"')) {
+      return listRows;
+    }
+    if (text.startsWith('delete from "hosts"')) {
+      return deleteRows;
+    }
+    return [];
+  });
   const service = new HostsService(database);
   const controller = new HostsController(service);
   return { database, service, controller, queries };

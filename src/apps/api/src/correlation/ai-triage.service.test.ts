@@ -76,7 +76,7 @@ describe("scoreProfileHeuristic", () => {
   });
 });
 
-describe("AiTriageService", () => {
+describe.serial("AiTriageService", () => {
   it("validates AI_SERVICE_URL eagerly", () => {
     expect(validateAiServiceUrl("https://ai.internal.cyberledger.dev/")).toBe(
       "https://ai.internal.cyberledger.dev",

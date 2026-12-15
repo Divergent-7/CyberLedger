@@ -28,7 +28,7 @@ export class HealthController {
       const result = await this.database.db.execute<HealthRow>(
         sql`SELECT now() AS server_time, current_database() AS database, version() AS version`,
       );
-      row = result.rows[0];
+      row = result[0] as HealthRow | undefined;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error(`Database health check failed: ${message}`);
