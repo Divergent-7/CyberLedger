@@ -1,8 +1,9 @@
 ﻿# CyberLedger Windows Host Installer (Windows 10 / 11 / Server 2019+)
 # Hosted at https://www.cyberledger.dev/install.ps1
-# Usage (PowerShell — automatically prompts for Administrator UAC if needed):
-#   irm https://www.cyberledger.dev/install.ps1 | iex
-#   & ([scriptblock]::Create((irm https://www.cyberledger.dev/install.ps1))) -Key "cl_live_..."
+# Usage (Command Prompt or PowerShell — auto-prompts for Administrator UAC if needed):
+#   powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://www.cyberledger.dev/install.ps1 | iex"
+#   powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://www.cyberledger.dev/install.ps1'))) -Pair"
+#   powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://www.cyberledger.dev/install.ps1'))) -Key 'cl_live_...'"
 
 [CmdletBinding()]
 param(
@@ -14,6 +15,7 @@ param(
     [switch]$SkipFluentBit = ($env:CYBERLEDGER_SKIP_FLUENT_BIT -eq "true"),
     [string]$PackageSpec = $(if ($env:CYBERLEDGER_PACKAGE_SPEC) { $env:CYBERLEDGER_PACKAGE_SPEC } else { "cyberledger-agent" }),
     [string]$FluentBitVersion = $(if ($env:CYBERLEDGER_FLUENT_BIT_VERSION) { $env:CYBERLEDGER_FLUENT_BIT_VERSION } else { "5.2.1" }),
+    [switch]$Pair,
     [switch]$Elevated
 )
 
@@ -71,6 +73,7 @@ if (-not (Test-IsAdmin)) {
         if ($Allowlist) { $paramsLines += "    `$installParams['Allowlist'] = " + (ConvertTo-PsSingleQuoted $Allowlist) }
         if ($DryRun) { $paramsLines += "    `$installParams['DryRun'] = `$true" }
         if ($SkipFluentBit) { $paramsLines += "    `$installParams['SkipFluentBit'] = `$true" }
+        if ($Pair) { $paramsLines += "    `$installParams['Pair'] = `$true" }
         $paramsLines += @(
             "    & " + (ConvertTo-PsSingleQuoted $scriptPath) + " @installParams",
             "    if (`$LASTEXITCODE -and `$LASTEXITCODE -ne 0) { `$exitCode = `$LASTEXITCODE }",
@@ -432,6 +435,17 @@ try {
         Write-Host "  Verify health:   cyberledger status" -ForegroundColor DarkGray
         Write-Host "  Send test event: cyberledger test" -ForegroundColor DarkGray
         Write-Host "  Agent task:      Get-ScheduledTask -TaskName $TaskName" -ForegroundColor DarkGray
+    } elseif ($Pair) {
+        Write-Host "CyberLedger installed! Starting browser pairing..." -ForegroundColor Green
+        Write-Host ""
+        $cliExe = Join-Path $VenvDir "Scripts\cyberledger.exe"
+        $authArgs = @("auth", "--api-url", $ApiUrl, "--hostname", $Hostname)
+        if ($Allowlist) { $authArgs += @("--allowlist", $Allowlist) }
+        if ($DryRun) { $authArgs += "--dry-run" }
+        & $cliExe @authArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Host pairing failed (exit code $LASTEXITCODE)."
+        }
     } else {
         Write-Host "CyberLedger installed!" -ForegroundColor Green
         Write-Host "  Next step - pair this host in your browser (in Administrator PowerShell):"

@@ -46,7 +46,7 @@ export const AddServerModal = memo(function AddServerModal({
 
   const isCustomApi = API_URL !== "https://api.cyberledger.dev";
   const linuxApiUrlFlag = isCustomApi ? ` --api-url "${API_URL}"` : "";
-  const windowsApiUrlFlag = isCustomApi ? ` -ApiUrl "${API_URL}"` : "";
+  const windowsApiUrlFlag = isCustomApi ? ` -ApiUrl '${API_URL}'` : "";
 
   const installCommand =
     targetOs === "linux"
@@ -54,8 +54,8 @@ export const AddServerModal = memo(function AddServerModal({
         ? `curl -sSL "${WWW_URL}/install.sh" | sudo bash && printf '%s\\n' "${createdKey}" | sudo cyberledger auth --key-stdin${linuxApiUrlFlag}`
         : `curl -sSL "${WWW_URL}/install.sh" | sudo bash && sudo cyberledger auth${linuxApiUrlFlag}`
       : createdKey
-        ? `& ([scriptblock]::Create((irm "${WWW_URL}/install.ps1"))) -Key "${createdKey}"${windowsApiUrlFlag}`
-        : `irm "${WWW_URL}/install.ps1" | iex; cyberledger auth${linuxApiUrlFlag}`;
+        ? `powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm '${WWW_URL}/install.ps1'))) -Key '${createdKey}'${windowsApiUrlFlag}"`
+        : `powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm '${WWW_URL}/install.ps1'))) -Pair${windowsApiUrlFlag}"`;
 
   const handleCopy = async () => {
     await navigator.clipboard?.writeText(installCommand).catch(() => null);
@@ -135,8 +135,8 @@ export const AddServerModal = memo(function AddServerModal({
               </>
             ) : (
               <>
-                Run in an <strong>Administrator PowerShell</strong> window on Windows 10/11 or
-                Server 2019+ to install the{" "}
+                Run in <strong>Command Prompt (cmd)</strong> or <strong>PowerShell</strong> on
+                Windows 10/11 or Server 2019+ (auto-prompts for Administrator access) to install the{" "}
                 <code className="font-mono text-[12px]">cyberledger</code> CLI, Windows Defender
                 Firewall SOAR agent, and Fluent Bit Event Log collectors.
               </>
@@ -146,7 +146,7 @@ export const AddServerModal = memo(function AddServerModal({
           <div className="border-line bg-well mt-4 flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
             <code className="text-ink-soft overflow-x-auto font-mono text-[11.5px] whitespace-nowrap">
               <span className="text-accent mr-1.5 select-none">
-                {targetOs === "linux" ? "$" : "PS>"}
+                {targetOs === "linux" ? "$" : ">"}
               </span>
               {installCommand}
             </code>

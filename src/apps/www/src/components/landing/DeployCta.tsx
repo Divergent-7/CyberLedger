@@ -1,7 +1,8 @@
 import { CopyInstallButton, DeployAuthActions } from "@/components/landing/LandingAuthActions";
 
 const LINUX_INSTALL_CMD = "curl -sSL https://www.cyberledger.dev/install.sh | sudo bash";
-const WINDOWS_INSTALL_CMD = "irm https://www.cyberledger.dev/install.ps1 | iex";
+const WINDOWS_INSTALL_CMD =
+  'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://www.cyberledger.dev/install.ps1 | iex"';
 
 export function DeployCta() {
   return (
@@ -41,7 +42,7 @@ export function DeployCta() {
               </div>
               <div className="border-line bg-panel flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
                 <code className="text-ink overflow-x-auto whitespace-nowrap">
-                  <span className="text-accent mr-2">PS&gt;</span>
+                  <span className="text-accent mr-2">&gt;</span>
                   {WINDOWS_INSTALL_CMD}
                 </code>
                 <CopyInstallButton command={WINDOWS_INSTALL_CMD} />
