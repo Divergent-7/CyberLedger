@@ -140,24 +140,45 @@ export const MitigationsPanel = memo(function MitigationsPanel({
               <span className="text-ink-muted font-mono text-[11px]">No registered hosts</span>
             );
           }
+          const failedDeliveries = deliveries.filter(
+            (delivery) => delivery.status === "failed" && delivery.errorMessage,
+          );
           return (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-ink-secondary font-mono text-[11px]">
-                {stats.applied}/{stats.total} applied
-              </span>
-              {deliveries.map((delivery) => {
-                const hostName =
-                  hostsById.get(delivery.hostId)?.hostname ?? delivery.hostId.slice(0, 8);
-                return (
-                  <span
-                    key={delivery.id}
-                    title={delivery.errorMessage ?? `${hostName}: ${delivery.status}`}
-                    className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${DELIVERY_PILL[delivery.status] ?? "border-line bg-well text-ink-muted"}`}
-                  >
-                    {hostName}: {delivery.status}
-                  </span>
-                );
-              })}
+            <div className="flex flex-col gap-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-ink-secondary font-mono text-[11px]">
+                  {stats.applied}/{stats.total} applied
+                </span>
+                {deliveries.map((delivery) => {
+                  const hostName =
+                    hostsById.get(delivery.hostId)?.hostname ?? delivery.hostId.slice(0, 8);
+                  return (
+                    <span
+                      key={delivery.id}
+                      title={delivery.errorMessage ?? `${hostName}: ${delivery.status}`}
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${DELIVERY_PILL[delivery.status] ?? "border-line bg-well text-ink-muted"}`}
+                    >
+                      {hostName}: {delivery.status}
+                    </span>
+                  );
+                })}
+              </div>
+              {failedDeliveries.length > 0 ? (
+                <div className="flex flex-col gap-0.5">
+                  {failedDeliveries.map((delivery) => {
+                    const hostName =
+                      hostsById.get(delivery.hostId)?.hostname ?? delivery.hostId.slice(0, 8);
+                    return (
+                      <p
+                        key={`${delivery.id}-error`}
+                        className="text-danger max-w-[360px] font-mono text-[10.5px] leading-snug break-words"
+                      >
+                        {hostName}: {delivery.errorMessage}
+                      </p>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
           );
         },
