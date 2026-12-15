@@ -30,13 +30,13 @@ Suppress a lint rule only when strictly justified using an inline disable commen
 
 ## Deployment Rules
 
-Pushing to `main` auto-deploys only Vercel frontends (`@cyberledger/www`, `@cyberledger/dashboard`) and Drizzle migrations (`.github/workflows/db-migrate.yml`). Deploy the remaining targets manually when your changes touch them:
+Pushing to `main` auto-deploys Vercel frontends (`@cyberledger/www`, `@cyberledger/dashboard`), Drizzle migrations (`.github/workflows/db-migrate.yml`), and path-filtered Railway services (`.github/workflows/deploy-api.yml`, `.github/workflows/deploy-ai.yml`) via `RAILWAY_API_TOKEN`:
 
-| Changed path                                    | Deploy action                                                                                           |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `src/apps/api/**` (or shared `src/packages/**`) | Deploy `cyberledger-api` and `cyberledger-worker`: `railway up --service <name> --ci` from repo root    |
-| `services/ai/**`                                | Deploy `cyberledger-ai`: `railway up ./services/ai --path-as-root --service cyberledger-ai --ci`        |
-| `services/cyber/agent/**` (code, assets, deps)  | Bump version and publish to PyPI (tag `agent-v*` or `uv publish`); see `services/cyber/agent/AGENTS.md` |
+| Changed path                                     | Deploy action                                                                                                             |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `src/apps/api/**` or `src/packages/contracts/**` | Auto-deploys `cyberledger-api` & `cyberledger-worker` on `main` (manual: `railway up --service <name> --ci`)              |
+| `services/ai/**`                                 | Auto-deploys `cyberledger-ai` on `main` (manual: `railway up ./services/ai --path-as-root --service cyberledger-ai --ci`) |
+| `services/cyber/agent/**` (code, assets, deps)   | Bump version and publish to PyPI (tag `agent-v*` or `uv publish`); see `services/cyber/agent/AGENTS.md`                   |
 
 - **Railway CLI caveats:** Deploy Railway via CLI only (never link Railway to GitHub), omit `.` in `railway up`, pipe TTY spinners when non-interactive, and bind Python services to `0.0.0.0` (Railway VM healthchecks probe IPv4).
 - **When driving Windows from WSL**, follow the `WSL ↔ Windows interop` section in `.agents/skills/verify-cyberledger/SKILL.md`.

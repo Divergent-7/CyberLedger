@@ -1,0 +1,53 @@
+name: Deploy API & Worker (Railway)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/apps/api/**"
+      - "src/packages/contracts/**"
+      - "package.json"
+      - "bun.lock"
+      - "bunfig.toml"
+      - "tsconfig.base.json"
+      - "tsconfig.json"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-railway-api-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RAILWAY_PROJECT_ID: dfa9e56f-0b16-421f-8b4c-b3cc3d91d629
+  RAILWAY_ENVIRONMENT: production
+
+jobs:
+  deploy:
+    name: Deploy ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - cyberledger-api
+          - cyberledger-worker
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+
+      - name: Deploy ${{ matrix.service }}
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+        run: |
+          railway up \
+            --project "$RAILWAY_PROJECT_ID" \
+            --environment "$RAILWAY_ENVIRONMENT" \
+            --service "${{ matrix.service }}" \
+            --ci | cat
