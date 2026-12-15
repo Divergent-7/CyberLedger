@@ -10,6 +10,7 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "skipLibCheck": true,
-    "incremental": true
+    "incremental": true,
+    "typeRoots": ["${configDir}/node_modules/@types", "./node_modules/@types"]
   }
 }

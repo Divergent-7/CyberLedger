@@ -16,6 +16,7 @@ Run `bun run verify` before opening or updating a PR. CI runs the same command i
 | Access each Drizzle table, `neon_auth.*` query, and Redis keyspace (`ip_profile:*`, `apikey:*`, `device_pair:*`, `throttle:*`) only from its owning domain service; do not inject `DatabaseService` in domain controllers | `bun lint` (`eslint/no-restricted-imports` and `eslint/no-restricted-syntax` in `bunfig.toml`)        |
 | Use `DATABASE_URL_UNPOOLED` (non-pooler) for production Drizzle migrations                                                                                                                                                | `.github/workflows/db-migrate.yml`                                                                    |
 | Derive API row types from Drizzle schema exports (`src/apps/api/src/database/schema.ts`) instead of hand-copying columns                                                                                                  | Judgment call (review)                                                                                |
+| Check `src/apps/api/src/database/schema.ts` before writing raw SQL (`neon_auth.*` columns are camelCase; `public.*` columns are snake_case) and run ad-hoc read-only queries via `bun run db:query "<sql>" [--railway]`   | `bun run db:query` (`src/apps/api/src/scripts/db-query.ts`)                                           |
 | Use `commander` for Node CLI flags, `ioredis` URL parsing, and single atomic SQL statements before adding custom parsers or multi-query flows                                                                             | Judgment call (review)                                                                                |
 | Test real Drizzle SQL and service behavior instead of in-memory repository fakes that re-implement sorting or filtering                                                                                                   | Judgment call (review)                                                                                |
 
@@ -29,5 +30,6 @@ Suppress a lint rule only when strictly justified using an inline disable commen
 
 ## Deployment Rules
 
-- **Never connect Railway to GitHub.** Do not link any GitHub repository to Railway or configure GitHub-triggered deployments in Railway.
+- **Deploy Railway services via CLI only (never link Railway to GitHub).** Run `railway up --service <name> --ci` from repo root (omit `.`; use `railway up ./services/ai --path-as-root --service cyberledger-ai --ci` for `services/ai`), pipe TTY spinners when non-interactive, and bind Python services to `0.0.0.0` (Railway VM healthchecks probe IPv4).
 - **Publish `cyberledger-agent` to PyPI when agent code or bundled assets change.** Both `install.sh` and `install.ps1` install from PyPI without downloading the repo. See `services/cyber/agent/AGENTS.md` for the release trigger and checklist.
+- **When driving Windows from WSL**, follow the `WSL ↔ Windows interop` section in `.agents/skills/verify-cyberledger/SKILL.md`.

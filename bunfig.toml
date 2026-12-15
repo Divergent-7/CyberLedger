@@ -449,9 +449,9 @@ files = ["src/apps/api/src/auth/org-membership.service.ts"]
   },
 ]
 
-# Standalone CLI script (runs outside NestJS DI)
+# Standalone CLI scripts (run outside NestJS DI)
 [[lint.overrides]]
-files = ["src/apps/api/src/scripts/create-api-key.ts"]
+files = ["src/apps/api/src/scripts/create-api-key.ts", "src/apps/api/src/scripts/db-query.ts"]
 [lint.overrides.rules]
 "eslint/no-restricted-imports" = "off"
 "eslint/no-restricted-syntax" = [
@@ -490,6 +490,8 @@ files = ["src/**/*.test.{ts,tsx}"]
 [lint.overrides.rules]
 "eslint/no-restricted-imports" = "off"
 "eslint/no-restricted-syntax" = "off"
+# bun:test's expect(...).rejects matchers trigger false positives under type-aware await-thenable in excluded test files.
+"typescript/await-thenable" = "off"
 "eslint/no-restricted-properties" = ["error", {
   object = "Bun",
   property = "sleep",

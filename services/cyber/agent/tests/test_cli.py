@@ -555,3 +555,21 @@ def test_default_hostname_appends_wsl_and_machine_id_prevents_duplicates(tmp_pat
     second_env = load_env_file(env_file)
     assert second_env["CYBERLEDGER_HOST_KEY"] == "linux-deadbeef1234"
     assert second_env["CYBERLEDGER_HOSTNAME"] == "name-two"
+
+
+def test_python_module_entrypoints_execute_cleanly() -> None:
+    import subprocess
+    import sys
+
+    for args in (
+        ["-m", "cyberledger_agent", "--help"],
+        ["-m", "cyberledger_agent.cli", "--help"],
+        ["-m", "cyberledger_agent.cli", "run", "--help"],
+    ):
+        proc = subprocess.run(
+            [sys.executable, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"{args} failed: {proc.stderr}"

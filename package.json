@@ -14,6 +14,7 @@
     "start:api": "bun --filter @cyberledger/api start",
     "start:worker": "bun --filter @cyberledger/api start:worker",
     "build": "bun --filter './src/apps/*' build",
+    "db:query": "bun --cwd src/apps/api src/scripts/db-query.ts",
     "check": "bun --workspaces run check",
     "lint": "bun lint",
     "fmt": "bun fmt",

@@ -1,5 +1,7 @@
 import "reflect-metadata";
 import { describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 import type { Type } from "@nestjs/common";
 
@@ -189,5 +191,19 @@ describe("NestJS DI module wiring (AppModule & WorkerModule)", () => {
       expect(providers).not.toContain(RealtimeGatewayService);
       expect(providers).not.toContain(TelemetryResetService);
     }
+  });
+
+  it("packages all @cyberledger/contracts runtime assets in Dockerfile and keeps install.ps1 PyPI-only", () => {
+    const repoRoot = path.resolve(import.meta.dir, "../../../..");
+    const dockerfile = readFileSync(path.join(repoRoot, "src/apps/api/Dockerfile"), "utf8");
+    expect(dockerfile).toContain("src/packages/contracts/package.json");
+    expect(dockerfile).toContain("src/packages/contracts/node_modules");
+    expect(dockerfile).toContain("src/packages/contracts/dist");
+    expect(dockerfile).toContain("src/packages/contracts/src");
+
+    const installPs1 = readFileSync(path.join(repoRoot, "src/apps/www/public/install.ps1"), "utf8");
+    expect(installPs1).not.toContain("archive/refs/heads");
+    expect(installPs1).toContain("-m cyberledger_agent --env-file");
+    expect(installPs1).toContain('-notlike "*WindowsApps*"');
   });
 });

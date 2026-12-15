@@ -3,6 +3,7 @@
   "compilerOptions": {
     "jsx": "react-jsx",
     "types": ["vite/client", "bun"],
+    "typeRoots": ["./node_modules/@types", "./node_modules"],
     "paths": {
       "@/*": ["./src/*"]
     }

@@ -179,3 +179,11 @@ Executable script: [control-cyberledger](./scripts/control-cyberledger.ts) (`#!/
 | `control-cyberledger cli [--save <file>] -- <cmd...>`                                                             | Run a repo CLI command and save command, exit code, stdout, and stderr          |
 | `control-cyberledger db-query <sql> [--params '<json>'] [--save <file>]`                                          | Read-only SQL transaction check for DB side effects                             |
 | `control-cyberledger cleanup`                                                                                     | Stop recorded process groups, delete scratch state, preserve evidence           |
+
+## WSL ↔ Windows interop
+
+When driving Windows from WSL2:
+
+- **Prevent PowerShell hangs:** Always invoke `powershell.exe -NoProfile -NonInteractive -InputFormat None -Command '...' < /dev/null`. Omitting `< /dev/null` or `-InputFormat None` causes `powershell.exe` to hang waiting on stdin.
+- **Avoid nested bash + PowerShell quoting:** Stage multi-line or `$`-bearing PowerShell scripts in `/mnt/c/Users/<user>/AppData/Local/Temp/*.ps1` and run them with `-ExecutionPolicy Bypass -File "C:\Users\<user>\AppData\Local\Temp\..."`.
+- **Avoid Fluent Bit loopback collisions:** WSL2's `localhostForwarding` forwards Windows `127.0.0.1:24224` into WSL when Windows has no listener on `24224`. When running agents on both WSL and Windows on the same PC, assign WSL a distinct `CYBERLEDGER_FLUENT_RELAY_PORT` (e.g. `24225`) in both `/etc/cyberledger/agent.env` and `/etc/fluent-bit/cyberledger/fluent-bit.conf`.
