@@ -586,6 +586,24 @@ export function useDashboardMutations(
     [apiClient, orgId, queryClient],
   );
 
+  const deleteHost = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!orgId) return false;
+      try {
+        const removed = await apiClient.deleteHost(id);
+        queryClient.setQueryData<ApiHost[]>(dashboardKeys.hosts(orgId), (prev = []) =>
+          prev.filter((item) => item.id !== id),
+        );
+        toast.success(`Removed host "${removed.hostname}"`);
+        return true;
+      } catch (err) {
+        toast.error(formatError(err, "Failed to remove host"));
+        return false;
+      }
+    },
+    [apiClient, orgId, queryClient],
+  );
+
   const deleteAllowlist = useCallback(
     async (id: string) => {
       if (!orgId) return;
@@ -709,6 +727,7 @@ export function useDashboardMutations(
     updateIncidentStatus,
     createAllowlist,
     deleteAllowlist,
+    deleteHost,
     createApiKey,
     revokeApiKey,
     saveSettings,

@@ -834,7 +834,14 @@ export function ConsoleShell({
                     <ServersCard
                       hosts={hosts}
                       activeHostId={search.hostId}
+                      canManageHosts={userCanManageOrg}
                       onSelectHost={handleSelectHost}
+                      onDeleteHost={async (host) => {
+                        const ok = await mutations.deleteHost(host.id);
+                        if (ok && search.hostId === host.id) {
+                          onUpdateSearch({ hostId: "all" });
+                        }
+                      }}
                       onAddServer={() => setModalOpen(true)}
                     />
                   ) : null}

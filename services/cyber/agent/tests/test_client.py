@@ -82,6 +82,7 @@ def test_agent_config_handshake_auth_matches_api_contract() -> None:
         api_url="https://api.cyberledger.dev/",
         api_key="cl_live_test_key",
         hostname="Prod-Edge-01",
+        host_key="Prod-Edge-01",
         host_ip="10.0.1.12",
         dry_run=True,
     )

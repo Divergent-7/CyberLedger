@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
+import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { Pool } from "pg";
@@ -9,7 +10,12 @@ import type { DatabaseService } from "../database/database.service.js";
 import * as schema from "../database/schema.js";
 import { IngestBatchSchema } from "../ingest/ingest.schema.js";
 import { HostsController } from "./hosts.controller.js";
-import { HostsService, normalizeHostKey } from "./hosts.service.js";
+import {
+  HOST_STALE_AFTER_MS,
+  HostsService,
+  normalizeHostKey,
+  resolveEffectiveHostStatus,
+} from "./hosts.service.js";
 
 const ORG_ID = "22222222-2222-4222-8222-222222222222";
 const USER_ID = "33333333-3333-4333-8333-333333333333";
@@ -50,7 +56,7 @@ function makeHostTuple(overrides: Partial<schema.HostRow> = {}): unknown[] {
   ];
 }
 
-function createHostsHarness(listRows: unknown[][] = []) {
+function createHostsHarness(listRows: unknown[][] = [], deleteRows: unknown[][] = []) {
   const queries: RecordedQuery[] = [];
   const fakePool = {
     query(queryConfig: { text: string }, values: unknown[] = []) {
@@ -60,6 +66,9 @@ function createHostsHarness(listRows: unknown[][] = []) {
       }
       if (queryConfig.text.startsWith('select "id", "organization_id"')) {
         return Promise.resolve({ rows: listRows, fields: [] });
+      }
+      if (queryConfig.text.startsWith('delete from "hosts"')) {
+        return Promise.resolve({ rows: deleteRows, fields: [] });
       }
       return Promise.resolve({ rows: [], fields: [] });
     },
@@ -156,5 +165,86 @@ describe("HostsService & HostsController", () => {
       'SELECT org_hosts."id" FROM (SELECT "hosts"."id" AS "id" FROM "hosts" WHERE "hosts"."organization_id" = $1) AS org_hosts',
     );
     expect(queries[0]?.values).toEqual([ORG_ID]);
+  });
+
+  it("treats stale online hosts as offline and sorts live online hosts first", async () => {
+    const now = Date.now();
+    const staleDate = new Date(now - HOST_STALE_AFTER_MS - 60_000);
+    const freshDate = new Date(now - 10_000);
+
+    const staleTuple = makeHostTuple({
+      id: "019a4f30-7c1b-7000-8000-000000000002",
+      hostKey: "stale-host",
+      hostname: "stale-host",
+      status: "online",
+      lastSeenAt: staleDate,
+    });
+    const freshTuple = makeHostTuple({
+      id: HOST_ID,
+      hostKey: "fresh-host",
+      hostname: "fresh-host",
+      status: "online",
+      lastSeenAt: freshDate,
+    });
+
+    const { controller } = createHostsHarness([staleTuple, freshTuple]);
+    const auth: VerifiedUserAuth = {
+      userId: USER_ID,
+      email: "owner@cyberledger.dev",
+      organizationId: ORG_ID,
+      role: "owner",
+    };
+
+    const res = await controller.list(auth);
+    expect(res.hosts.map((h) => [h.hostKey, h.status])).toEqual([
+      ["fresh-host", "online"],
+      ["stale-host", "offline"],
+    ]);
+
+    const helperResult = resolveEffectiveHostStatus(
+      {
+        id: HOST_ID,
+        organizationId: ORG_ID,
+        hostKey: "h",
+        hostname: "h",
+        ipAddress: null,
+        osInfo: null,
+        agentVersion: null,
+        status: "online",
+        lastLogAt: null,
+        lastSeenAt: null,
+        createdAt: new Date(now),
+      },
+      now,
+    );
+    expect(helperResult.status).toBe("offline");
+  });
+
+  it("deletes a host scoped by org for owner/admin and rejects unauthorized or invalid requests", async () => {
+    const deletedTuple = makeHostTuple({ status: "offline" });
+    const { controller, queries } = createHostsHarness([], [deletedTuple]);
+    const ownerAuth: VerifiedUserAuth = {
+      userId: USER_ID,
+      email: "owner@cyberledger.dev",
+      organizationId: ORG_ID,
+      role: "owner",
+    };
+    const memberAuth: VerifiedUserAuth = {
+      ...ownerAuth,
+      role: "member",
+    };
+
+    const res = await controller.remove(ownerAuth, HOST_ID);
+    expect(res.host.id).toBe(HOST_ID);
+    expect(queries[0]?.text).toContain('delete from "hosts"');
+    expect(queries[0]?.values).toEqual([HOST_ID, ORG_ID]);
+
+    await expect(controller.remove(memberAuth, HOST_ID)).rejects.toThrow(ForbiddenException);
+    await expect(controller.remove(ownerAuth, "not-a-uuid")).rejects.toThrow(BadRequestException);
+
+    const emptyHarness = createHostsHarness([], []);
+    await expect(emptyHarness.controller.remove(ownerAuth, HOST_ID)).rejects.toThrow(
+      NotFoundException,
+    );
   });
 });

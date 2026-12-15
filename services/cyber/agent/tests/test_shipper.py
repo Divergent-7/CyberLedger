@@ -16,6 +16,7 @@ def _make_config(port: int = 0) -> AgentConfig:
         api_url="https://api.cyberledger.dev",
         api_key="cl_live_shipper_test",
         hostname="prod-edge-01",
+        host_key="prod-edge-01",
         host_ip="10.0.1.12",
         dry_run=True,
         fluent_relay_port=port,

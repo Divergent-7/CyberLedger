@@ -37,6 +37,8 @@ from .config import (
     default_allowlist_file,
     default_env_file,
     default_firewall_backend,
+    default_host_key,
+    default_hostname,
     is_windows,
 )
 from .shipper import FluentBitRelayServer
@@ -381,6 +383,7 @@ def _build_agent_env_values(
         "CYBERLEDGER_API_URL": api_url,
         "CYBERLEDGER_API_KEY": api_key,
         "CYBERLEDGER_HOSTNAME": hostname,
+        "CYBERLEDGER_HOST_KEY": file_env.get("CYBERLEDGER_HOST_KEY") or default_host_key(hostname),
         "CYBERLEDGER_FIREWALL_BACKEND": file_env.get(
             "CYBERLEDGER_FIREWALL_BACKEND", default_firewall_backend()
         ),
@@ -497,7 +500,7 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
             hostname,
             "CYBERLEDGER_HOSTNAME",
             file_env,
-            socket.gethostname(),
+            default_hostname(),
         )
         resolved_allowlist = _resolve_setting(
             allowlist,
@@ -641,7 +644,7 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
             file_env,
             "https://api.cyberledger.dev",
         ).rstrip("/")
-        hostname = _resolve_setting(None, "CYBERLEDGER_HOSTNAME", file_env, socket.gethostname())
+        hostname = _resolve_setting(None, "CYBERLEDGER_HOSTNAME", file_env, default_hostname())
         backend = _resolve_setting(
             None, "CYBERLEDGER_FIREWALL_BACKEND", file_env, default_firewall_backend()
         )
@@ -705,8 +708,11 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
         ).rstrip("/")
         resolved_api_key = _resolve_setting(api_key, "CYBERLEDGER_API_KEY", file_env)
         resolved_hostname = _resolve_setting(
-            hostname, "CYBERLEDGER_HOSTNAME", file_env, socket.gethostname()
+            hostname, "CYBERLEDGER_HOSTNAME", file_env, default_hostname()
         )
+        resolved_host_key = _resolve_setting(
+            None, "CYBERLEDGER_HOST_KEY", file_env, default_host_key(resolved_hostname)
+        ).lower()
 
         if not resolved_api_key:
             if env_perm_denied:
@@ -722,6 +728,7 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
         if is_windows():
             event_payload: dict[str, object] = {
                 "hostname": resolved_hostname,
+                "host_key": resolved_host_key,
                 "source_layer": "linux_auth",
                 "service_name": "windows_security",
                 "events": [
@@ -742,6 +749,7 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
         else:
             event_payload = {
                 "hostname": resolved_hostname,
+                "host_key": resolved_host_key,
                 "source_layer": "linux_auth",
                 "events": [
                     "sshd[9999]: Failed password for root from 203.0.113.45 port 54321 ssh2 (cyberledger cli test)"

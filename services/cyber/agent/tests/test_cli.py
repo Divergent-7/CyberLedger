@@ -515,3 +515,43 @@ def test_uninstall_requires_privilege_and_invokes_linux_cleanup(capsys) -> None:
     assert rc == 0
     mocked_uninstall.assert_called_once_with(keep_config=True)
     assert "configuration preserved" in capsys.readouterr().out
+
+
+def test_default_hostname_appends_wsl_and_machine_id_prevents_duplicates(tmp_path: Path) -> None:
+    from cyberledger_agent.config import default_host_key, default_hostname
+
+    with (
+        patch("cyberledger_agent.config.is_windows", return_value=False),
+        patch("cyberledger_agent.config.platform.release", return_value="6.18.58.1-microsoft-standard-WSL2"),
+        patch("cyberledger_agent.config.socket.gethostname", return_value="MOHAMED-PC"),
+    ):
+        assert default_hostname() == "MOHAMED-PC-wsl"
+
+    with (
+        patch("cyberledger_agent.config.is_windows", return_value=True),
+        patch("cyberledger_agent.config.socket.gethostname", return_value="MOHAMED-PC"),
+    ):
+        assert default_hostname() == "MOHAMED-PC"
+
+    with patch("cyberledger_agent.config.detect_machine_id", return_value="linux-deadbeef1234"):
+        assert default_host_key("server-a") == "linux-deadbeef1234"
+        assert default_host_key("server-b") == "linux-deadbeef1234"
+
+    env_file = tmp_path / "agent.env"
+    with (
+        patch("cyberledger_agent.config.detect_machine_id", return_value="linux-deadbeef1234"),
+        patch("sys.stdin", io.StringIO("cl_live_first\n")),
+    ):
+        assert main_cli(["auth", "--key-stdin", "--hostname", "name-one", "--env-file", str(env_file), "--no-restart"]) == 0
+    first_env = load_env_file(env_file)
+    assert first_env["CYBERLEDGER_HOST_KEY"] == "linux-deadbeef1234"
+    assert first_env["CYBERLEDGER_HOSTNAME"] == "name-one"
+
+    with (
+        patch("cyberledger_agent.config.detect_machine_id", return_value="linux-deadbeef1234"),
+        patch("sys.stdin", io.StringIO("cl_live_second\n")),
+    ):
+        assert main_cli(["auth", "--key-stdin", "--hostname", "name-two", "--env-file", str(env_file), "--no-restart"]) == 0
+    second_env = load_env_file(env_file)
+    assert second_env["CYBERLEDGER_HOST_KEY"] == "linux-deadbeef1234"
+    assert second_env["CYBERLEDGER_HOSTNAME"] == "name-two"

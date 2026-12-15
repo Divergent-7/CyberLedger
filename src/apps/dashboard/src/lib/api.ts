@@ -181,6 +181,13 @@ export class CyberLedgerApiClient {
     return data.hosts;
   }
 
+  async deleteHost(id: string): Promise<ApiHost> {
+    const data = await this.request<{ host: ApiHost }>(`/api/v1/hosts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    return data.host;
+  }
+
   async listMitigations(
     params: {
       target_ip?: string;

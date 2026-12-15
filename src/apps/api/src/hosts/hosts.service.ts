@@ -1,8 +1,18 @@
-import { Injectable } from "@nestjs/common";
+import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { and, asc, desc, eq, type SQL, sql } from "drizzle-orm";
 
+import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { DatabaseService } from "../database/database.service.js";
 import { type HostRow, hosts } from "../database/schema.js";
+
+/**
+ * Agents send Socket.io heartbeats every 30s. If no heartbeat has been recorded
+ * within 2 minutes (e.g. abrupt server restart or host power loss), treat the
+ * host as offline so decommissioned/crashed hosts never stay stuck "online".
+ */
+export const HOST_STALE_AFTER_MS = 120_000;
+
+const HOST_ADMIN_ROLES = new Set<string>(["owner", "admin"]);
 
 export interface UpsertIngestHostInput {
   readonly organizationId: string;
@@ -33,16 +43,59 @@ export function normalizeHostKey(rawHostKey: string): string {
   return rawHostKey.trim().toLowerCase();
 }
 
+export function resolveEffectiveHostStatus(row: HostRow, nowMs: number = Date.now()): HostRow {
+  if (row.status !== "online") {
+    return row;
+  }
+  const lastSeenMs = row.lastSeenAt ? row.lastSeenAt.getTime() : Number.NaN;
+  if (!Number.isFinite(lastSeenMs) || nowMs - lastSeenMs > HOST_STALE_AFTER_MS) {
+    return { ...row, status: "offline" };
+  }
+  return row;
+}
+
 @Injectable()
 export class HostsService {
   constructor(private readonly database: DatabaseService) {}
 
   async listByOrganization(organizationId: string): Promise<HostRow[]> {
-    return this.database.db
+    const rows = await this.database.db
       .select()
       .from(hosts)
       .where(eq(hosts.organizationId, organizationId))
       .orderBy(asc(hosts.status), desc(hosts.lastSeenAt), asc(hosts.hostname));
+
+    const nowMs = Date.now();
+    return rows
+      .map((row) => resolveEffectiveHostStatus(row, nowMs))
+      .sort((a, b) => {
+        if (a.status !== b.status) {
+          return a.status === "online" ? -1 : 1;
+        }
+        const aTime = a.lastSeenAt?.getTime() ?? 0;
+        const bTime = b.lastSeenAt?.getTime() ?? 0;
+        if (aTime !== bTime) {
+          return bTime - aTime;
+        }
+        return a.hostname.localeCompare(b.hostname);
+      });
+  }
+
+  async deleteHost(auth: VerifiedUserAuth, hostId: string): Promise<HostRow> {
+    if (!HOST_ADMIN_ROLES.has(auth.role)) {
+      throw new ForbiddenException("Only organization owners and admins can remove hosts");
+    }
+
+    const [deleted] = await this.database.db
+      .delete(hosts)
+      .where(and(eq(hosts.id, hostId), eq(hosts.organizationId, auth.organizationId)))
+      .returning();
+
+    if (!deleted) {
+      throw new NotFoundException("Host not found");
+    }
+
+    return deleted;
   }
 
   async upsertFromIngest(input: UpsertIngestHostInput): Promise<string> {

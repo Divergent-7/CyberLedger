@@ -40,6 +40,51 @@ def _is_wsl() -> bool:
     return "microsoft" in platform.release().lower()
 
 
+def default_hostname() -> str:
+    """Return a clean default host display name, distinguishing WSL from its Windows host."""
+    base = socket.gethostname().strip()
+    if not is_windows() and _is_wsl() and base and not base.lower().endswith("-wsl"):
+        return f"{base}-wsl"
+    return base
+
+
+def detect_machine_id() -> str | None:
+    """Return a stable OS machine identifier so renaming a host never creates a duplicate device."""
+    if is_windows():
+        try:
+            import winreg  # type: ignore[import-not-found]
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Cryptography",
+            ) as key:
+                raw, _ = winreg.QueryValueEx(key, "MachineGuid")
+                guid = str(raw).strip().lower()
+                if guid:
+                    return f"win-{guid}"
+        except Exception:
+            return None
+        return None
+
+    for candidate in (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id")):
+        try:
+            if candidate.is_file():
+                mid = candidate.read_text(encoding="utf-8", errors="ignore").strip().lower()
+                if mid:
+                    return f"linux-{mid[:64]}"
+        except OSError:
+            continue
+    return None
+
+
+def default_host_key(hostname: str) -> str:
+    """Prefer the stable OS machine ID, falling back to normalized hostname."""
+    machine_id = detect_machine_id()
+    if machine_id:
+        return machine_id
+    return hostname.strip().lower()
+
+
 def _has_binary(name: str, fallback: str) -> bool:
     return bool(shutil.which(name)) or Path(fallback).is_file()
 
@@ -171,13 +216,13 @@ class AgentConfig:
             raise ValueError("CYBERLEDGER_API_KEY is required")
 
         resolved_hostname = (
-            hostname or os.environ.get("CYBERLEDGER_HOSTNAME") or socket.gethostname()
+            hostname or os.environ.get("CYBERLEDGER_HOSTNAME") or default_hostname()
         ).strip()
         if not resolved_hostname:
             raise ValueError("hostname must not be empty")
 
         resolved_host_key = (
-            host_key or os.environ.get("CYBERLEDGER_HOST_KEY") or resolved_hostname.lower()
+            host_key or os.environ.get("CYBERLEDGER_HOST_KEY") or default_host_key(resolved_hostname)
         ).strip().lower()
 
         resolved_host_ip = (
