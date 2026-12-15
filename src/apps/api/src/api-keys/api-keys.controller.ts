@@ -1,3 +1,4 @@
+import { CreateApiKeySchema } from "@cyberledger/contracts";
 import {
   Body,
   Controller,
@@ -9,21 +10,16 @@ import {
   Post,
   UseGuards,
 } from "@nestjs/common";
-import { z } from "zod";
 
 import { CurrentUser } from "../auth/auth.decorators.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { NeonAuthGuard } from "../auth/neon-auth.guard.js";
-import { ApiKeyNameSchema, parseOrThrowBadRequest, UuidSchema } from "../common/validation.js";
+import { parseOrThrowBadRequest, UuidSchema } from "../common/validation.js";
 import {
   type ApiKeyMetadata,
   ApiKeysService,
   type CreatedApiKeyResponse,
 } from "./api-keys.service.js";
-
-const CreateApiKeySchema = z.object({
-  name: ApiKeyNameSchema,
-});
 
 @Controller("api/v1/api-keys")
 @UseGuards(NeonAuthGuard)

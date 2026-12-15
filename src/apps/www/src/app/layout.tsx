@@ -4,6 +4,7 @@ import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 
 import { DeferredAnalytics } from "@/components/analytics/DeferredAnalytics";
+import { QueryProvider } from "@/components/providers/QueryProvider";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -34,7 +35,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${GeistSans.variable} ${GeistMono.variable}`}>
       <body className="bg-canvas text-ink min-h-screen font-sans antialiased">
-        {children}
+        <QueryProvider>{children}</QueryProvider>
         <DeferredAnalytics />
       </body>
     </html>

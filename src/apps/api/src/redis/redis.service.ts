@@ -39,6 +39,22 @@ export class RedisService implements OnModuleDestroy {
     return this.redisUrl !== null;
   }
 
+  createBlockingClient(): Redis | null {
+    if (!this.redisUrl) {
+      return null;
+    }
+
+    const client = new Redis(this.redisUrl, {
+      maxRetriesPerRequest: null,
+      enableReadyCheck: false,
+      connectTimeout: 5_000,
+    });
+    client.on("error", (error: Error) => {
+      this.logger.warn(`Redis blocking client error: ${error.message}`);
+    });
+    return client;
+  }
+
   getClient(): Redis | null {
     if (!this.redisUrl) {
       return null;

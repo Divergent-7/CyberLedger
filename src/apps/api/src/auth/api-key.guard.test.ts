@@ -4,6 +4,7 @@ import { type ExecutionContext, UnauthorizedException } from "@nestjs/common";
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { Pool } from "pg";
 
+import { ApiKeysService } from "../api-keys/api-keys.service.js";
 import type { DatabaseService } from "../database/database.service.js";
 import * as schema from "../database/schema.js";
 import { type ApiKeyHash, generateApiKey } from "./api-key.crypto.js";
@@ -108,7 +109,8 @@ describe("ApiKeyGuard", () => {
   it("rejects missing or malformed x-api-key without querying cache or database", async () => {
     const cache = new InMemoryApiKeyCache();
     const { database, queries } = createFakeDatabase(new Map());
-    const guard = new ApiKeyGuard(cache as unknown as RedisApiKeyCache, database);
+    const apiKeysService = new ApiKeysService(database, cache as unknown as RedisApiKeyCache);
+    const guard = new ApiKeyGuard(cache as unknown as RedisApiKeyCache, apiKeysService);
 
     await expect(guard.canActivate(createHttpContext({ headers: {} }))).rejects.toBeInstanceOf(
       UnauthorizedException,
@@ -129,7 +131,8 @@ describe("ApiKeyGuard", () => {
         [generated.keyHash, { id: KEY_ID, organizationId: ORG_ID, keyPrefix: generated.keyPrefix }],
       ]),
     );
-    const guard = new ApiKeyGuard(cache as unknown as RedisApiKeyCache, database);
+    const apiKeysService = new ApiKeysService(database, cache as unknown as RedisApiKeyCache);
+    const guard = new ApiKeyGuard(cache as unknown as RedisApiKeyCache, apiKeysService);
 
     const touchDone = waitForNextTouch();
     const firstRequest: AuthenticatedRequest = {
@@ -176,7 +179,8 @@ describe("ApiKeyGuard", () => {
     const generated = generateApiKey();
     const cache = new InMemoryApiKeyCache();
     const { database, queries } = createFakeDatabase(new Map());
-    const guard = new ApiKeyGuard(cache as unknown as RedisApiKeyCache, database);
+    const apiKeysService = new ApiKeysService(database, cache as unknown as RedisApiKeyCache);
+    const guard = new ApiKeyGuard(cache as unknown as RedisApiKeyCache, apiKeysService);
 
     await expect(
       guard.canActivate(createHttpContext({ headers: { "x-api-key": generated.rawKey } })),

@@ -1,0 +1,205 @@
+import { describe, expect, it } from "bun:test";
+
+import { AiTriageService, validateAiServiceUrl } from "./ai-triage.service.js";
+import { INCIDENT_CREATION_THRESHOLD, scoreProfileHeuristic } from "./fallback-scorer.js";
+import type { IpProfile } from "./ip-profile.types.js";
+
+const ORG_ID = "22222222-2222-4222-8222-222222222222";
+
+function makeProfile(overrides: Partial<IpProfile> = {}): IpProfile {
+  return {
+    organizationId: ORG_ID,
+    ip: "203.0.113.45",
+    firstSeenAt: "2026-12-03T18:08:00.000Z",
+    lastSeenAt: "2026-12-03T18:10:00.000Z",
+    totalEvents: 1,
+    counters: {
+      firewallBlocks: 0,
+      http4xx: 0,
+      http5xx: 0,
+      authFailures: 0,
+      appErrors: 0,
+    },
+    layersTouched: ["nginx"],
+    targetedPorts: [],
+    targetedPaths: [],
+    targetedUsernames: [],
+    targetedHosts: ["host-1"],
+    timeline: [],
+    ...overrides,
+  };
+}
+
+describe("scoreProfileHeuristic", () => {
+  it("keeps benign single-layer traffic below incident creation threshold", () => {
+    const assessment = scoreProfileHeuristic(
+      makeProfile({
+        totalEvents: 2,
+        counters: { firewallBlocks: 0, http4xx: 1, http5xx: 0, authFailures: 0, appErrors: 0 },
+        targetedPaths: ["/api/status"],
+      }),
+    );
+
+    expect(assessment.riskScore).toBeLessThan(INCIDENT_CREATION_THRESHOLD);
+    expect(assessment.severity).toBe("low");
+    expect(assessment.analysisSource).toBe("heuristic_fallback");
+  });
+
+  it("scores multi-layer recon, sensitive web probing, and SSH brute force as critical with MITRE TTPs", () => {
+    const assessment = scoreProfileHeuristic(
+      makeProfile({
+        totalEvents: 22,
+        counters: {
+          firewallBlocks: 10,
+          http4xx: 6,
+          http5xx: 0,
+          authFailures: 6,
+          appErrors: 0,
+        },
+        layersTouched: ["firewall", "nginx", "linux_auth"],
+        targetedPorts: [22, 80, 443, 5432],
+        targetedPaths: ["/.env", "/wp-login.php"],
+        targetedUsernames: ["root", "admin"],
+      }),
+    );
+
+    expect(assessment.riskScore).toBeGreaterThanOrEqual(85);
+    expect(assessment.severity).toBe("critical");
+    for (const tactic of ["TA0043", "TA0006", "TA0001"]) {
+      expect(assessment.mitreTactics).toContain(tactic);
+    }
+    for (const technique of ["T1595", "T1110", "T1190"]) {
+      expect(assessment.mitreTechniques).toContain(technique);
+    }
+    expect(assessment.remediationSteps.length).toBeGreaterThan(0);
+    expect(assessment.aiStoryline).toContain("203.0.113.45");
+  });
+});
+
+describe("AiTriageService", () => {
+  it("validates AI_SERVICE_URL eagerly", () => {
+    expect(validateAiServiceUrl("https://ai.internal.cyberledger.dev/")).toBe(
+      "https://ai.internal.cyberledger.dev",
+    );
+    expect(() => validateAiServiceUrl("ftp://ai.internal")).toThrow("protocol");
+    expect(() => validateAiServiceUrl("not-a-url")).toThrow("Invalid AI_SERVICE_URL");
+  });
+
+  it("calls FastAPI /ai/v1/analyze with bearer token and parses structured response", async () => {
+    const prevUrl = process.env.AI_SERVICE_URL;
+    const prevToken = process.env.AI_INTERNAL_TOKEN;
+    const prevFetch = globalThis.fetch;
+
+    let capturedUrl = "";
+    let capturedAuth = "";
+    let capturedBody: Record<string, unknown> = {};
+
+    process.env.AI_SERVICE_URL = "http://ai.internal:8000/";
+    process.env.AI_INTERNAL_TOKEN = "secret-ai-token";
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      capturedUrl =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = init?.headers as Record<string, string> | undefined;
+      capturedAuth = headers?.authorization ?? "";
+      const rawBody = typeof init?.body === "string" ? init.body : "{}";
+      capturedBody = JSON.parse(rawBody) as Record<string, unknown>;
+
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            risk_score: 92,
+            severity: "critical",
+            title: "Coordinated SSH brute force and .env probing",
+            mitre_tactics: ["TA0006", "TA0001"],
+            mitre_techniques: ["T1110", "T1190"],
+            ai_storyline: "Stage-2 LLM storyline from FastAPI.",
+            remediation_steps: ["Block IP immediately"],
+            analysis_source: "ai_stage2",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      const service = new AiTriageService();
+      expect(service.isConfigured()).toBe(true);
+
+      const assessment = await service.analyzeIp(ORG_ID, "203.0.113.45", makeProfile(), []);
+
+      expect(capturedUrl).toBe("http://ai.internal:8000/ai/v1/analyze");
+      expect(capturedAuth).toBe("Bearer secret-ai-token");
+      expect(capturedBody.organization_id).toBe(ORG_ID);
+      expect(capturedBody.attacker_ip).toBe("203.0.113.45");
+      expect(assessment).toEqual({
+        riskScore: 92,
+        severity: "critical",
+        title: "Coordinated SSH brute force and .env probing",
+        mitreTactics: ["TA0006", "TA0001"],
+        mitreTechniques: ["T1110", "T1190"],
+        aiStoryline: "Stage-2 LLM storyline from FastAPI.",
+        remediationSteps: ["Block IP immediately"],
+        analysisSource: "ai_stage2",
+      });
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevUrl === undefined) {
+        delete process.env.AI_SERVICE_URL;
+      } else {
+        process.env.AI_SERVICE_URL = prevUrl;
+      }
+      if (prevToken === undefined) {
+        delete process.env.AI_INTERNAL_TOKEN;
+      } else {
+        process.env.AI_INTERNAL_TOKEN = prevToken;
+      }
+    }
+  });
+
+  it("falls back to heuristic scoring on AI 503, invalid schema, or network failure", async () => {
+    const prevUrl = process.env.AI_SERVICE_URL;
+    const prevFetch = globalThis.fetch;
+
+    process.env.AI_SERVICE_URL = "http://ai.internal:8000";
+
+    const attackProfile = makeProfile({
+      totalEvents: 12,
+      counters: { firewallBlocks: 0, http4xx: 0, http5xx: 0, authFailures: 6, appErrors: 0 },
+      layersTouched: ["linux_auth"],
+      targetedUsernames: ["root", "admin"],
+    });
+
+    try {
+      const service = new AiTriageService();
+
+      globalThis.fetch = (() =>
+        Promise.resolve(
+          new Response("Service unavailable", { status: 503 }),
+        )) as unknown as typeof fetch;
+      const from503 = await service.analyzeIp(ORG_ID, "203.0.113.45", attackProfile, []);
+      expect(from503.analysisSource).toBe("heuristic_fallback");
+      expect(from503.riskScore).toBeGreaterThanOrEqual(INCIDENT_CREATION_THRESHOLD);
+
+      globalThis.fetch = (() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ risk_score: "not-a-number" }), {
+            status: 200,
+          }),
+        )) as unknown as typeof fetch;
+      const fromInvalid = await service.analyzeIp(ORG_ID, "203.0.113.45", attackProfile, []);
+      expect(fromInvalid.analysisSource).toBe("heuristic_fallback");
+
+      globalThis.fetch = (() =>
+        Promise.reject(new Error("network timeout"))) as unknown as typeof fetch;
+      const fromTimeout = await service.analyzeIp(ORG_ID, "203.0.113.45", attackProfile, []);
+      expect(fromTimeout.analysisSource).toBe("heuristic_fallback");
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevUrl === undefined) {
+        delete process.env.AI_SERVICE_URL;
+      } else {
+        process.env.AI_SERVICE_URL = prevUrl;
+      }
+    }
+  });
+});

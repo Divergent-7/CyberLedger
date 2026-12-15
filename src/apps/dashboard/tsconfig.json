@@ -2,7 +2,8 @@
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
     "jsx": "react-jsx",
-    "types": ["vite/client"],
+    "types": ["vite/client", "bun"],
+    "typeRoots": ["./node_modules/@types", "./node_modules"],
     "paths": {
       "@/*": ["./src/*"]
     }

@@ -1,0 +1,24 @@
+import type { LogSourceLayer, TimelineDigestEntry } from "../database/schema.js";
+
+export interface IpProfileCounters {
+  readonly firewallBlocks: number;
+  readonly http4xx: number;
+  readonly http5xx: number;
+  readonly authFailures: number;
+  readonly appErrors: number;
+}
+
+export interface IpProfile {
+  readonly organizationId: string;
+  readonly ip: string;
+  readonly firstSeenAt: string;
+  readonly lastSeenAt: string;
+  readonly totalEvents: number;
+  readonly counters: IpProfileCounters;
+  readonly layersTouched: LogSourceLayer[];
+  readonly targetedPorts: number[];
+  readonly targetedPaths: string[];
+  readonly targetedUsernames: string[];
+  readonly targetedHosts: string[];
+  readonly timeline: TimelineDigestEntry[];
+}

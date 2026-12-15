@@ -1,5 +1,5 @@
 import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import {
   type ApiKeyHash,
@@ -24,6 +24,12 @@ export interface CreatedApiKeyResponse {
   readonly apiKey: RawApiKey;
   readonly createdBy: string | null;
   readonly createdAt: Date;
+}
+
+export interface ActiveApiKeyRecord {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly keyPrefix: ApiKeyPrefix;
 }
 
 const API_KEY_ADMIN_ROLES = new Set<string>(["owner", "admin"]);
@@ -111,5 +117,34 @@ export class ApiKeysService {
     const { keyHash, ...metadata } = row;
     await this.cache.del(keyHash as ApiKeyHash);
     return { ...metadata, keyPrefix: metadata.keyPrefix as ApiKeyPrefix };
+  }
+
+  async findActiveByHash(keyHash: ApiKeyHash): Promise<ActiveApiKeyRecord | null> {
+    const [record] = await this.database.db
+      .select({
+        id: apiKeys.id,
+        organizationId: apiKeys.organizationId,
+        keyPrefix: apiKeys.keyPrefix,
+      })
+      .from(apiKeys)
+      .where(and(eq(apiKeys.keyHash, keyHash), isNull(apiKeys.revokedAt)))
+      .limit(1);
+
+    if (!record) {
+      return null;
+    }
+
+    return {
+      id: record.id,
+      organizationId: record.organizationId,
+      keyPrefix: record.keyPrefix as ApiKeyPrefix,
+    };
+  }
+
+  async touchLastUsed(keyId: string): Promise<void> {
+    await this.database.db
+      .update(apiKeys)
+      .set({ lastUsedAt: new Date() })
+      .where(eq(apiKeys.id, keyId));
   }
 }

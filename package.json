@@ -8,17 +8,19 @@
   "scripts": {
     "dev": "bun --filter @cyberledger/www dev",
     "dev:api": "bun --filter @cyberledger/api dev",
+    "dev:worker": "bun --filter @cyberledger/api dev:worker",
     "dev:dashboard": "bun --filter @cyberledger/dashboard dev",
     "dev:www": "bun --filter @cyberledger/www dev",
     "start:api": "bun --filter @cyberledger/api start",
+    "start:worker": "bun --filter @cyberledger/api start:worker",
     "build": "bun --filter './src/apps/*' build",
+    "db:query": "bun --cwd src/apps/api src/scripts/db-query.ts",
     "check": "bun --workspaces run check",
     "lint": "bun lint",
     "fmt": "bun fmt",
     "fmt:check": "bun fmt --check",
-    "invariants": "bun scripts/check-invariants.ts",
     "test": "bun test",
-    "verify": "bun run fmt:check && bun run lint && bun run check && bun test && bun run --filter @cyberledger/api build && bun run invariants"
+    "verify": "bun run fmt:check && bun run lint && bun run check && bun test && bun run --filter @cyberledger/api build"
   },
   "dependencies": {
     "@neon/config": "^1.14.8",

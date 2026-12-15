@@ -1,0 +1,117 @@
+# Declarative Render Blueprint for CyberLedger SIEM/SOAR
+# Docs: https://render.com/docs/blueprint-spec
+
+services:
+  # 1. Managed Redis 7 (API key cache, rolling 1h IP profiles, BullMQ queues, Socket.io Pub/Sub)
+  - type: keyvalue
+    name: cyberledger-redis
+    plan: starter
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+  # 2. Private Python FastAPI AI Triage & MITRE ATT&CK RAG Service (no public exposure)
+  - type: pserv
+    name: cyberledger-ai
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./services/ai/Dockerfile
+    dockerContext: ./services/ai
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: AI_INTERNAL_TOKEN
+        generateValue: true
+      - key: AI_STAGE2_THRESHOLD
+        value: "75"
+      - key: AI_LLM_MODEL
+        value: "gpt-4o-mini"
+      - key: AI_LLM_TIMEOUT_S
+        value: "3.0"
+      - key: AI_LLM_BASE_URL
+        sync: false
+      - key: AI_LLM_API_KEY
+        sync: false
+
+  # 3. Always-on NestJS Fastify REST + Socket.io (/dashboard & /agent) API
+  - type: web
+    name: cyberledger-api
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./src/apps/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "4000"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: cyberledger-redis
+          property: connectionString
+      - key: NEON_AUTH_BASE_URL
+        sync: false
+      - key: NEON_AUTH_JWKS_URL
+        sync: false
+
+  # 4. Dedicated BullMQ Ingestion, Correlation, AI Triage & Auto-Unblock Worker
+  - type: worker
+    name: cyberledger-worker
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./src/apps/api/Dockerfile
+    dockerContext: .
+    dockerCommand: bun src/apps/api/dist/worker.js
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: cyberledger-redis
+          property: connectionString
+      - key: AI_SERVICE_URL
+        value: "http://cyberledger-ai:8000"
+      - key: AI_INTERNAL_TOKEN
+        fromService:
+          type: pserv
+          name: cyberledger-ai
+          envVarKey: AI_INTERNAL_TOKEN
+      - key: AI_TIMEOUT_MS
+        value: "5000"
+
+  # 5. Vite Security Console Static Site (app.cyberledger.dev)
+  - type: web
+    name: cyberledger-dashboard
+    runtime: static
+    buildCommand: bun install --frozen-lockfile && bun run --filter @cyberledger/dashboard build
+    staticPublishPath: ./src/apps/dashboard/dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_URL
+        sync: false
+      - key: VITE_WWW_URL
+        sync: false
+
+  # 6. Next.js Portal & Auth Session Handoff (cyberledger.dev)
+  - type: web
+    name: cyberledger-www
+    runtime: node
+    plan: starter
+    buildCommand: bun install --frozen-lockfile && bun run --filter @cyberledger/www build
+    startCommand: bun run --filter @cyberledger/www start
+    envVars:
+      - key: NEXT_PUBLIC_DASHBOARD_URL
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: NEON_AUTH_BASE_URL
+        sync: false
+      - key: NEON_AUTH_COOKIE_SECRET
+        sync: false

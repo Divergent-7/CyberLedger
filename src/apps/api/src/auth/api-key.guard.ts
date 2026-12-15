@@ -5,17 +5,14 @@ import {
   Logger,
   UnauthorizedException,
 } from "@nestjs/common";
-import { and, eq, isNull } from "drizzle-orm";
 
-import { DatabaseService } from "../database/database.service.js";
-import { apiKeys } from "../database/schema.js";
+import { ApiKeysService } from "../api-keys/api-keys.service.js";
+import { type ApiKeyHash, hashApiKey, parseRawApiKey } from "./api-key.crypto.js";
 import {
-  type ApiKeyHash,
-  type ApiKeyPrefix,
-  hashApiKey,
-  parseRawApiKey,
-} from "./api-key.crypto.js";
-import { type AuthenticatedRequest, extractSingleHeader } from "./auth.types.js";
+  type AuthenticatedRequest,
+  extractSingleHeader,
+  type VerifiedApiKeyAuth,
+} from "./auth.types.js";
 import {
   API_KEY_CACHE_TTL_SEC,
   API_KEY_INVALID_TTL_SEC,
@@ -29,7 +26,7 @@ export class ApiKeyGuard implements CanActivate {
 
   constructor(
     private readonly cache: RedisApiKeyCache,
-    private readonly database: DatabaseService,
+    private readonly apiKeysService: ApiKeysService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -39,6 +36,11 @@ export class ApiKeyGuard implements CanActivate {
       throw new UnauthorizedException("Missing API key");
     }
 
+    request.cyberledgerApiKey = await this.verifyRawKey(rawHeader);
+    return true;
+  }
+
+  async verifyRawKey(rawHeader: string): Promise<VerifiedApiKeyAuth> {
     const rawKey = parseRawApiKey(rawHeader);
     if (!rawKey) {
       throw new UnauthorizedException("Invalid API key");
@@ -51,46 +53,35 @@ export class ApiKeyGuard implements CanActivate {
         throw new UnauthorizedException("Invalid API key");
       }
 
-      request.cyberledgerApiKey = {
+      this.scheduleTouch(cached.keyId);
+      return {
         keyId: cached.keyId,
         organizationId: cached.organizationId,
         keyPrefix: cached.keyPrefix,
       };
-      this.scheduleTouch(cached.keyId);
-      return true;
     }
 
-    const [record] = await this.database.db
-      .select({
-        id: apiKeys.id,
-        organizationId: apiKeys.organizationId,
-        keyPrefix: apiKeys.keyPrefix,
-      })
-      .from(apiKeys)
-      .where(and(eq(apiKeys.keyHash, keyHash), isNull(apiKeys.revokedAt)))
-      .limit(1);
+    const record = await this.apiKeysService.findActiveByHash(keyHash);
 
     if (!record) {
       this.cacheInBackground(keyHash, { status: "invalid" }, API_KEY_INVALID_TTL_SEC);
       throw new UnauthorizedException("Invalid API key");
     }
 
-    const keyPrefix = record.keyPrefix as ApiKeyPrefix;
     const activeEntry: CachedApiKeyEntry = {
       status: "active",
       keyId: record.id,
       organizationId: record.organizationId,
-      keyPrefix,
+      keyPrefix: record.keyPrefix,
     };
     this.cacheInBackground(keyHash, activeEntry, API_KEY_CACHE_TTL_SEC);
 
-    request.cyberledgerApiKey = {
+    this.scheduleTouch(record.id);
+    return {
       keyId: record.id,
       organizationId: record.organizationId,
-      keyPrefix,
+      keyPrefix: record.keyPrefix,
     };
-    this.scheduleTouch(record.id);
-    return true;
   }
 
   private cacheInBackground(
@@ -116,9 +107,6 @@ export class ApiKeyGuard implements CanActivate {
     if (!acquired) {
       return;
     }
-    await this.database.db
-      .update(apiKeys)
-      .set({ lastUsedAt: new Date() })
-      .where(eq(apiKeys.id, keyId));
+    await this.apiKeysService.touchLastUsed(keyId);
   }
 }

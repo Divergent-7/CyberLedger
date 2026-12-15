@@ -4,12 +4,15 @@
     "experimentalDecorators": true,
     "emitDecoratorMetadata": true,
     "paths": {
+      "@cyberledger/contracts": ["./src/packages/contracts/src/index.ts"],
+      "@cyberledger/contracts/*": ["./src/packages/contracts/src/*"],
       "@cyberledger/ui": ["./src/packages/ui/src/index.ts"],
       "@cyberledger/ui/*": ["./src/packages/ui/src/*"]
     }
   },
   "files": [],
   "references": [
+    { "path": "./src/packages/contracts" },
     { "path": "./src/packages/ui" },
     { "path": "./src/apps/api" },
     { "path": "./src/apps/www" }

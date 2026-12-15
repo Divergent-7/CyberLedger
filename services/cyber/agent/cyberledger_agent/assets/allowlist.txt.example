@@ -1,0 +1,7 @@
+# CyberLedger local host allowlist (one IPv4/IPv6 address or CIDR per line).
+# Any target IP matching an entry here will NEVER be blocked by the SOAR agent.
+# Lines starting with '#' are comments.
+
+# Example: office static IP or bastion host
+# 198.51.100.10/32
+# 10.0.0.0/8
