@@ -26,5 +26,8 @@
   "dependencies": {
     "@neon/config": "^1.14.8",
     "@neon/env": "^2.1.11"
+  },
+  "engines": {
+    "bun": ">=1.4.6-canary.0"
   }
 }
