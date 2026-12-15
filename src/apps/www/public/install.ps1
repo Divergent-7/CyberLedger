@@ -1,6 +1,6 @@
-# CyberLedger Windows Host Installer (Windows 10 / 11 / Server 2019+)
+﻿# CyberLedger Windows Host Installer (Windows 10 / 11 / Server 2019+)
 # Hosted at https://www.cyberledger.dev/install.ps1
-# Usage (Administrator PowerShell):
+# Usage (PowerShell — automatically prompts for Administrator UAC if needed):
 #   irm https://www.cyberledger.dev/install.ps1 | iex
 #   & ([scriptblock]::Create((irm https://www.cyberledger.dev/install.ps1))) -Key "cl_live_..."
 
@@ -13,7 +13,8 @@ param(
     [switch]$DryRun = ($env:CYBERLEDGER_DRY_RUN -eq "true"),
     [switch]$SkipFluentBit = ($env:CYBERLEDGER_SKIP_FLUENT_BIT -eq "true"),
     [string]$PackageSpec = $(if ($env:CYBERLEDGER_PACKAGE_SPEC) { $env:CYBERLEDGER_PACKAGE_SPEC } else { "cyberledger-agent" }),
-    [string]$FluentBitVersion = $(if ($env:CYBERLEDGER_FLUENT_BIT_VERSION) { $env:CYBERLEDGER_FLUENT_BIT_VERSION } else { "5.2.1" })
+    [string]$FluentBitVersion = $(if ($env:CYBERLEDGER_FLUENT_BIT_VERSION) { $env:CYBERLEDGER_FLUENT_BIT_VERSION } else { "5.2.1" }),
+    [switch]$Elevated
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,9 +27,97 @@ function Test-IsAdmin {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function ConvertTo-PsSingleQuoted {
+    param([string]$Value)
+    if ($null -eq $Value) { return "''" }
+    return "'" + $Value.Replace("'", "''") + "'"
+}
+
 if (-not (Test-IsAdmin)) {
-    Write-Host "Error: Run PowerShell as Administrator to install CyberLedger." -ForegroundColor Red
-    exit 1
+    if ($Elevated) {
+        Write-Host "Error: Administrator privileges are required to install CyberLedger." -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "Administrator privileges required - requesting Windows UAC elevation..." -ForegroundColor Cyan
+
+    $elevateDir = Join-Path ([System.IO.Path]::GetTempPath()) ("cyberledger-uac-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $elevateDir -Force | Out-Null
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $logPath = Join-Path $elevateDir "install.log"
+    $runnerPath = Join-Path $elevateDir "run.ps1"
+    $scriptPath = $PSCommandPath
+
+    try {
+        if (-not $scriptPath -or -not (Test-Path $scriptPath)) {
+            $scriptPath = Join-Path $elevateDir "install.ps1"
+            $installerUrl = if ($env:CYBERLEDGER_INSTALLER_URL) { $env:CYBERLEDGER_INSTALLER_URL } else { "https://www.cyberledger.dev/install.ps1" }
+            Invoke-WebRequest -Uri $installerUrl -OutFile $scriptPath -UseBasicParsing
+        }
+
+        $paramsLines = @(
+            "`$ErrorActionPreference = 'Stop'",
+            "Start-Transcript -Path " + (ConvertTo-PsSingleQuoted $logPath) + " -Force | Out-Null",
+            "`$exitCode = 0",
+            "try {",
+            "    `$installParams = @{",
+            "        ApiUrl = " + (ConvertTo-PsSingleQuoted $ApiUrl),
+            "        Hostname = " + (ConvertTo-PsSingleQuoted $Hostname),
+            "        PackageSpec = " + (ConvertTo-PsSingleQuoted $PackageSpec),
+            "        FluentBitVersion = " + (ConvertTo-PsSingleQuoted $FluentBitVersion),
+            "        Elevated = `$true",
+            "    }"
+        )
+        if ($Key) { $paramsLines += "    `$installParams['Key'] = " + (ConvertTo-PsSingleQuoted $Key) }
+        if ($Allowlist) { $paramsLines += "    `$installParams['Allowlist'] = " + (ConvertTo-PsSingleQuoted $Allowlist) }
+        if ($DryRun) { $paramsLines += "    `$installParams['DryRun'] = `$true" }
+        if ($SkipFluentBit) { $paramsLines += "    `$installParams['SkipFluentBit'] = `$true" }
+        $paramsLines += @(
+            "    & " + (ConvertTo-PsSingleQuoted $scriptPath) + " @installParams",
+            "    if (`$LASTEXITCODE -and `$LASTEXITCODE -ne 0) { `$exitCode = `$LASTEXITCODE }",
+            "} catch {",
+            "    Write-Host (`$_.Exception.Message) -ForegroundColor Red",
+            "    `$exitCode = 1",
+            "} finally {",
+            "    try { Stop-Transcript | Out-Null } catch {}",
+            "}",
+            "exit `$exitCode"
+        )
+        [System.IO.File]::WriteAllText($runnerPath, ($paramsLines -join "`r`n") + "`r`n", $utf8NoBom)
+
+        $psExe = (Get-Process -Id $PID).Path
+        if (-not $psExe) { $psExe = "powershell.exe" }
+        try {
+            $proc = Start-Process -FilePath $psExe -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $runnerPath) -Verb RunAs -Wait -PassThru
+        } catch {
+            Write-Host "Elevation canceled. Re-run PowerShell as Administrator to install CyberLedger." -ForegroundColor Yellow
+            exit 1
+        }
+
+        if (Test-Path $logPath) {
+            $lines = Get-Content -Path $logPath -ErrorAction SilentlyContinue
+            $inMetaBlock = $false
+            foreach ($line in $lines) {
+                if ($line.Trim([char]0xFEFF).Trim() -eq "**********************") {
+                    $inMetaBlock = -not $inMetaBlock
+                    continue
+                }
+                if (-not $inMetaBlock) {
+                    Write-Host $line
+                }
+            }
+        }
+
+        # Refresh PATH in the caller's shell so 'cyberledger' is immediately usable
+        $binDir = Join-Path (Join-Path $env:ProgramData "CyberLedger") "bin"
+        if ((Test-Path $binDir) -and ($env:Path -notlike "*$binDir*")) {
+            $env:Path = "$binDir;$env:Path"
+        }
+        exit $(if ($null -ne $proc.ExitCode) { $proc.ExitCode } else { 0 })
+    } finally {
+        if (Test-Path $elevateDir) {
+            Remove-Item -Path $elevateDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 if ($Key -and -not $Key.StartsWith("cl_live_")) {
@@ -345,7 +434,7 @@ try {
         Write-Host "  Agent task:      Get-ScheduledTask -TaskName $TaskName" -ForegroundColor DarkGray
     } else {
         Write-Host "CyberLedger installed!" -ForegroundColor Green
-        Write-Host "  Next step - pair this host in your browser:"
+        Write-Host "  Next step - pair this host in your browser (in Administrator PowerShell):"
         Write-Host "  cyberledger auth" -ForegroundColor Cyan
     }
 } finally {
