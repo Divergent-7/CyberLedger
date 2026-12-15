@@ -6,7 +6,7 @@
     "dev": "next dev --port 3000",
     "build": "next build",
     "start": "next start --port 3000",
-    "check": "tsc --noEmit"
+    "check": "bun check --no-script"
   },
   "dependencies": {
     "@cyberledger/contracts": "workspace:*",

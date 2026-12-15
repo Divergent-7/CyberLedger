@@ -7,7 +7,7 @@ import type { RedisHealthStatus, RedisService } from "../redis/redis.service.js"
 import { HealthController } from "./health.controller.js";
 
 function createHealthController(options: {
-  dbResult?: { rows: Array<Record<string, unknown>> };
+  dbResult?: Array<Record<string, unknown>>;
   dbError?: Error;
   redisStatus?: RedisHealthStatus;
 }): HealthController {
@@ -18,15 +18,13 @@ function createHealthController(options: {
           return Promise.reject(options.dbError);
         }
         return Promise.resolve(
-          options.dbResult ?? {
-            rows: [
-              {
-                server_time: new Date("2026-12-02T12:00:00.000Z"),
-                database: "cyberledger",
-                version: "PostgreSQL 17",
-              },
-            ],
-          },
+          options.dbResult ?? [
+            {
+              server_time: new Date("2026-12-02T12:00:00.000Z"),
+              database: "cyberledger",
+              version: "PostgreSQL 17",
+            },
+          ],
         );
       },
     },

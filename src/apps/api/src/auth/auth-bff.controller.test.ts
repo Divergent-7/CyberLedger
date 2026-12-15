@@ -95,9 +95,7 @@ function createController(auth: ReturnType<typeof createAuth>, executed: unknown
     db: {
       execute: (query: unknown) => {
         executed.push(query);
-        return Promise.resolve({
-          rows: [{ id: ORG_ID, name: "Acme", slug: "acme", role: "owner" }],
-        });
+        return Promise.resolve([{ id: ORG_ID, name: "Acme", slug: "acme", role: "owner" }]);
       },
     },
   } as unknown as DatabaseService;

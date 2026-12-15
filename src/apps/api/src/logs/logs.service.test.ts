@@ -1,12 +1,10 @@
 import { describe, expect, it } from "bun:test";
 
 import { BadRequestException } from "@nestjs/common";
-import { drizzle } from "drizzle-orm/node-postgres";
-import type { Pool } from "pg";
 
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import type * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { LogsController } from "./logs.controller.js";
 import { LogsService } from "./logs.service.js";
 
@@ -74,20 +72,13 @@ function makeLogTuple(overrides: Partial<schema.NormalizedLogRow> = {}): unknown
 
 function createLogsHarness(options: { rows?: unknown[][]; total?: number } = {}) {
   const queries: RecordedQuery[] = [];
-  const fakePool = {
-    query(queryConfig: { text: string }, values: unknown[] = []) {
-      queries.push({ text: queryConfig.text, values });
-      if (queryConfig.text.includes("count(*)::int")) {
-        return Promise.resolve({
-          rows: [[options.total ?? options.rows?.length ?? 0]],
-          fields: [],
-        });
-      }
-      return Promise.resolve({ rows: options.rows ?? [], fields: [] });
-    },
-  } as unknown as Pool;
-
-  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+  const database = createTestDatabaseService((text, values) => {
+    queries.push({ text, values });
+    if (text.includes("count(*)::int")) {
+      return [[options.total ?? options.rows?.length ?? 0]];
+    }
+    return options.rows ?? [];
+  });
   const service = new LogsService(database);
   const controller = new LogsController(service);
   return { service, controller, queries };

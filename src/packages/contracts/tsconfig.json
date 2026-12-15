@@ -4,7 +4,7 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "noEmit": false,
-    "incremental": false,
+    "composite": true,
     "declaration": true,
     "outDir": "./dist",
     "rootDir": "./src"

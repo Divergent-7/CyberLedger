@@ -18,7 +18,7 @@ describe("validateRedisUrl", () => {
   });
 });
 
-describe("RedisService", () => {
+describe.serial("RedisService", () => {
   const originalRedisUrl = process.env.REDIS_URL;
 
   afterEach(() => {

@@ -6,14 +6,11 @@ import {
   ForbiddenException,
   NotFoundException,
 } from "@nestjs/common";
-import { drizzle } from "drizzle-orm/node-postgres";
-import type { Pool } from "pg";
 
 import { ApiKeysService } from "../api-keys/api-keys.service.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import type { RedisApiKeyCache } from "../auth/redis-api-key.cache.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import type { RedisService } from "../redis/redis.service.js";
 import { DeviceAuthController } from "./device-auth.controller.js";
 import { DeviceAuthService, normalizeUserCode } from "./device-auth.service.js";
@@ -46,37 +43,30 @@ function createApiKeysServiceHarness() {
   let counter = 0;
   const createdNames: string[] = [];
 
-  const fakePool = {
-    query(queryConfig: { text: string }, values: unknown[] = []) {
-      if (queryConfig.text.startsWith("insert into ")) {
-        counter += 1;
-        const id = `00000000-0000-4000-8000-${String(counter).padStart(12, "0")}`;
-        const orgId = String(values[0]);
-        const name = String(values[1]);
-        const keyPrefix = String(values[2]);
-        const createdBy = typeof values[4] === "string" ? values[4] : null;
-        createdNames.push(name);
-        return Promise.resolve({
-          rows: [
-            [
-              id,
-              orgId,
-              name,
-              keyPrefix,
-              null,
-              null,
-              createdBy,
-              new Date(Date.UTC(2026, 11, 4, 0, 0, counter)),
-            ],
-          ],
-          fields: [],
-        });
-      }
-      return Promise.resolve({ rows: [], fields: [] });
-    },
-  } as unknown as Pool;
-
-  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+  const database = createTestDatabaseService((text, values) => {
+    if (text.startsWith("insert into ")) {
+      counter += 1;
+      const id = `00000000-0000-4000-8000-${String(counter).padStart(12, "0")}`;
+      const orgId = String(values[0]);
+      const name = String(values[1]);
+      const keyPrefix = String(values[2]);
+      const createdBy = typeof values[4] === "string" ? values[4] : null;
+      createdNames.push(name);
+      return [
+        [
+          id,
+          orgId,
+          name,
+          keyPrefix,
+          null,
+          null,
+          createdBy,
+          new Date(Date.UTC(2026, 11, 4, 0, 0, counter)),
+        ],
+      ];
+    }
+    return [];
+  });
   const cache = {
     del: () => Promise.resolve(),
   } as unknown as RedisApiKeyCache;
@@ -112,7 +102,7 @@ class FakeRedisService {
   }
 }
 
-describe("DeviceAuthService & DeviceAuthController", () => {
+describe.serial("DeviceAuthService & DeviceAuthController", () => {
   let nowSpy: { mockRestore: () => void } | null = null;
   const originalDashboardUrl = process.env.DASHBOARD_URL;
 

@@ -30,6 +30,13 @@ Suppress a lint rule only when strictly justified using an inline disable commen
 
 ## Deployment Rules
 
-- **Deploy Railway services via CLI only (never link Railway to GitHub).** Run `railway up --service <name> --ci` from repo root (omit `.`; use `railway up ./services/ai --path-as-root --service cyberledger-ai --ci` for `services/ai`), pipe TTY spinners when non-interactive, and bind Python services to `0.0.0.0` (Railway VM healthchecks probe IPv4).
-- **Publish `cyberledger-agent` to PyPI when agent code or bundled assets change.** Both `install.sh` and `install.ps1` install from PyPI without downloading the repo. See `services/cyber/agent/AGENTS.md` for the release trigger and checklist.
+Pushing to `main` auto-deploys only Vercel frontends (`@cyberledger/www`, `@cyberledger/dashboard`) and Drizzle migrations (`.github/workflows/db-migrate.yml`). Deploy the remaining targets manually when your changes touch them:
+
+| Changed path                                    | Deploy action                                                                                           |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `src/apps/api/**` (or shared `src/packages/**`) | Deploy `cyberledger-api` and `cyberledger-worker`: `railway up --service <name> --ci` from repo root    |
+| `services/ai/**`                                | Deploy `cyberledger-ai`: `railway up ./services/ai --path-as-root --service cyberledger-ai --ci`        |
+| `services/cyber/agent/**` (code, assets, deps)  | Bump version and publish to PyPI (tag `agent-v*` or `uv publish`); see `services/cyber/agent/AGENTS.md` |
+
+- **Railway CLI caveats:** Deploy Railway via CLI only (never link Railway to GitHub), omit `.` in `railway up`, pipe TTY spinners when non-interactive, and bind Python services to `0.0.0.0` (Railway VM healthchecks probe IPv4).
 - **When driving Windows from WSL**, follow the `WSL ↔ Windows interop` section in `.agents/skills/verify-cyberledger/SKILL.md`.

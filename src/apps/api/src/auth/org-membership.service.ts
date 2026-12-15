@@ -30,7 +30,7 @@ export class OrgMembershipService {
     const result = await this.database.db.execute<MembershipRow>(
       sql`SELECT "organizationId" AS organization_id, role FROM neon_auth.member WHERE "userId" = ${userId} AND "organizationId" = ${organizationId} LIMIT 1`,
     );
-    const row = result.rows[0];
+    const row = result[0];
     if (!row) {
       return null;
     }
@@ -46,7 +46,7 @@ export class OrgMembershipService {
       sql`SELECT "organizationId" AS organization_id, role FROM neon_auth.member WHERE "userId" = ${userId} LIMIT 2`,
     );
 
-    return result.rows.map((row) => ({
+    return result.map((row) => ({
       organizationId: row.organization_id,
       role: row.role,
     }));
@@ -61,7 +61,7 @@ export class OrgMembershipService {
           ORDER BY o."createdAt" ASC`,
     );
 
-    return result.rows.map((row) => ({
+    return result.map((row) => ({
       id: row.id,
       name: row.name,
       slug: row.slug,

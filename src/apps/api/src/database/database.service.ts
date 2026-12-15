@@ -1,17 +1,17 @@
 import { Injectable, type OnModuleDestroy } from "@nestjs/common";
-import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { Pool } from "pg";
+import { SQL } from "bun";
+import { type BunSQLDatabase, drizzle } from "drizzle-orm/bun-sql";
 
 import { loadMonorepoEnv } from "./env.js";
 import * as schema from "./schema.js";
 
-export type DrizzleDb = NodePgDatabase<typeof schema>;
+export type DrizzleDb = BunSQLDatabase<typeof schema>;
 export type DrizzleTransaction = Parameters<Parameters<DrizzleDb["transaction"]>[0]>[0];
 export type DrizzleDbClient = DrizzleDb | DrizzleTransaction;
 
 @Injectable()
 export class DatabaseService implements OnModuleDestroy {
-  private readonly pool: Pool;
+  private readonly client: SQL;
   readonly db: DrizzleDb;
 
   constructor() {
@@ -24,17 +24,17 @@ export class DatabaseService implements OnModuleDestroy {
       );
     }
 
-    this.pool = new Pool({
-      connectionString,
+    this.client = new SQL({
+      url: connectionString,
       max: 10,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 10_000,
+      idleTimeout: 30,
+      connectionTimeout: 10,
     });
 
-    this.db = drizzle(this.pool, { schema });
+    this.db = drizzle({ client: this.client, schema });
   }
 
   async onModuleDestroy(): Promise<void> {
-    await this.pool.end();
+    await this.client.close();
   }
 }

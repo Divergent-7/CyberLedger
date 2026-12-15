@@ -1,14 +1,11 @@
 import { describe, expect, it } from "bun:test";
 
 import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
-import { drizzle } from "drizzle-orm/node-postgres";
-import type { Pool } from "pg";
 
 import { type ApiKeyHash, hashApiKey, parseRawApiKey } from "../auth/api-key.crypto.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import type { CachedApiKeyEntry, RedisApiKeyCache } from "../auth/redis-api-key.cache.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { ApiKeysController } from "./api-keys.controller.js";
 import { ApiKeysService } from "./api-keys.service.js";
 
@@ -77,60 +74,52 @@ function createDrizzleHarness() {
     row.createdAt,
   ];
 
-  const fakePool = {
-    query(queryConfig: { text: string }, values: unknown[] = []) {
-      queries.push({ text: queryConfig.text, values });
+  const database = createTestDatabaseService((text, values) => {
+    queries.push({ text, values });
 
-      if (queryConfig.text.startsWith("insert into ")) {
-        counter += 1;
-        const id = `00000000-0000-4000-8000-${String(counter).padStart(12, "0")}`;
-        const row: StoredRow = {
-          id,
-          organizationId: String(values[0]),
-          name: String(values[1]),
-          keyPrefix: String(values[2]),
-          keyHash: String(values[3]),
-          lastUsedAt: null,
-          revokedAt: null,
-          createdBy: typeof values[4] === "string" ? values[4] : null,
-          createdAt: new Date(Date.UTC(2026, 11, 2, 12, 0, counter)),
-        };
-        rows.set(id, row);
-        return Promise.resolve({ rows: [toSafeTuple(row)], fields: [] });
+    if (text.startsWith("insert into ")) {
+      counter += 1;
+      const id = `00000000-0000-4000-8000-${String(counter).padStart(12, "0")}`;
+      const row: StoredRow = {
+        id,
+        organizationId: String(values[0]),
+        name: String(values[1]),
+        keyPrefix: String(values[2]),
+        keyHash: String(values[3]),
+        lastUsedAt: null,
+        revokedAt: null,
+        createdBy: typeof values[4] === "string" ? values[4] : null,
+        createdAt: new Date(Date.UTC(2026, 11, 2, 12, 0, counter)),
+      };
+      rows.set(id, row);
+      return [toSafeTuple(row)];
+    }
+
+    if (text.startsWith("select ")) {
+      const orgId = String(values[0]);
+      return [...rows.values()]
+        .filter((row) => row.organizationId === orgId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .map(toSafeTuple);
+    }
+
+    if (text.startsWith("update ")) {
+      const id = String(values[0]);
+      const orgId = String(values[1]);
+      const existing = rows.get(id);
+      if (!existing || existing.organizationId !== orgId) {
+        return [];
       }
+      const updated: StoredRow = {
+        ...existing,
+        revokedAt: existing.revokedAt ?? new Date(Date.UTC(2026, 11, 2, 13, 0, 0)),
+      };
+      rows.set(id, updated);
+      return [[...toSafeTuple(updated), updated.keyHash]];
+    }
 
-      if (queryConfig.text.startsWith("select ")) {
-        const orgId = String(values[0]);
-        const matched = [...rows.values()]
-          .filter((row) => row.organizationId === orgId)
-          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-          .map(toSafeTuple);
-        return Promise.resolve({ rows: matched, fields: [] });
-      }
-
-      if (queryConfig.text.startsWith("update ")) {
-        const id = String(values[0]);
-        const orgId = String(values[1]);
-        const existing = rows.get(id);
-        if (!existing || existing.organizationId !== orgId) {
-          return Promise.resolve({ rows: [], fields: [] });
-        }
-        const updated: StoredRow = {
-          ...existing,
-          revokedAt: existing.revokedAt ?? new Date(Date.UTC(2026, 11, 2, 13, 0, 0)),
-        };
-        rows.set(id, updated);
-        return Promise.resolve({
-          rows: [[...toSafeTuple(updated), updated.keyHash]],
-          fields: [],
-        });
-      }
-
-      return Promise.resolve({ rows: [], fields: [] });
-    },
-  } as unknown as Pool;
-
-  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+    return [];
+  });
   return { database, rows, queries };
 }
 

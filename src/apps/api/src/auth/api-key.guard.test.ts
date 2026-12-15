@@ -1,12 +1,9 @@
 import { describe, expect, it } from "bun:test";
 
 import { type ExecutionContext, UnauthorizedException } from "@nestjs/common";
-import { drizzle } from "drizzle-orm/node-postgres";
-import type { Pool } from "pg";
 
 import { ApiKeysService } from "../api-keys/api-keys.service.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { type ApiKeyHash, generateApiKey } from "./api-key.crypto.js";
 import { ApiKeyGuard } from "./api-key.guard.js";
 import type { AuthenticatedRequest } from "./auth.types.js";
@@ -74,34 +71,27 @@ function createFakeDatabase(
       resolveTouch = resolve;
     });
 
-  const fakePool = {
-    query(queryConfig: { text: string }, values: unknown[] = []) {
-      queries.push({ text: queryConfig.text, values });
+  const database = createTestDatabaseService((text, values) => {
+    queries.push({ text, values });
 
-      if (queryConfig.text.startsWith("select ")) {
-        const keyHash = String(values[0]);
-        const match = activeByHash.get(keyHash);
-        if (!match) {
-          return Promise.resolve({ rows: [], fields: [] });
-        }
-        return Promise.resolve({
-          rows: [[match.id, match.organizationId, match.keyPrefix]],
-          fields: [],
-        });
+    if (text.startsWith("select ")) {
+      const keyHash = String(values[0]);
+      const match = activeByHash.get(keyHash);
+      if (!match) {
+        return [];
       }
+      return [[match.id, match.organizationId, match.keyPrefix]];
+    }
 
-      if (queryConfig.text.startsWith("update ")) {
-        touchedKeyIds.push(String(values[1]));
-        resolveTouch?.();
-        resolveTouch = null;
-        return Promise.resolve({ rows: [], fields: [] });
-      }
+    if (text.startsWith("update ")) {
+      touchedKeyIds.push(String(values[1]));
+      resolveTouch?.();
+      resolveTouch = null;
+      return [];
+    }
 
-      return Promise.resolve({ rows: [], fields: [] });
-    },
-  } as unknown as Pool;
-
-  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+    return [];
+  });
   return { database, queries, touchedKeyIds, waitForNextTouch };
 }
 

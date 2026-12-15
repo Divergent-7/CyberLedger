@@ -1,14 +1,12 @@
 import { describe, expect, it } from "bun:test";
 
 import { BadRequestException, ConflictException, ForbiddenException } from "@nestjs/common";
-import { drizzle } from "drizzle-orm/node-postgres";
-import type { Pool } from "pg";
 
 import type { AllowlistsService } from "../allowlists/allowlists.service.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import type { IpProfileService } from "../correlation/ip-profile.service.js";
-import type { DatabaseService } from "../database/database.service.js";
-import * as schema from "../database/schema.js";
+import type * as schema from "../database/schema.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { HostsService } from "../hosts/hosts.service.js";
 import { IncidentsService } from "../incidents/incidents.service.js";
 import { LogsService } from "../logs/logs.service.js";
@@ -171,80 +169,53 @@ function createMitigationsHarness(
   const scheduledJobs: Array<{ data: AutoUnblockJobData; expiresAt: Date }> = [];
   const publishedEvents: RealtimeEvent[] = [];
 
-  const fakePool = {
-    query(queryConfig: { text: string; rowMode?: string }, values: unknown[] = []) {
-      queries.push({ text: queryConfig.text, values });
+  const database = createTestDatabaseService((text, values) => {
+    queries.push({ text, values });
 
-      if (queryConfig.text.includes('from "organization_settings"')) {
-        return Promise.resolve({
-          rows: options.settingsRow ? [options.settingsRow] : [],
-          fields: [],
-        });
-      }
+    if (text.includes('from "organization_settings"')) {
+      return options.settingsRow ? [options.settingsRow] : [];
+    }
 
-      if (queryConfig.text.startsWith('insert into "mitigations"')) {
-        return Promise.resolve({
-          rows: [options.insertedMitigation ?? makeMitigationTuple()],
-          fields: [],
-        });
-      }
+    if (text.startsWith('insert into "mitigations"')) {
+      return [options.insertedMitigation ?? makeMitigationTuple()];
+    }
 
-      if (queryConfig.text.includes('INSERT INTO "mitigation_deliveries"')) {
-        return Promise.resolve({
-          rows: [
-            {
-              id: DELIVERY_ID,
-              mitigation_id: MITIGATION_ID,
-              host_id: HOST_ID,
-              status: "pending",
-              error_message: null,
-              applied_at: null,
-              updated_at: "2026-12-03T18:10:00.000Z",
-            },
-          ],
-          fields: [],
-        });
-      }
+    if (text.includes('INSERT INTO "mitigation_deliveries"')) {
+      return [
+        {
+          id: DELIVERY_ID,
+          mitigation_id: MITIGATION_ID,
+          host_id: HOST_ID,
+          status: "pending",
+          error_message: null,
+          applied_at: null,
+          updated_at: "2026-12-03T18:10:00.000Z",
+        },
+      ];
+    }
 
-      if (queryConfig.text.startsWith('update "incidents"')) {
-        return Promise.resolve({
-          rows:
-            options.mitigatedIncidentRow === null
-              ? []
-              : [options.mitigatedIncidentRow ?? makeIncidentTuple()],
-          fields: [],
-        });
-      }
+    if (text.startsWith('update "incidents"')) {
+      return options.mitigatedIncidentRow === null
+        ? []
+        : [options.mitigatedIncidentRow ?? makeIncidentTuple()];
+    }
 
-      if (queryConfig.text.startsWith('select "action", "expires_at" from "mitigations"')) {
-        return Promise.resolve({
-          rows: options.activeBlockRow ? [options.activeBlockRow] : [],
-          fields: [],
-        });
-      }
+    if (text.startsWith('select "action", "expires_at" from "mitigations"')) {
+      return options.activeBlockRow ? [options.activeBlockRow] : [];
+    }
 
-      if (queryConfig.text.includes('from "mitigations"')) {
-        return Promise.resolve({
-          rows: options.latestMitigation ? [options.latestMitigation] : [],
-          fields: [],
-        });
-      }
+    if (text.includes('from "mitigations"')) {
+      return options.latestMitigation ? [options.latestMitigation] : [];
+    }
 
-      if (queryConfig.text.startsWith('update "mitigation_deliveries"')) {
-        return Promise.resolve({
-          rows:
-            options.updatedDelivery === null
-              ? []
-              : [options.updatedDelivery ?? makeDeliveryTuple()],
-          fields: [],
-        });
-      }
+    if (text.startsWith('update "mitigation_deliveries"')) {
+      return options.updatedDelivery === null
+        ? []
+        : [options.updatedDelivery ?? makeDeliveryTuple()];
+    }
 
-      return Promise.resolve({ rows: [], fields: [] });
-    },
-  } as unknown as Pool;
-
-  const database = { db: drizzle(fakePool, { schema }) } as unknown as DatabaseService;
+    return [];
+  });
   const allowlists = {
     findMatchingAllowlist: () => Promise.resolve(options.allowlistMatch ?? null),
   } as unknown as AllowlistsService;
