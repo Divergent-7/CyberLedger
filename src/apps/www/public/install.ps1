@@ -12,8 +12,7 @@ param(
     [string]$Allowlist = $env:CYBERLEDGER_LOCAL_ALLOWLIST,
     [switch]$DryRun = ($env:CYBERLEDGER_DRY_RUN -eq "true"),
     [switch]$SkipFluentBit = ($env:CYBERLEDGER_SKIP_FLUENT_BIT -eq "true"),
-    [string]$Ref = $(if ($env:CYBERLEDGER_INSTALL_REF) { $env:CYBERLEDGER_INSTALL_REF } else { "main" }),
-    [string]$ZipUrl = $env:CYBERLEDGER_ZIP_URL,
+    [string]$PackageSpec = $(if ($env:CYBERLEDGER_PACKAGE_SPEC) { $env:CYBERLEDGER_PACKAGE_SPEC } else { "cyberledger-agent" }),
     [string]$FluentBitVersion = $(if ($env:CYBERLEDGER_FLUENT_BIT_VERSION) { $env:CYBERLEDGER_FLUENT_BIT_VERSION } else { "5.2.1" })
 )
 
@@ -103,6 +102,16 @@ function Write-Utf8NoBom {
     [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
 }
 
+function Export-BundledAsset {
+    param(
+        [Parameter(Mandatory = $true)][string]$VenvPython,
+        [Parameter(Mandatory = $true)][string]$AssetName,
+        [Parameter(Mandatory = $true)][string]$Destination
+    )
+    $pyCode = "import sys; from pathlib import Path; from cyberledger_agent.setup_host import read_bundled_asset; Path(sys.argv[2]).write_bytes(read_bundled_asset(sys.argv[1]))"
+    Invoke-Native -FilePath $VenvPython -Arguments @("-c", $pyCode, $AssetName, $Destination) -FailMessage ("Failed to extract bundled asset '" + $AssetName + "'.")
+}
+
 function Find-Python311 {
     $candidates = New-Object System.Collections.Generic.List[string]
     foreach ($cmdName in @("python", "python3")) {
@@ -151,7 +160,6 @@ Write-Host "Windows Host Installer" -ForegroundColor DarkGray
 Write-Host ""
 
 $script:PythonExe = $null
-$script:CyberDir = $null
 
 try {
     Invoke-Step "Checking Python 3.11+ prerequisite" {
@@ -168,24 +176,6 @@ try {
         }
     }
 
-    Invoke-Step ("Downloading CyberLedger bundle (" + $Ref + ")") {
-        $downloadUrl = if ($ZipUrl) {
-            $ZipUrl
-        } else {
-            "https://github.com/Divergent-7/CyberLedger/archive/refs/heads/$Ref.zip"
-        }
-        $archivePath = Join-Path $TmpDir "cyberledger.zip"
-        Invoke-WebRequest -Uri $downloadUrl -OutFile $archivePath -UseBasicParsing
-        Expand-Archive -Path $archivePath -DestinationPath $TmpDir -Force
-        $agentDir = Get-ChildItem -Path $TmpDir -Directory -Recurse |
-            Where-Object { $_.FullName -match 'services[\\/]cyber[\\/]agent$' } |
-            Select-Object -First 1
-        if (-not $agentDir) {
-            throw "Could not locate services\cyber\agent in downloaded archive."
-        }
-        $script:CyberDir = $agentDir.Parent.FullName
-    }
-
     Invoke-Step "Preparing directories and ACLs" {
         foreach ($dir in @($BaseDir, $BinDir, $FlbDir, $FlbConfDir, $FlbStorageDir, $LogsDir)) {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -198,18 +188,16 @@ try {
         }
     }
 
-    Invoke-Step "Installing cyberledger CLI and SOAR agent" {
+    Invoke-Step "Installing cyberledger-agent from PyPI" {
         # Stop any running agent task so Windows does not lock venv binaries during upgrade
         try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
-        $agentSrc = Join-Path $script:CyberDir "agent"
         $venvPython = Join-Path $VenvDir "Scripts\python.exe"
         if (-not (Test-Path $venvPython)) {
             Invoke-Native -FilePath $script:PythonExe -Arguments @("-m", "venv", $VenvDir) -FailMessage "Failed to create Python virtual environment."
         }
         # Always go through python -m pip: pip.exe cannot replace itself on Windows.
         Invoke-Native -FilePath $venvPython -Arguments @("-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--upgrade", "pip") -FailMessage "pip self-upgrade failed." -AllowFailure
-        Invoke-Native -FilePath $venvPython -Arguments @("-m", "pip", "install", "--quiet", "--disable-pip-version-check", $agentSrc) -FailMessage "pip install failed for cyberledger-agent."
-        Invoke-Native -FilePath $venvPython -Arguments @("-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--force-reinstall", "--no-deps", $agentSrc) -FailMessage "pip reinstall failed for cyberledger-agent."
+        Invoke-Native -FilePath $venvPython -Arguments @("-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--upgrade", $PackageSpec) -FailMessage "pip install failed for $PackageSpec."
 
         $cliExe = Join-Path $VenvDir "Scripts\cyberledger.exe"
         $agentExe = Join-Path $VenvDir "Scripts\cyberledger-agent.exe"
@@ -231,13 +219,9 @@ try {
     }
 
     Invoke-Step "Configuring Windows Defender Firewall agent task" {
+        $venvPython = Join-Path $VenvDir "Scripts\python.exe"
         if (-not (Test-Path $AllowlistFile)) {
-            $exampleAllowlist = Join-Path $script:CyberDir "scripts\allowlist.txt.example"
-            if (Test-Path $exampleAllowlist) {
-                Copy-Item -Path $exampleAllowlist -Destination $AllowlistFile -Force
-            } else {
-                Write-Utf8NoBom -Path $AllowlistFile -Content ("# Local CIDR allowlist (one IP or CIDR per line)" + $CRLF)
-            }
+            Export-BundledAsset -VenvPython $venvPython -AssetName "allowlist.txt.example" -Destination $AllowlistFile
         }
 
         if ($Key) {
@@ -264,7 +248,6 @@ try {
             }
         }
 
-        $venvPython = Join-Path $VenvDir "Scripts\python.exe"
         $taskArgs = '-m cyberledger_agent --env-file "' + $EnvFile + '"'
         $action = New-ScheduledTaskAction -Execute $venvPython -Argument $taskArgs -WorkingDirectory $BaseDir
         $trigger = New-ScheduledTaskTrigger -AtStartup
@@ -323,11 +306,11 @@ try {
                 throw "Fluent Bit binary not found at $flbExe"
             }
 
-            $srcWinConf = Join-Path $script:CyberDir "fluent-bit\fluent-bit-windows.conf"
-            $srcParsers = Join-Path $script:CyberDir "fluent-bit\parsers.conf"
+            $venvPython = Join-Path $VenvDir "Scripts\python.exe"
             $dstWinConf = Join-Path $FlbConfDir "fluent-bit-windows.conf"
-            Copy-Item -Path $srcWinConf -Destination $dstWinConf -Force
-            Copy-Item -Path $srcParsers -Destination (Join-Path $FlbConfDir "parsers.conf") -Force
+            $dstParsers = Join-Path $FlbConfDir "parsers.conf"
+            Export-BundledAsset -VenvPython $venvPython -AssetName "fluent-bit-windows.conf" -Destination $dstWinConf
+            Export-BundledAsset -VenvPython $venvPython -AssetName "parsers.conf" -Destination $dstParsers
 
             $existingSvc = Get-Service -Name $FlbServiceName -ErrorAction SilentlyContinue
             if ($existingSvc) {

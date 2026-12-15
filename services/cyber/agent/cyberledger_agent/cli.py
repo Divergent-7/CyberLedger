@@ -260,6 +260,29 @@ def write_agent_env_atomic(path: str | Path, values: dict[str, str]) -> None:
                     pass
 
         os.replace(tmp_path, env_path)
+
+        if is_windows():
+            icacls_bin = shutil.which("icacls") or shutil.which("icacls.exe")
+            if icacls_bin:
+                proc = subprocess.run(
+                    [
+                        icacls_bin,
+                        str(env_path),
+                        "/inheritance:r",
+                        "/grant:r",
+                        "*S-1-5-18:F",
+                        "*S-1-5-32-544:F",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    logging.warning(
+                        "Failed to tighten ACLs on %s: %s",
+                        env_path,
+                        (proc.stderr or proc.stdout).strip(),
+                    )
     except BaseException:
         if tmp_path is not None and tmp_path.exists():
             try:
@@ -323,6 +346,8 @@ def _get_service_state() -> str:
             check=False,
         )
         if proc.returncode != 0:
+            if not _is_privileged():
+                return "unknown (run as Administrator)"
             return "not-installed"
         rows = list(csv.reader(proc.stdout.strip().splitlines()))
         if rows and len(rows[0]) >= 3:
@@ -792,13 +817,25 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
 
     @app.command(
         "update",
-        help="Update the cyberledger CLI, SOAR agent, and Fluent Bit collectors in place",
+        help="Update the cyberledger CLI, SOAR agent, and Fluent Bit collectors in place from PyPI",
     )
     def cmd_update(
-        ref: Annotated[Optional[str], typer.Option("--ref", help="GitHub branch or tag to update from (default: main)")] = None,
-        installer_url: Annotated[Optional[str], typer.Option("--installer-url", help="Override hosted install.sh URL")] = None,
+        package_spec: Annotated[
+            Optional[str],
+            typer.Option(
+                "--package-spec",
+                help="Override package spec to install (default: cyberledger-agent from PyPI)",
+            ),
+        ] = None,
+        installer_url: Annotated[
+            Optional[str],
+            typer.Option("--installer-url", help="Override hosted installer URL"),
+        ] = None,
         env_file: Annotated[str, typer.Option("--env-file", help="Path to agent.env")] = DEFAULT_ENV_FILE,
-        skip_fluent_bit: Annotated[bool, typer.Option("--skip-fluent-bit", help="Skip updating Fluent Bit collectors")] = False,
+        skip_fluent_bit: Annotated[
+            bool,
+            typer.Option("--skip-fluent-bit", help="Skip updating Fluent Bit collectors"),
+        ] = False,
     ) -> None:
         out = _stdout_console()
         err = _stderr_console()
@@ -830,14 +867,14 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
             if is_windows():
                 ps_bin = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
                 cmd = [ps_bin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tmp_path]
-                if ref:
-                    cmd.extend(["-Ref", ref])
+                if package_spec:
+                    cmd.extend(["-PackageSpec", package_spec])
                 if skip_fluent_bit:
                     cmd.append("-SkipFluentBit")
             else:
                 cmd = ["bash", tmp_path]
-                if ref:
-                    run_env["CYBERLEDGER_INSTALL_REF"] = ref
+                if package_spec:
+                    run_env["CYBERLEDGER_PACKAGE_SPEC"] = package_spec
                 if skip_fluent_bit:
                     run_env["CYBERLEDGER_SKIP_FLUENT_BIT"] = "true"
 
@@ -853,6 +890,41 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+    @app.command(
+        "uninstall",
+        help="Stop CyberLedger services and remove the agent and collector configuration",
+    )
+    def cmd_uninstall(
+        keep_config: Annotated[
+            bool,
+            typer.Option(
+                "--keep-config",
+                help="Keep agent.env and allowlist.txt while removing services and binaries",
+            ),
+        ] = False,
+    ) -> None:
+        from cyberledger_agent.setup_host import uninstall_linux_host, uninstall_windows_host
+
+        out = _stdout_console()
+        err = _stderr_console()
+        if not _is_privileged():
+            err.print(f"Permission denied: {_elevation_hint('cyberledger uninstall')}")
+            raise typer.Exit(code=1)
+
+        try:
+            if is_windows():
+                uninstall_windows_host(keep_config=keep_config)
+            else:
+                uninstall_linux_host(keep_config=keep_config)
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+            err.print(f"Uninstall failed: {exc}")
+            raise typer.Exit(code=1)
+
+        if keep_config:
+            out.print("CyberLedger uninstalled (configuration preserved).")
+        else:
+            out.print("CyberLedger uninstalled.")
 
     return app
 

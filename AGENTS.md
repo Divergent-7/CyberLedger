@@ -26,3 +26,8 @@ Suppress a lint rule only when strictly justified using an inline disable commen
 ```ts
 // eslint-disable-next-line <rule-name> -- <reason>
 ```
+
+## Deployment Rules
+
+- **Never connect Railway to GitHub.** Do not link any GitHub repository to Railway or configure GitHub-triggered deployments in Railway.
+- **Publish `cyberledger-agent` to PyPI when agent code or bundled assets change.** Both `install.sh` and `install.ps1` install from PyPI without downloading the repo. See `services/cyber/agent/AGENTS.md` for the release trigger and checklist.

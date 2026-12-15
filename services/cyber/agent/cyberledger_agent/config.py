@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import platform
+import shutil
 import socket
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,8 +36,26 @@ def default_allowlist_file() -> str:
     return str(default_config_dir() / "allowlist.txt")
 
 
+def _is_wsl() -> bool:
+    return "microsoft" in platform.release().lower()
+
+
+def _has_binary(name: str, fallback: str) -> bool:
+    return bool(shutil.which(name)) or Path(fallback).is_file()
+
+
 def default_firewall_backend() -> FirewallBackend:
-    return "windows_firewall" if is_windows() else "ufw"
+    if is_windows():
+        return "windows_firewall"
+    if _is_wsl():
+        if _has_binary("iptables", "/usr/sbin/iptables"):
+            return "iptables"
+        return "ufw"
+    if _has_binary("ufw", "/usr/sbin/ufw"):
+        return "ufw"
+    if _has_binary("iptables", "/usr/sbin/iptables"):
+        return "iptables"
+    return "ufw"
 
 
 def default_use_sudo() -> bool:

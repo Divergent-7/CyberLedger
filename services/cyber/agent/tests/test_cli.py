@@ -156,8 +156,8 @@ def test_update_downloads_runs_installer_and_restarts_service(tmp_path: Path, ca
         rc = main_cli(
             [
                 "update",
-                "--ref",
-                "feat/device-code-pairing",
+                "--package-spec",
+                "cyberledger-agent==0.1.0",
                 "--skip-fluent-bit",
                 "--env-file",
                 str(env_file),
@@ -170,7 +170,7 @@ def test_update_downloads_runs_installer_and_restarts_service(tmp_path: Path, ca
     first_cmd = first_call.args[0]
     first_env = first_call.kwargs["env"]
     assert first_cmd[0] == "bash"
-    assert first_env["CYBERLEDGER_INSTALL_REF"] == "feat/device-code-pairing"
+    assert first_env["CYBERLEDGER_PACKAGE_SPEC"] == "cyberledger-agent==0.1.0"
     assert first_env["CYBERLEDGER_SKIP_FLUENT_BIT"] == "true"
     # Preserves existing agent.env untouched
     assert "cl_live_existing" in env_file.read_text(encoding="utf-8")
@@ -418,3 +418,100 @@ def test_windows_mode_auth_status_and_test_payload(tmp_path: Path, capsys) -> No
     assert body["events"][0]["EventID"] == 4625
     assert body["events"][0]["IpAddress"] == "203.0.113.45"
     assert "HTTP 202" in capsys.readouterr().out
+
+
+def test_windows_write_agent_env_tightens_acls_with_icacls(tmp_path: Path) -> None:
+    env_file = tmp_path / "agent.env"
+
+    class _FakeProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    with (
+        patch("cyberledger_agent.cli.is_windows", return_value=True),
+        patch("cyberledger_agent.cli.shutil.which", return_value=r"C:\Windows\System32\icacls.exe"),
+        patch("cyberledger_agent.cli.subprocess.run", return_value=_FakeProc()) as mocked_run,
+    ):
+        write_agent_env_atomic(env_file, {"CYBERLEDGER_API_KEY": "cl_live_win_acl"})
+
+    assert mocked_run.call_count == 1
+    cmd = mocked_run.call_args.args[0]
+    assert cmd[0] == r"C:\Windows\System32\icacls.exe"
+    assert str(env_file) in cmd
+    assert "/inheritance:r" in cmd
+    assert "*S-1-5-18:F" in cmd
+    assert "*S-1-5-32-544:F" in cmd
+
+
+def test_windows_non_admin_status_reports_unknown_instead_of_not_installed(tmp_path: Path, capsys) -> None:
+    env_file = tmp_path / "agent.env"
+
+    class _DeniedProc:
+        returncode = 1
+        stdout = ""
+        stderr = "ERROR: Access is denied."
+
+    with (
+        patch("cyberledger_agent.cli.is_windows", return_value=True),
+        patch("cyberledger_agent.config.is_windows", return_value=True),
+        patch("cyberledger_agent.cli._is_privileged", return_value=False),
+        patch("cyberledger_agent.cli.shutil.which", return_value=r"C:\Windows\System32\schtasks.exe"),
+        patch("cyberledger_agent.cli.subprocess.run", return_value=_DeniedProc()),
+        patch(
+            "cyberledger_agent.cli.httpx.get",
+            return_value=_json_response(
+                200,
+                {"status": "ok", "database": "neondb", "redis": "ok"},
+                "https://api.cyberledger.dev/health",
+            ),
+        ),
+    ):
+        rc = main_cli(["status", "--env-file", str(env_file)])
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "unknown (run as Administrator)" in out
+    assert "not-installed" not in out
+
+
+def test_default_firewall_backend_prefers_iptables_on_wsl_and_non_ufw_linux() -> None:
+    from cyberledger_agent.config import default_firewall_backend
+
+    with (
+        patch("cyberledger_agent.config.is_windows", return_value=False),
+        patch("cyberledger_agent.config.platform.release", return_value="6.18.58.1-microsoft-standard-WSL2"),
+        patch("cyberledger_agent.config._has_binary", side_effect=lambda name, _fb: name == "iptables"),
+    ):
+        assert default_firewall_backend() == "iptables"
+
+    with (
+        patch("cyberledger_agent.config.is_windows", return_value=False),
+        patch("cyberledger_agent.config.platform.release", return_value="6.8.0-generic"),
+        patch("cyberledger_agent.config._has_binary", side_effect=lambda name, _fb: name == "iptables"),
+    ):
+        assert default_firewall_backend() == "iptables"
+
+    with (
+        patch("cyberledger_agent.config.is_windows", return_value=False),
+        patch("cyberledger_agent.config.platform.release", return_value="6.8.0-generic"),
+        patch("cyberledger_agent.config._has_binary", side_effect=lambda name, _fb: name in ("ufw", "iptables")),
+    ):
+        assert default_firewall_backend() == "ufw"
+
+
+def test_uninstall_requires_privilege_and_invokes_linux_cleanup(capsys) -> None:
+    with patch("cyberledger_agent.cli._is_privileged", return_value=False):
+        assert main_cli(["uninstall"]) == 1
+        assert "Permission denied" in capsys.readouterr().err
+
+    with (
+        patch("cyberledger_agent.cli._is_privileged", return_value=True),
+        patch("cyberledger_agent.cli.is_windows", return_value=False),
+        patch("cyberledger_agent.setup_host.uninstall_linux_host") as mocked_uninstall,
+    ):
+        rc = main_cli(["uninstall", "--keep-config"])
+
+    assert rc == 0
+    mocked_uninstall.assert_called_once_with(keep_config=True)
+    assert "configuration preserved" in capsys.readouterr().out
