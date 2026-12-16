@@ -194,14 +194,14 @@ describe("NestJS DI module wiring (AppModule & WorkerModule)", () => {
   });
 
   it("packages all @cyberledger/contracts runtime assets in Dockerfile and keeps install.ps1 PyPI-only", () => {
-    const repoRoot = path.resolve(import.meta.dir, "../../../..");
-    const dockerfile = readFileSync(path.join(repoRoot, "src/apps/api/Dockerfile"), "utf8");
-    expect(dockerfile).toContain("src/packages/contracts/package.json");
-    expect(dockerfile).toContain("src/packages/contracts/node_modules");
-    expect(dockerfile).toContain("src/packages/contracts/dist");
-    expect(dockerfile).toContain("src/packages/contracts/src");
+    const repoRoot = path.resolve(import.meta.dir, "../../..");
+    const dockerfile = readFileSync(path.join(repoRoot, "apps/api/Dockerfile"), "utf8");
+    expect(dockerfile).toContain("packages/contracts/package.json");
+    expect(dockerfile).toContain("packages/contracts/node_modules");
+    expect(dockerfile).toContain("packages/contracts/dist");
+    expect(dockerfile).toContain("packages/contracts/src");
 
-    const installPs1 = readFileSync(path.join(repoRoot, "src/apps/www/public/install.ps1"), "utf8");
+    const installPs1 = readFileSync(path.join(repoRoot, "apps/www/public/install.ps1"), "utf8");
     expect(installPs1).not.toContain("archive/refs/heads");
     expect(installPs1).toContain("-m cyberledger_agent --env-file");
     expect(installPs1).toContain('-notlike "*WindowsApps*"');

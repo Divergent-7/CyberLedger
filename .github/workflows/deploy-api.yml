@@ -5,8 +5,8 @@ on:
     branches:
       - main
     paths:
-      - "src/apps/api/**"
-      - "src/packages/contracts/**"
+      - "apps/api/**"
+      - "packages/contracts/**"
       - "package.json"
       - "bun.lock"
       - "bunfig.toml"

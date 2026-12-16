@@ -5,7 +5,7 @@ on:
     branches:
       - main
     paths:
-      - "services/ai/**"
+      - "apps/ai/**"
   workflow_dispatch:
 
 concurrency:
@@ -34,7 +34,7 @@ jobs:
         env:
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
         run: |
-          railway up ./services/ai \
+          railway up ./apps/ai \
             --path-as-root \
             --project "$RAILWAY_PROJECT_ID" \
             --environment "$RAILWAY_ENVIRONMENT" \

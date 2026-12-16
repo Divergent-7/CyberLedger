@@ -564,7 +564,7 @@ async function cmdLaunch(runId: string, args: string[]): Promise<void> {
       const lock = JSON.parse(fs.readFileSync(lockFile, "utf8")) as { runId: string; pid: number };
       if (isPidAlive(lock.pid)) {
         fail(
-          `Another verification run ("${lock.runId}", pid ${lock.pid}) is already running @cyberledger/www in this checkout (Next.js shares src/apps/www/.next). Clean it up first or run from a separate worktree.`,
+          `Another verification run ("${lock.runId}", pid ${lock.pid}) is already running @cyberledger/www in this checkout (Next.js shares apps/www/.next). Clean it up first or run from a separate worktree.`,
         );
       }
       fs.rmSync(lockFile, { force: true });
@@ -630,7 +630,7 @@ async function cmdLaunch(runId: string, args: string[]): Promise<void> {
     if (services.includes("api") && state.ports.api) {
       const logFile = path.join(stateDir, "logs", "api.log");
       state.pids.api = spawnDetached(["bun", "src/main.ts"], {
-        cwd: path.join(REPO_ROOT, "src/apps/api"),
+        cwd: path.join(REPO_ROOT, "apps/api"),
         env: { ...env, PORT: String(state.ports.api), HOST: "127.0.0.1" },
         logFile,
       });
@@ -653,7 +653,7 @@ async function cmdLaunch(runId: string, args: string[]): Promise<void> {
     if (services.includes("worker")) {
       const logFile = path.join(stateDir, "logs", "worker.log");
       state.pids.worker = spawnDetached(["bun", "src/worker.ts"], {
-        cwd: path.join(REPO_ROOT, "src/apps/api"),
+        cwd: path.join(REPO_ROOT, "apps/api"),
         env,
         logFile,
       });
@@ -678,7 +678,7 @@ async function cmdLaunch(runId: string, args: string[]): Promise<void> {
       state.pids.www = spawnDetached(
         ["bunx", "next", "dev", "--hostname", "localhost", "--port", String(state.ports.www)],
         {
-          cwd: path.join(REPO_ROOT, "src/apps/www"),
+          cwd: path.join(REPO_ROOT, "apps/www"),
           env: {
             ...env,
             PORT: String(state.ports.www),
@@ -723,7 +723,7 @@ async function cmdLaunch(runId: string, args: string[]): Promise<void> {
           "--strictPort",
         ],
         {
-          cwd: path.join(REPO_ROOT, "src/apps/dashboard"),
+          cwd: path.join(REPO_ROOT, "apps/dashboard"),
           env: { ...env, VITE_WWW_URL: wwwUrl, VITE_API_URL: apiUrl },
           logFile,
         },
@@ -1309,7 +1309,7 @@ async function cmdDbQuery(runId: string, args: string[]): Promise<void> {
     fail("DATABASE_URL is not set.");
   }
 
-  const apiRequire = createRequire(path.join(REPO_ROOT, "src/apps/api/package.json"));
+  const apiRequire = createRequire(path.join(REPO_ROOT, "apps/api/package.json"));
   const { Pool } = apiRequire("pg") as {
     Pool: new (opts: Record<string, unknown>) => {
       connect: () => Promise<{

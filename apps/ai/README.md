@@ -1,4 +1,4 @@
-# CyberLedger AI Triage & MITRE ATT&CK Service (`services/ai`)
+# CyberLedger AI Triage & MITRE ATT&CK Service (`apps/ai`)
 
 Private Python FastAPI microservice called by `@cyberledger/api`'s BullMQ worker (`POST /ai/v1/analyze`) to score rolling attacker IP profiles and synthesize MITRE ATT&CK v15 incident storylines.
 
@@ -27,7 +27,7 @@ Private Python FastAPI microservice called by `@cyberledger/api`'s BullMQ worker
 ## Local Run & Tests
 
 ```bash
-cd services/ai
+cd apps/ai
 uv run --with pytest pytest -v
 uv run uvicorn cyberledger_ai.app:app --host 0.0.0.0 --port 8000
 ```

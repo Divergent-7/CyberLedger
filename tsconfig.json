@@ -4,17 +4,17 @@
     "experimentalDecorators": true,
     "emitDecoratorMetadata": true,
     "paths": {
-      "@cyberledger/contracts": ["./src/packages/contracts/src/index.ts"],
-      "@cyberledger/contracts/*": ["./src/packages/contracts/src/*"],
-      "@cyberledger/ui": ["./src/packages/ui/src/index.ts"],
-      "@cyberledger/ui/*": ["./src/packages/ui/src/*"]
+      "@cyberledger/contracts": ["./packages/contracts/src/index.ts"],
+      "@cyberledger/contracts/*": ["./packages/contracts/src/*"],
+      "@cyberledger/ui": ["./packages/ui/src/index.ts"],
+      "@cyberledger/ui/*": ["./packages/ui/src/*"]
     }
   },
   "files": [],
   "references": [
-    { "path": "./src/packages/contracts" },
-    { "path": "./src/packages/ui" },
-    { "path": "./src/apps/api" },
-    { "path": "./src/apps/www" }
+    { "path": "./packages/contracts" },
+    { "path": "./packages/ui" },
+    { "path": "./apps/api" },
+    { "path": "./apps/www" }
   ]
 }

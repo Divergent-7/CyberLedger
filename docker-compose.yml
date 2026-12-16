@@ -33,7 +33,7 @@ services:
 
   ai:
     build:
-      context: ./services/ai
+      context: ./apps/ai
       dockerfile: Dockerfile
     restart: unless-stopped
     environment:
@@ -61,7 +61,7 @@ services:
   api:
     build:
       context: .
-      dockerfile: src/apps/api/Dockerfile
+      dockerfile: apps/api/Dockerfile
     restart: unless-stopped
     depends_on:
       redis:
@@ -92,8 +92,8 @@ services:
   worker:
     build:
       context: .
-      dockerfile: src/apps/api/Dockerfile
-    command: ["bun", "src/apps/api/dist/worker.js"]
+      dockerfile: apps/api/Dockerfile
+    command: ["bun", "apps/api/dist/worker.js"]
     restart: unless-stopped
     depends_on:
       redis:
@@ -111,7 +111,7 @@ services:
   agent:
     profiles: ["agent"]
     build:
-      context: ./services/cyber/agent
+      context: ./apps/agent
       dockerfile: Dockerfile
     command: ["--dry-run", "--enable-fluent-relay"]
     restart: unless-stopped
