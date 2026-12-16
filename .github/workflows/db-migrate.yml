@@ -5,8 +5,8 @@ on:
     branches:
       - main
     paths:
-      - "src/apps/api/drizzle/**"
-      - "src/apps/api/drizzle.config.ts"
+      - "apps/api/drizzle/**"
+      - "apps/api/drizzle.config.ts"
       - ".github/workflows/db-migrate.yml"
   workflow_dispatch:
 
