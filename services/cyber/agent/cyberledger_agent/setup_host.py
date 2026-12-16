@@ -21,6 +21,7 @@ DEFAULT_STATE_DIR = Path("/var/lib/cyberledger")
 DEFAULT_SUDOERS_PATH = Path("/etc/sudoers.d/cyberledger-ufw")
 DEFAULT_SYSTEMD_UNIT_PATH = Path("/etc/systemd/system/cyberledger-agent.service")
 DEFAULT_FLUENT_BIT_DIR = Path("/etc/fluent-bit/cyberledger")
+DEFAULT_FLUENT_BIT_UNIT_PATH = Path("/etc/systemd/system/fluent-bit.service")
 DEFAULT_FLUENT_BIT_DROPIN_DIR = Path("/etc/systemd/system/fluent-bit.service.d")
 DEFAULT_APP_LOG_DIR = Path("/var/log/cyberledger-app")
 
@@ -33,6 +34,7 @@ class SetupPaths:
     sudoers_path: Path = DEFAULT_SUDOERS_PATH
     systemd_unit_path: Path = DEFAULT_SYSTEMD_UNIT_PATH
     fluent_bit_dir: Path = DEFAULT_FLUENT_BIT_DIR
+    fluent_bit_unit_path: Path = DEFAULT_FLUENT_BIT_UNIT_PATH
     fluent_bit_dropin_dir: Path = DEFAULT_FLUENT_BIT_DROPIN_DIR
     app_log_dir: Path = DEFAULT_APP_LOG_DIR
 
@@ -159,13 +161,32 @@ def setup_linux_host(
         0o644,
     )
 
-    dropin_path = paths.fluent_bit_dropin_dir / "cyberledger.conf"
-    dropin_content = (
+    # The upstream package does not reliably ship a systemd unit, so install a complete
+    # CyberLedger-owned unit instead of relying on a drop-in for a unit that may not exist.
+    unit_content = (
+        "[Unit]\n"
+        "Description=CyberLedger Fluent Bit log collector\n"
+        "Documentation=https://docs.fluentbit.io/manual\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n"
+        "\n"
         "[Service]\n"
-        "ExecStart=\n"
+        "Type=simple\n"
         f"ExecStart={flb_bin} -c {paths.fluent_bit_dir / 'fluent-bit.conf'}\n"
+        "Restart=always\n"
+        "RestartSec=5\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
     ).encode("utf-8")
-    _write_file(dropin_path, dropin_content, 0o644)
+    _write_file(paths.fluent_bit_unit_path, unit_content, 0o644)
+    # Remove the legacy drop-in written by older agent versions.
+    _remove_path(paths.fluent_bit_dropin_dir / "cyberledger.conf")
+    if paths.fluent_bit_dropin_dir.is_dir():
+        try:
+            paths.fluent_bit_dropin_dir.rmdir()
+        except OSError:
+            pass
 
     run_fn(["systemctl", "daemon-reload"])
     run_fn(["systemctl", "enable", "--now", "fluent-bit.service"])
@@ -189,9 +210,10 @@ def uninstall_linux_host(
     """Stop services and remove CyberLedger host files on Linux."""
     if shutil.which("systemctl"):
         run_fn(["systemctl", "disable", "--now", "cyberledger-agent.service"], check=False)
-        run_fn(["systemctl", "stop", "fluent-bit.service"], check=False)
+        run_fn(["systemctl", "disable", "--now", "fluent-bit.service"], check=False)
 
     _remove_path(paths.systemd_unit_path)
+    _remove_path(paths.fluent_bit_unit_path)
     _remove_path(paths.fluent_bit_dropin_dir / "cyberledger.conf")
     if paths.fluent_bit_dropin_dir.is_dir():
         try:

@@ -37,9 +37,13 @@ def test_setup_linux_host_writes_configs_and_runs_commands(tmp_path: Path) -> No
         sudoers_path=tmp_path / "etc" / "sudoers.d" / "cyberledger-ufw",
         systemd_unit_path=tmp_path / "etc" / "systemd" / "system" / "cyberledger-agent.service",
         fluent_bit_dir=tmp_path / "etc" / "fluent-bit" / "cyberledger",
+        fluent_bit_unit_path=tmp_path / "etc" / "systemd" / "system" / "fluent-bit.service",
         fluent_bit_dropin_dir=tmp_path / "etc" / "systemd" / "system" / "fluent-bit.service.d",
         app_log_dir=tmp_path / "var" / "log" / "cyberledger-app",
     )
+    legacy_dropin = paths.fluent_bit_dropin_dir / "cyberledger.conf"
+    legacy_dropin.parent.mkdir(parents=True, exist_ok=True)
+    legacy_dropin.write_text("[Service]\nExecStart=/old/path\n", encoding="utf-8")
 
     setup_linux_host(
         skip_fluent_bit=False,
@@ -56,8 +60,10 @@ def test_setup_linux_host_writes_configs_and_runs_commands(tmp_path: Path) -> No
     assert (paths.fluent_bit_dir / "fluent-bit.conf").is_file()
     assert (paths.fluent_bit_dir / "parsers.conf").is_file()
 
-    dropin = (paths.fluent_bit_dropin_dir / "cyberledger.conf").read_text(encoding="utf-8")
-    assert "ExecStart=/opt/fluent-bit/bin/fluent-bit -c " in dropin
+    unit = paths.fluent_bit_unit_path.read_text(encoding="utf-8")
+    assert "ExecStart=/opt/fluent-bit/bin/fluent-bit -c " in unit
+    assert "WantedBy=multi-user.target" in unit
+    assert not legacy_dropin.exists()
 
     assert ["useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", "cyberledger"] in commands
     assert ["visudo", "-cf", str(paths.sudoers_path)] in commands
@@ -79,6 +85,7 @@ def test_setup_linux_host_preserves_existing_allowlist_and_skips_fluent_bit(tmp_
         sudoers_path=tmp_path / "etc" / "sudoers.d" / "cyberledger-ufw",
         systemd_unit_path=tmp_path / "etc" / "systemd" / "system" / "cyberledger-agent.service",
         fluent_bit_dir=tmp_path / "etc" / "fluent-bit" / "cyberledger",
+        fluent_bit_unit_path=tmp_path / "etc" / "systemd" / "system" / "fluent-bit.service",
         fluent_bit_dropin_dir=tmp_path / "etc" / "systemd" / "system" / "fluent-bit.service.d",
         app_log_dir=tmp_path / "var" / "log" / "cyberledger-app",
     )
@@ -112,6 +119,7 @@ def test_uninstall_linux_host_removes_files_and_respects_keep_config(tmp_path: P
         sudoers_path=tmp_path / "etc" / "sudoers.d" / "cyberledger-ufw",
         systemd_unit_path=tmp_path / "etc" / "systemd" / "system" / "cyberledger-agent.service",
         fluent_bit_dir=tmp_path / "etc" / "fluent-bit" / "cyberledger",
+        fluent_bit_unit_path=tmp_path / "etc" / "systemd" / "system" / "fluent-bit.service",
         fluent_bit_dropin_dir=tmp_path / "etc" / "systemd" / "system" / "fluent-bit.service.d",
         app_log_dir=tmp_path / "var" / "log" / "cyberledger-app",
     )
@@ -133,9 +141,11 @@ def test_uninstall_linux_host_removes_files_and_respects_keep_config(tmp_path: P
     uninstall_linux_host(keep_config=True, paths=paths, bin_dir=bin_dir, run_fn=fake_run)
     assert not paths.install_dir.exists()
     assert not paths.systemd_unit_path.exists()
+    assert not paths.fluent_bit_unit_path.exists()
     assert not paths.sudoers_path.exists()
     assert not (bin_dir / "cyberledger").exists()
     assert (paths.config_dir / "agent.env").is_file()
+    assert ["systemctl", "disable", "--now", "fluent-bit.service"] in commands
 
     uninstall_linux_host(keep_config=False, paths=paths, bin_dir=bin_dir, run_fn=fake_run)
     assert not paths.config_dir.exists()
