@@ -1,8 +1,8 @@
-import type { IncidentSeverity } from "../database/schema.js";
+import type { IncidentAnalysisSource, IncidentSeverity } from "../database/schema.js";
 import type { NormalizedEventFields } from "../ingest/normalizer/parsers.js";
 import type { IpProfile } from "./ip-profile.types.js";
 
-export type ThreatAnalysisSource = "ai_stage1" | "ai_stage2" | "heuristic_fallback";
+export type ThreatAnalysisSource = IncidentAnalysisSource;
 
 export interface ThreatAssessment {
   readonly riskScore: number;

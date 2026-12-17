@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import {
+  analysisSourceBadge,
   applyDeliveryUpdate,
   buildAttackVectors,
   buildTrafficSeries,
@@ -31,6 +32,7 @@ function makeIncident(overrides: Partial<ApiIncident> = {}): ApiIncident {
     title: "SSH brute force",
     aiStoryline: "Observed 20 failed SSH logins.",
     remediationSteps: ["Block IP"],
+    analysisSource: "ai_stage2",
     timelineDigest: [],
     eventCount: 20,
     firstSeenAt: "2026-12-03T18:00:00.000Z",
@@ -71,6 +73,14 @@ function makeLog(overrides: Partial<ApiNormalizedLog> = {}): ApiNormalizedLog {
 }
 
 describe("dashboard telemetry helpers", () => {
+  it("labels each incident analysis source, including legacy null rows", () => {
+    expect(analysisSourceBadge("ai_stage2").label).toBe("LLM");
+    expect(analysisSourceBadge("ai_stage2_rag").label).toBe("MITRE RAG");
+    expect(analysisSourceBadge("ai_stage1").label).toBe("AI stage 1");
+    expect(analysisSourceBadge("heuristic_fallback").label).toBe("Rule-based");
+    expect(analysisSourceBadge(null).label).toBe("Unknown source");
+  });
+
   it("buckets normalized logs into traffic and threat time series", () => {
     const now = new Date("2026-12-03T19:00:00.000Z");
     const series = buildTrafficSeries(

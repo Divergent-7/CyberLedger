@@ -39,7 +39,7 @@ def test_stage2_synthesizes_rag_storyline_without_llm_key() -> None:
     config = AiServiceConfig(llm_base_url=None, llm_api_key=None)
 
     result = asyncio.run(synthesize_stage2(config, req, stage1))
-    assert result.analysis_source == "ai_stage2"
+    assert result.analysis_source == "ai_stage2_rag"
     assert result.risk_score >= 75
     assert result.ai_storyline is not None
     assert "203.0.113.45" in result.ai_storyline
@@ -106,7 +106,29 @@ def test_stage2_falls_back_to_rag_narrative_when_llm_fails() -> None:
     async def _run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(failing_handler)) as client:
             result = await synthesize_stage2(config, req, stage1, http_client=client)
-            assert result.analysis_source == "ai_stage2"
+            assert result.analysis_source == "ai_stage2_rag"
+            assert result.ai_storyline is not None
+            assert "MITRE ATT&CK v15" in result.ai_storyline
+
+    asyncio.run(_run())
+
+
+def test_stage2_reports_rag_when_llm_omits_storyline() -> None:
+    req = _make_high_risk_request()
+    stage1 = evaluate_stage1(req)
+    config = AiServiceConfig(
+        llm_base_url="https://llm.example.test/v1",
+        llm_api_key="test-llm-key",
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        content = json.dumps({"title": "LLM title only", "ai_storyline": "   "})
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            result = await synthesize_stage2(config, req, stage1, http_client=client)
+            assert result.analysis_source == "ai_stage2_rag"
             assert result.ai_storyline is not None
             assert "MITRE ATT&CK v15" in result.ai_storyline
 

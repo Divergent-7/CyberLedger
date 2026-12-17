@@ -12,7 +12,7 @@ import { LogsService } from "../logs/logs.service.js";
 import type { RealtimeBusService } from "../realtime/realtime-bus.service.js";
 import type { RealtimeEvent } from "../realtime/realtime.events.js";
 import { IncidentsController } from "./incidents.controller.js";
-import { IncidentsService } from "./incidents.service.js";
+import { IncidentsService, shouldReplaceIncidentNarrative } from "./incidents.service.js";
 
 const ORG_ID = "22222222-2222-4222-8222-222222222222";
 const USER_ID = "33333333-3333-4333-8333-333333333333";
@@ -38,6 +38,7 @@ function makeIncidentTuple(overrides: Partial<schema.IncidentRow> = {}): unknown
     title: "Credential brute-force attempts from 203.0.113.45",
     aiStoryline: "Observed 6 SSH auth failures.",
     remediationSteps: ["Block 203.0.113.45"],
+    analysisSource: "heuristic_fallback",
     timelineDigest: [],
     eventCount: 6,
     firstSeenAt: new Date("2026-12-03T18:08:00.000Z"),
@@ -62,6 +63,7 @@ function makeIncidentTuple(overrides: Partial<schema.IncidentRow> = {}): unknown
     row.title,
     row.aiStoryline,
     row.remediationSteps,
+    row.analysisSource,
     row.timelineDigest,
     row.eventCount,
     row.firstSeenAt,
@@ -206,6 +208,94 @@ describe("IncidentsService & IncidentsController", () => {
     expect(queries[1]?.text).toContain('GREATEST("incidents"."last_seen_at"');
     expect(queries[1]?.values).toContain('{"linux_auth","firewall"}');
     expect(queries[1]?.values).toContain('{"TA0006","TA0043"}');
+  });
+
+  it("persists analysis_source on insert", async () => {
+    const { service, queries } = createIncidentsHarness({ existingIncident: null });
+
+    await service.correlateAndUpsertIncident({
+      organizationId: ORG_ID,
+      attackerIp: "203.0.113.45",
+      profile: makeProfile(),
+      assessment: makeAssessment({ analysisSource: "ai_stage2_rag" }),
+      logIds: [],
+      batchEventCount: 1,
+    });
+
+    expect(queries[1]?.text).toContain('"analysis_source"');
+    expect(queries[1]?.values).toContain("ai_stage2_rag");
+  });
+
+  it("keeps an LLM-written narrative and its analysis_source when a lower-scoring RAG-only assessment arrives", async () => {
+    const { service, queries } = createIncidentsHarness({
+      existingIncident: makeIncidentTuple({
+        riskScore: 90,
+        title: "LLM title",
+        aiStoryline: "LLM storyline",
+        analysisSource: "ai_stage2",
+      }),
+    });
+
+    await service.correlateAndUpsertIncident({
+      organizationId: ORG_ID,
+      attackerIp: "203.0.113.45",
+      profile: makeProfile(),
+      assessment: makeAssessment({
+        riskScore: 80,
+        title: "RAG title",
+        aiStoryline: "RAG storyline",
+        analysisSource: "ai_stage2_rag",
+      }),
+      logIds: [],
+      batchEventCount: 1,
+    });
+
+    expect(queries[1]?.text).toContain('"analysis_source" = $');
+    expect(queries[1]?.values).toContain("LLM title");
+    expect(queries[1]?.values).toContain("LLM storyline");
+    expect(queries[1]?.values).toContain("ai_stage2");
+    expect(queries[1]?.values).not.toContain("RAG storyline");
+    expect(queries[1]?.values).not.toContain("ai_stage2_rag");
+  });
+
+  it("decides narrative replacement by analysis source and risk score", () => {
+    const llm = { aiStoryline: "x", analysisSource: "ai_stage2", riskScore: 70 } as const;
+    const rag = { aiStoryline: "x", analysisSource: "ai_stage2_rag", riskScore: 70 } as const;
+    const legacy = { aiStoryline: "x", analysisSource: null, riskScore: 70 } as const;
+
+    expect(
+      shouldReplaceIncidentNarrative(
+        { ...llm, aiStoryline: null },
+        {
+          analysisSource: "heuristic_fallback",
+          riskScore: 10,
+        },
+      ),
+    ).toBe(true);
+    expect(
+      shouldReplaceIncidentNarrative(rag, { analysisSource: "ai_stage2", riskScore: 10 }),
+    ).toBe(true);
+    expect(
+      shouldReplaceIncidentNarrative(llm, { analysisSource: "ai_stage2_rag", riskScore: 70 }),
+    ).toBe(false);
+    expect(
+      shouldReplaceIncidentNarrative(llm, { analysisSource: "heuristic_fallback", riskScore: 71 }),
+    ).toBe(true);
+    expect(
+      shouldReplaceIncidentNarrative(rag, { analysisSource: "ai_stage1", riskScore: 10 }),
+    ).toBe(true);
+    expect(
+      shouldReplaceIncidentNarrative(legacy, {
+        analysisSource: "heuristic_fallback",
+        riskScore: 69,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReplaceIncidentNarrative(legacy, {
+        analysisSource: "heuristic_fallback",
+        riskScore: 70,
+      }),
+    ).toBe(true);
   });
 
   it("lists incidents filtered by org, status, severity, and attacker_ip ordered by risk_score DESC", async () => {

@@ -235,6 +235,7 @@ describe("RealtimeGatewayService (Socket.io /dashboard & /agent)", () => {
           title: "Other tenant incident",
           aiStoryline: null,
           remediationSteps: [],
+          analysisSource: "heuristic_fallback",
           timelineDigest: [],
           eventCount: 1,
           firstSeenAt: new Date(),

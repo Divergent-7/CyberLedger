@@ -20,6 +20,7 @@ export type {
   CustomFieldMappings,
   DevicePairingStatus,
   HostStatus,
+  IncidentAnalysisSource,
   IncidentSeverity,
   IncidentStatus,
   LogSourceLayer,

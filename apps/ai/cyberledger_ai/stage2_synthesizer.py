@@ -147,6 +147,7 @@ async def synthesize_stage2(
     title = stage1.title
     storyline = build_rag_storyline(req, stage1)
     remediation_steps = list(stage1.remediation_steps)
+    llm_wrote_storyline = False
 
     if config.llm_enabled:
         llm_result = await _call_openai_compatible_llm(config, req, stage1, http_client=http_client)
@@ -158,6 +159,7 @@ async def synthesize_stage2(
             raw_storyline = llm_result.get("ai_storyline")
             if isinstance(raw_storyline, str) and raw_storyline.strip():
                 storyline = raw_storyline.strip()[:8_000]
+                llm_wrote_storyline = True
 
             raw_steps = llm_result.get("remediation_steps")
             if isinstance(raw_steps, list):
@@ -177,5 +179,5 @@ async def synthesize_stage2(
         mitre_techniques=techniques,
         ai_storyline=storyline,
         remediation_steps=remediation_steps,
-        analysis_source="ai_stage2",
+        analysis_source="ai_stage2" if llm_wrote_storyline else "ai_stage2_rag",
     )
