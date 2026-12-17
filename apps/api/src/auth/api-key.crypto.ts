@@ -37,3 +37,46 @@ export function parseRawApiKey(input: string): RawApiKey | null {
 export function hashApiKey(rawKey: RawApiKey): ApiKeyHash {
   return createHash("sha256").update(rawKey, "utf8").digest("hex") as ApiKeyHash;
 }
+
+// ---------------------------------------------------------------------------
+// Personal access tokens (management API credentials). Same shape as ingest API keys
+// (random 32-byte secret, SHA-256 hash at rest, 16-char display prefix) but a distinct
+// `clp_` prefix so the guard can tell them apart from Neon Auth JWTs and ingest keys.
+// ---------------------------------------------------------------------------
+
+declare const rawPersonalTokenBrand: unique symbol;
+declare const personalTokenHashBrand: unique symbol;
+
+export type RawPersonalToken = string & { readonly [rawPersonalTokenBrand]: true };
+export type PersonalTokenHash = string & { readonly [personalTokenHashBrand]: true };
+
+export interface GeneratedPersonalToken {
+  readonly rawToken: RawPersonalToken;
+  readonly tokenPrefix: string;
+  readonly tokenHash: PersonalTokenHash;
+}
+
+export const PERSONAL_TOKEN_MARKER = "clp_";
+const RAW_PERSONAL_TOKEN_PATTERN = /^clp_[0-9a-f]{64}$/;
+
+export function generatePersonalToken(): GeneratedPersonalToken {
+  const rawToken = `${PERSONAL_TOKEN_MARKER}${randomBytes(32).toString("hex")}` as RawPersonalToken;
+  return {
+    rawToken,
+    tokenPrefix: rawToken.slice(0, API_KEY_PREFIX_LENGTH),
+    tokenHash: hashPersonalToken(rawToken),
+  };
+}
+
+/** True when a bearer credential claims to be a personal token (vs. a Neon Auth JWT). */
+export function looksLikePersonalToken(input: string): boolean {
+  return input.startsWith(PERSONAL_TOKEN_MARKER);
+}
+
+export function parseRawPersonalToken(input: string): RawPersonalToken | null {
+  return RAW_PERSONAL_TOKEN_PATTERN.test(input) ? (input as RawPersonalToken) : null;
+}
+
+export function hashPersonalToken(rawToken: RawPersonalToken): PersonalTokenHash {
+  return createHash("sha256").update(rawToken, "utf8").digest("hex") as PersonalTokenHash;
+}

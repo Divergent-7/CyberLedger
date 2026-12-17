@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 
+import type { DeviceAuthClient } from "@cyberledger/contracts";
 import {
   ConflictException,
   ForbiddenException,
@@ -9,42 +10,42 @@ import {
 
 import { ApiKeysService } from "../api-keys/api-keys.service.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
+import { PersonalTokensService } from "../personal-tokens/personal-tokens.service.js";
 import { RedisService } from "../redis/redis.service.js";
 
+interface DevicePairingBase {
+  readonly deviceCode: string;
+  readonly userCode: string;
+  /** Absent on records written before the CLI flow existed; those are agent pairings. */
+  readonly client?: DeviceAuthClient;
+  readonly hostname: string;
+  readonly osInfo: string | null;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+}
+
 export type DevicePairingRecord =
-  | {
-      readonly status: "pending";
-      readonly deviceCode: string;
-      readonly userCode: string;
-      readonly hostname: string;
-      readonly osInfo: string | null;
-      readonly createdAt: string;
-      readonly expiresAt: string;
-    }
-  | {
+  | (DevicePairingBase & { readonly status: "pending" })
+  | (DevicePairingBase & {
       readonly status: "approved";
-      readonly deviceCode: string;
-      readonly userCode: string;
-      readonly hostname: string;
-      readonly osInfo: string | null;
+      readonly client?: "agent";
       readonly organizationId: string;
       readonly apiKeyId: string;
       readonly apiKey: string;
       readonly approvedBy: string;
-      readonly createdAt: string;
-      readonly expiresAt: string;
-    }
-  | {
-      readonly status: "denied";
-      readonly deviceCode: string;
-      readonly userCode: string;
-      readonly hostname: string;
-      readonly osInfo: string | null;
-      readonly createdAt: string;
-      readonly expiresAt: string;
-    };
+    })
+  | (DevicePairingBase & {
+      readonly status: "approved";
+      readonly client: "cli";
+      readonly organizationId: string;
+      readonly personalTokenId: string;
+      readonly personalToken: string;
+      readonly approvedBy: string;
+    })
+  | (DevicePairingBase & { readonly status: "denied" });
 
 export interface DeviceAuthStartInput {
+  readonly client: DeviceAuthClient;
   readonly hostname: string;
   readonly osInfo: string | null;
 }
@@ -68,23 +69,43 @@ export type DeviceAuthPollResponse =
       readonly api_key_id: string;
       readonly organization_id: string;
       readonly hostname: string;
+    }
+  | {
+      readonly status: "approved";
+      readonly client: "cli";
+      readonly token: string;
+      readonly token_id: string;
+      readonly scope: "write";
+      readonly organization_id: string;
+      readonly hostname: string;
     };
 
 export interface DeviceAuthStatusResponse {
   readonly status: DevicePairingRecord["status"];
+  readonly client: DeviceAuthClient;
   readonly userCode: string;
   readonly hostname: string;
   readonly osInfo: string | null;
   readonly expiresAt: string;
 }
 
-export interface DeviceAuthApproveResponse {
-  readonly status: "approved";
-  readonly userCode: string;
-  readonly hostname: string;
-  readonly apiKeyId: string;
-  readonly organizationId: string;
-}
+export type DeviceAuthApproveResponse =
+  | {
+      readonly status: "approved";
+      readonly client: "agent";
+      readonly userCode: string;
+      readonly hostname: string;
+      readonly apiKeyId: string;
+      readonly organizationId: string;
+    }
+  | {
+      readonly status: "approved";
+      readonly client: "cli";
+      readonly userCode: string;
+      readonly hostname: string;
+      readonly personalTokenId: string;
+      readonly organizationId: string;
+    };
 
 export interface DeviceAuthDenyResponse {
   readonly status: "denied";
@@ -149,8 +170,16 @@ function getVerificationUri(): string {
   return `${base}/pair`;
 }
 
-function assertCanManageDeviceAuth(auth: VerifiedUserAuth): void {
-  if (!DEVICE_AUTH_ADMIN_ROLES.has(auth.role)) {
+function clientOf(record: DevicePairingRecord): DeviceAuthClient {
+  return record.client ?? "agent";
+}
+
+/**
+ * Agent pairings mint an org-wide ingest key, so only owners/admins may decide them. CLI logins
+ * mint a personal token for the approving user, so any member may approve or deny their own login.
+ */
+function assertCanDecide(auth: VerifiedUserAuth, record: DevicePairingRecord): void {
+  if (clientOf(record) === "agent" && !DEVICE_AUTH_ADMIN_ROLES.has(auth.role)) {
     throw new ForbiddenException("Only organization owners and admins can manage device pairing");
   }
 }
@@ -163,6 +192,7 @@ export class DeviceAuthService {
   constructor(
     private readonly redis: RedisService,
     private readonly apiKeysService: ApiKeysService,
+    private readonly personalTokens: PersonalTokensService,
   ) {}
 
   async start(input: DeviceAuthStartInput): Promise<DeviceAuthStartResponse> {
@@ -173,6 +203,7 @@ export class DeviceAuthService {
       status: "pending",
       deviceCode,
       userCode,
+      client: input.client,
       hostname: input.hostname,
       osInfo: input.osInfo,
       createdAt: new Date(nowMs).toISOString(),
@@ -211,6 +242,17 @@ export class DeviceAuthService {
     }
 
     await this.deleteRecord(record.deviceCode, record.userCode);
+    if (record.client === "cli") {
+      return {
+        status: "approved",
+        client: "cli",
+        token: record.personalToken,
+        token_id: record.personalTokenId,
+        scope: "write",
+        organization_id: record.organizationId,
+        hostname: record.hostname,
+      };
+    }
     return {
       status: "approved",
       api_key: record.apiKey,
@@ -224,6 +266,7 @@ export class DeviceAuthService {
     const record = await this.requireRecordByUserCode(rawUserCode);
     return {
       status: record.status,
+      client: clientOf(record),
       userCode: record.userCode,
       hostname: record.hostname,
       osInfo: record.osInfo,
@@ -233,43 +276,78 @@ export class DeviceAuthService {
 
   async approve(auth: VerifiedUserAuth, rawUserCode: string): Promise<DeviceAuthApproveResponse> {
     const record = await this.requireRecordByUserCode(rawUserCode);
+    assertCanDecide(auth, record);
     if (record.status !== "pending") {
       throw new ConflictException(`Pairing code has already been ${record.status}`);
     }
 
-    const keyName = `${record.hostname}-agent`.slice(0, 120);
-    const createdKey = await this.apiKeysService.create(auth, keyName);
-
-    const approvedRecord: DevicePairingRecord = {
-      status: "approved",
+    const base = {
       deviceCode: record.deviceCode,
       userCode: record.userCode,
+      client: clientOf(record),
       hostname: record.hostname,
       osInfo: record.osInfo,
-      organizationId: createdKey.organizationId,
-      apiKeyId: createdKey.id,
-      apiKey: createdKey.apiKey,
-      approvedBy: auth.userId,
       createdAt: record.createdAt,
       expiresAt: record.expiresAt,
     };
-
     const ttlSeconds = this.computeResolvedTtlSeconds(record.expiresAt);
-    await this.saveRecord(approvedRecord, ttlSeconds);
+
+    if (clientOf(record) === "cli") {
+      const created = await this.personalTokens.create(auth, {
+        name: `${record.hostname}-cli`.slice(0, 120),
+        scope: "write",
+        expiresInDays: null,
+      });
+      await this.saveRecord(
+        {
+          ...base,
+          status: "approved",
+          client: "cli",
+          organizationId: created.organizationId,
+          personalTokenId: created.id,
+          personalToken: created.token,
+          approvedBy: auth.userId,
+        },
+        ttlSeconds,
+      );
+      return {
+        status: "approved",
+        client: "cli",
+        userCode: record.userCode,
+        hostname: record.hostname,
+        personalTokenId: created.id,
+        organizationId: created.organizationId,
+      };
+    }
+
+    const keyName = `${record.hostname}-agent`.slice(0, 120);
+    const createdKey = await this.apiKeysService.create(auth, keyName);
+    await this.saveRecord(
+      {
+        ...base,
+        status: "approved",
+        client: "agent",
+        organizationId: createdKey.organizationId,
+        apiKeyId: createdKey.id,
+        apiKey: createdKey.apiKey,
+        approvedBy: auth.userId,
+      },
+      ttlSeconds,
+    );
 
     return {
       status: "approved",
-      userCode: approvedRecord.userCode,
-      hostname: approvedRecord.hostname,
-      apiKeyId: approvedRecord.apiKeyId,
-      organizationId: approvedRecord.organizationId,
+      client: "agent",
+      userCode: record.userCode,
+      hostname: record.hostname,
+      apiKeyId: createdKey.id,
+      organizationId: createdKey.organizationId,
     };
   }
 
   async deny(auth: VerifiedUserAuth, rawUserCode: string): Promise<DeviceAuthDenyResponse> {
-    assertCanManageDeviceAuth(auth);
-
     const record = await this.requireRecordByUserCode(rawUserCode);
+    assertCanDecide(auth, record);
     if (record.status !== "pending") {
       throw new ConflictException(`Pairing code has already been ${record.status}`);
     }
@@ -278,6 +356,7 @@ export class DeviceAuthService {
       status: "denied",
       deviceCode: record.deviceCode,
       userCode: record.userCode,
+      client: clientOf(record),
       hostname: record.hostname,
       osInfo: record.osInfo,
       createdAt: record.createdAt,

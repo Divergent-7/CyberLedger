@@ -13,6 +13,7 @@ import { HostsModule } from "./hosts/hosts.module.js";
 import { IncidentsModule } from "./incidents/incidents.module.js";
 import { IngestModule } from "./ingest/ingest.module.js";
 import { LogsModule } from "./logs/logs.module.js";
+import { PersonalTokensModule } from "./personal-tokens/personal-tokens.module.js";
 import { RealtimeBusModule } from "./realtime/realtime-bus.module.js";
 import { RealtimeModule } from "./realtime/realtime.module.js";
 import { RedisModule } from "./redis/redis.module.js";
@@ -54,6 +55,7 @@ import { RedisThrottlerStorage } from "./throttler/redis-throttler.storage.js";
     RealtimeBusModule,
     ApiKeysModule,
     DeviceAuthModule,
+    PersonalTokensModule,
     AllowlistsModule,
     HostsModule,
     IncidentsModule,

@@ -26,6 +26,7 @@ import { AttackVectorsCard } from "@/components/AttackVectorsCard";
 import { IncidentsPanel } from "@/components/IncidentsPanel";
 import { LiveFeedCard } from "@/components/LiveFeedCard";
 import { MitigationsPanel } from "@/components/MitigationsPanel";
+import { PersonalTokensPanel } from "@/components/PersonalTokensPanel";
 import { ServersCard } from "@/components/ServersCard";
 import { SettingsPanel } from "@/components/SettingsPanel";
 import { TrafficChart } from "@/components/TrafficChart";
@@ -863,12 +864,17 @@ export function ConsoleShell({
           ) : null}
 
           {tab === "api-keys" ? (
-            <ApiKeysPanel
-              apiKeys={apiKeys}
-              canManageOrg={userCanManageOrg}
-              onCreateKey={mutations.createApiKey}
-              onRevokeKey={mutations.revokeApiKey}
-            />
+            <>
+              <ApiKeysPanel
+                apiKeys={apiKeys}
+                canManageOrg={userCanManageOrg}
+                onCreateKey={mutations.createApiKey}
+                onRevokeKey={mutations.revokeApiKey}
+              />
+              {activeOrgId ? (
+                <PersonalTokensPanel apiClient={apiClient} orgId={activeOrgId} />
+              ) : null}
+            </>
           ) : null}
 
           {tab === "allowlists" ? (

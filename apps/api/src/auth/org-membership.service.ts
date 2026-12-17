@@ -69,6 +69,13 @@ export class OrgMembershipService {
     }));
   }
 
+  async findUserEmail(userId: string): Promise<string | null> {
+    const result = await this.database.db.execute<{ email: string | null }>(
+      sql`SELECT email FROM neon_auth."user" WHERE id = ${userId} LIMIT 1`,
+    );
+    return result[0]?.email ?? null;
+  }
+
   async deleteUser(userId: string): Promise<void> {
     await this.database.db.execute(sql`DELETE FROM neon_auth."user" WHERE id = ${userId}`);
   }

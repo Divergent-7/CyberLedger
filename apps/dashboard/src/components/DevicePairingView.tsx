@@ -113,6 +113,9 @@ export function DevicePairingView({
   };
 
   const lookup = activeCode ? (lookupQuery.data ?? null) : null;
+  // A CLI sign-in mints a personal token for the approving user, so any member may decide it.
+  const isCliLogin = lookup?.client === "cli";
+  const mayDecide = canApprove || isCliLogin;
   const rawError = decisionMutation.error ?? lookupQuery.error;
   const error = rawError
     ? formatPairingError(
@@ -179,13 +182,24 @@ export function DevicePairingView({
               Approved
             </div>
             <h1 className="text-ink text-[16px] font-semibold tracking-[-0.02em]">
-              Host paired — return to your terminal
+              {isCliLogin ? "CLI signed in" : "Host paired"} — return to your terminal
             </h1>
-            <p className="text-ink-secondary mt-1.5 text-[13px] leading-[1.55]">
-              <code className="text-ink font-mono text-[12.5px]">{lookup.hostname}</code> is now
-              authorized to connect to <span className="text-ink font-medium">{activeOrgName}</span>
-              . The CLI will finish provisioning automatically.
-            </p>
+            {isCliLogin ? (
+              <p className="text-ink-secondary mt-1.5 text-[13px] leading-[1.55]">
+                <code className="font-mono text-[12px]">cyberledger-cli</code> on{" "}
+                <code className="text-ink font-mono text-[12.5px]">{lookup.hostname}</code> received
+                a personal write token for your account in{" "}
+                <span className="text-ink font-medium">{activeOrgName}</span>. Revoke it any time
+                under API Keys → Personal access tokens.
+              </p>
+            ) : (
+              <p className="text-ink-secondary mt-1.5 text-[13px] leading-[1.55]">
+                <code className="text-ink font-mono text-[12.5px]">{lookup.hostname}</code> is now
+                authorized to connect to{" "}
+                <span className="text-ink font-medium">{activeOrgName}</span>. The CLI will finish
+                provisioning automatically.
+              </p>
+            )}
             <div className="mt-5 flex items-center justify-end">
               <button
                 type="button"
@@ -209,7 +223,7 @@ export function DevicePairingView({
               The request from{" "}
               <code className="text-ink font-mono text-[12.5px]">{lookup.hostname}</code> (
               <code className="font-mono text-[12px]">{lookup.userCode}</code>) was rejected and no
-              API key was issued.
+              credential was issued.
             </p>
             <div className="mt-5 flex items-center justify-end">
               <button
@@ -224,11 +238,12 @@ export function DevicePairingView({
         ) : lookup?.status === "pending" ? (
           <div>
             <h1 className="text-ink text-[16px] font-semibold tracking-[-0.02em]">
-              Verify host pairing code
+              {isCliLogin ? "Approve CLI sign-in" : "Verify host pairing code"}
             </h1>
             <p className="text-ink-secondary mt-1.5 text-[13px] leading-[1.55]">
-              Confirm that the code below matches the one shown in your server terminal before
-              approving access.
+              {isCliLogin
+                ? "Confirm that the code below matches the one shown by cyberledger-cli login. Approving issues a personal write token that acts as you."
+                : "Confirm that the code below matches the one shown in your server terminal before approving access."}
             </p>
 
             <div className="border-line bg-well mt-4 rounded-md border px-4 py-3 text-center">
@@ -265,7 +280,7 @@ export function DevicePairingView({
               ) : null}
             </dl>
 
-            {!canApprove ? (
+            {!mayDecide ? (
               <div className="border-warn/40 bg-warn/10 text-warn mt-4 rounded-md border px-3 py-2 text-[12px] leading-[1.5]">
                 Only organization owners and admins can approve or deny host pairing requests.
               </div>
@@ -282,7 +297,7 @@ export function DevicePairingView({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={!canApprove || decisionMutation.isPending}
+                  disabled={!mayDecide || decisionMutation.isPending}
                   onClick={() => decisionMutation.mutate("deny")}
                   className="border-line bg-surface text-ink hover:border-line-hover hover:bg-surface-hover h-8 cursor-pointer rounded-md border px-3 text-[12.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -290,11 +305,15 @@ export function DevicePairingView({
                 </button>
                 <button
                   type="button"
-                  disabled={!canApprove || decisionMutation.isPending}
+                  disabled={!mayDecide || decisionMutation.isPending}
                   onClick={() => decisionMutation.mutate("approve")}
                   className="bg-ink text-canvas h-8 cursor-pointer rounded-md px-3.5 text-[12.5px] font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {submittingAction === "approve" ? "Approving..." : "Approve & connect host"}
+                  {submittingAction === "approve"
+                    ? "Approving..."
+                    : isCliLogin
+                      ? "Approve sign-in"
+                      : "Approve & connect host"}
                 </button>
               </div>
             </div>

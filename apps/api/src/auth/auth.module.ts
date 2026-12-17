@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 
+import { PersonalTokensService } from "../personal-tokens/personal-tokens.service.js";
 import { AuthBffController } from "./auth-bff.controller.js";
 import { NeonAuthProxyService } from "./neon-auth-proxy.service.js";
 import { NeonAuthGuard } from "./neon-auth.guard.js";
@@ -15,6 +16,7 @@ import { RedisApiKeyCache } from "./redis-api-key.cache.js";
     RedisApiKeyCache,
     NeonAuthGuard,
     NeonAuthProxyService,
+    PersonalTokensService,
   ],
   exports: [
     NeonJwksVerifier,
@@ -22,6 +24,7 @@ import { RedisApiKeyCache } from "./redis-api-key.cache.js";
     RedisApiKeyCache,
     NeonAuthGuard,
     NeonAuthProxyService,
+    PersonalTokensService,
   ],
 })
 export class AuthModule {}

@@ -427,6 +427,7 @@ export type DevicePairingStatus = "pending" | "approved" | "denied";
 
 export interface ApiDevicePairingLookup {
   status: DevicePairingStatus;
+  client: DeviceAuthClient;
   userCode: string;
   hostname: string;
   osInfo: string | null;
@@ -436,9 +437,18 @@ export interface ApiDevicePairingLookup {
 export type ApiDevicePairingDecision =
   | {
       status: "approved";
+      client: "agent";
       userCode: string;
       hostname: string;
       apiKeyId: string;
+      organizationId: string;
+    }
+  | {
+      status: "approved";
+      client: "cli";
+      userCode: string;
+      hostname: string;
+      personalTokenId: string;
       organizationId: string;
     }
   | {
@@ -457,4 +467,115 @@ export interface ApiOrganizationSettings {
   noiseFilterRules: NoiseFilterRules;
   createdAt: string | null;
   updatedAt: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// List query schemas (shared by the API controllers and the management CLI)
+// ---------------------------------------------------------------------------
+
+export const ListIncidentsQuerySchema = z.object({
+  status: IncidentStatusSchema.optional(),
+  severity: IncidentSeveritySchema.optional(),
+  attacker_ip: IpSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+const IsoDateSchema = z
+  .string()
+  .trim()
+  .refine((value) => !Number.isNaN(Date.parse(value)), "Expected a valid ISO-8601 timestamp")
+  .transform((value) => new Date(value));
+
+export const ListLogsQuerySchema = z
+  .object({
+    source_layer: LogSourceLayerSchema.optional(),
+    src_ip: IpSchema.optional(),
+    host_id: UuidSchema.optional(),
+    incident_id: UuidSchema.optional(),
+    outcome: LogOutcomeSchema.optional(),
+    search: z.string().trim().min(1).max(200).optional(),
+    from: IsoDateSchema.optional(),
+    to: IsoDateSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+    offset: z.coerce.number().int().min(0).default(0),
+  })
+  .refine((query) => !query.from || !query.to || query.from.getTime() <= query.to.getTime(), {
+    message: "'from' must be earlier than or equal to 'to'",
+    path: ["from"],
+  });
+
+export const ListMitigationsQuerySchema = z.object({
+  target_ip: IpSchema.optional(),
+  action: MitigationActionSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+// ---------------------------------------------------------------------------
+// Personal access tokens (management API / CLI credentials)
+// ---------------------------------------------------------------------------
+
+/** `read` tokens may only call GET endpoints; `write` tokens act with the user's full role. */
+export const PersonalTokenScopeSchema = z.enum(["read", "write"]);
+export type PersonalTokenScope = z.infer<typeof PersonalTokenScopeSchema>;
+
+export const PERSONAL_TOKEN_MAX_EXPIRY_DAYS = 365;
+
+export const CreatePersonalTokenSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, "Token name is required")
+      .max(120, "Token name must be at most 120 characters"),
+    scope: PersonalTokenScopeSchema,
+    expires_in_days: z
+      .number()
+      .int()
+      .min(1)
+      .max(PERSONAL_TOKEN_MAX_EXPIRY_DAYS)
+      .nullable()
+      .optional(),
+  })
+  .strict();
+export type CreatePersonalTokenBody = z.infer<typeof CreatePersonalTokenSchema>;
+
+/** Device-code flow client: `agent` mints a host ingest API key, `cli` a personal write token. */
+export const DeviceAuthClientSchema = z.enum(["agent", "cli"]);
+export type DeviceAuthClient = z.infer<typeof DeviceAuthClientSchema>;
+
+export interface ApiPersonalToken {
+  id: string;
+  userId: string;
+  organizationId: string;
+  name: string;
+  scope: PersonalTokenScope;
+  tokenPrefix: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface ApiCreatedPersonalToken extends ApiPersonalToken {
+  token: string;
+}
+
+export type ApiAuthCredential =
+  | { kind: "session" }
+  | {
+      kind: "personal_token";
+      tokenId: string;
+      scope: PersonalTokenScope;
+      expiresAt: string | null;
+    };
+
+export interface ApiWhoami {
+  userId: string;
+  email: string | null;
+  organizationId: string;
+  organizationName: string | null;
+  role: string;
+  credential: ApiAuthCredential;
 }

@@ -1,11 +1,5 @@
-import {
-  IncidentSeveritySchema,
-  IncidentStatusSchema,
-  IpSchema,
-  UpdateIncidentStatusSchema,
-} from "@cyberledger/contracts";
+import { ListIncidentsQuerySchema, UpdateIncidentStatusSchema } from "@cyberledger/contracts";
 import { Body, Controller, Get, Param, Patch, Query, UseGuards } from "@nestjs/common";
-import { z } from "zod";
 
 import { CurrentUser } from "../auth/auth.decorators.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
@@ -13,14 +7,6 @@ import { NeonAuthGuard } from "../auth/neon-auth.guard.js";
 import { parseOrThrowBadRequest, UuidSchema } from "../common/validation.js";
 import type { IncidentRow } from "../database/schema.js";
 import { type IncidentDetailResponse, IncidentsService } from "./incidents.service.js";
-
-const ListIncidentsQuerySchema = z.object({
-  status: IncidentStatusSchema.optional(),
-  severity: IncidentSeveritySchema.optional(),
-  attacker_ip: IpSchema.optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-  offset: z.coerce.number().int().min(0).default(0),
-});
 
 @Controller("api/v1/incidents")
 @UseGuards(NeonAuthGuard)
