@@ -1,0 +1,80 @@
+name: Publish @cyberledger/cli to npm
+
+on:
+  push:
+    tags:
+      - "cli-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cli
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Test, build, and publish cyberledger-cli
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: canary
+
+      - name: Setup Node (npm registry auth)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          registry-url: https://registry.npmjs.org
+
+      - name: Verify NPM_TOKEN secret
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "::error::Missing repository secret NPM_TOKEN (an npm automation token with publish rights to the @cyberledger scope)."
+            exit 1
+          fi
+
+      - name: Check tag matches package version
+        if: startsWith(github.ref, 'refs/tags/cli-v')
+        run: |
+          tag_version="${GITHUB_REF_NAME#cli-v}"
+          pkg_version="$(node -p "require('./apps/cli/package.json').version")"
+          if [ "$tag_version" != "$pkg_version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match apps/cli/package.json version $pkg_version."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run CLI tests
+        run: bun test apps/cli
+
+      - name: Build single-file bundle
+        run: bun run build:cli
+
+      - name: Smoke-test the bundle on Node 20
+        run: node apps/cli/dist/cyberledger-cli.js --version
+
+      - name: Publish to npm
+        working-directory: apps/cli
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # The bundle already contains @cyberledger/contracts, commander, and zod, so the
+        # published package has no runtime dependencies. --ignore-scripts skips prepublishOnly
+        # (bun is not needed on the consumer side; the bundle was built above).
+        # devDependencies use the bun `workspace:` protocol and are not needed by consumers.
+        run: |
+          npm pkg delete devDependencies scripts.prepublishOnly
+          npm publish --access public --provenance --ignore-scripts

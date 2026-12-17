@@ -579,3 +579,271 @@ export interface ApiWhoami {
   role: string;
   credential: ApiAuthCredential;
 }
+
+// ---------------------------------------------------------------------------
+// Response schemas (validated by the management CLI). Each is tied to its wire DTO with
+// `satisfies`, so a DTO change that the schema doesn't follow fails type-checking. Objects are
+// loose: new fields the API adds pass through untouched.
+// ---------------------------------------------------------------------------
+
+const NullableString = z.string().nullable();
+const NullableNumber = z.number().nullable();
+
+export const TimelineDigestEntrySchema = z.looseObject({
+  timestamp: z.string(),
+  layer: LogSourceLayerSchema,
+  serviceName: NullableString,
+  action: NullableString,
+  outcome: NullableString,
+  statusCode: NullableNumber,
+  dstPort: NullableNumber,
+  endpoint: NullableString,
+  summary: z.string(),
+}) satisfies z.ZodType<TimelineDigestEntry>;
+
+export const ApiIncidentSchema = z.looseObject({
+  id: z.string(),
+  organizationId: z.string(),
+  attackerIp: z.string(),
+  status: IncidentStatusSchema,
+  riskScore: z.number(),
+  severity: IncidentSeveritySchema,
+  layersTouched: z.array(z.string()),
+  mitreTactics: z.array(z.string()),
+  mitreTechniques: z.array(z.string()),
+  title: z.string(),
+  aiStoryline: NullableString,
+  remediationSteps: z.array(z.string()),
+  analysisSource: IncidentAnalysisSourceSchema.nullable(),
+  timelineDigest: z.array(TimelineDigestEntrySchema),
+  eventCount: z.number(),
+  firstSeenAt: z.string(),
+  lastSeenAt: z.string(),
+  resolvedAt: NullableString,
+  resolvedBy: NullableString,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+}) satisfies z.ZodType<ApiIncident>;
+
+export const ApiIpProfileSchema = z.looseObject({
+  organizationId: z.string(),
+  ip: z.string(),
+  firstSeenAt: z.string(),
+  lastSeenAt: z.string(),
+  totalEvents: z.number(),
+  counters: z.looseObject({
+    firewallBlocks: z.number(),
+    http4xx: z.number(),
+    http5xx: z.number(),
+    authFailures: z.number(),
+    authSuccesses: z.number(),
+    appErrors: z.number(),
+  }),
+  layersTouched: z.array(LogSourceLayerSchema),
+  targetedPorts: z.array(z.number()),
+  targetedPaths: z.array(z.string()),
+  targetedUsernames: z.array(z.string()),
+  targetedHosts: z.array(z.string()),
+  timeline: z.array(TimelineDigestEntrySchema),
+}) satisfies z.ZodType<ApiIpProfile>;
+
+export const ApiNormalizedLogSchema = z.looseObject({
+  id: z.string(),
+  organizationId: z.string(),
+  hostId: NullableString,
+  incidentId: NullableString,
+  timestamp: z.string(),
+  ingestedAt: z.string(),
+  sourceLayer: LogSourceLayerSchema,
+  serviceName: NullableString,
+  srcIp: NullableString,
+  srcPort: NullableNumber,
+  dstIp: NullableString,
+  dstPort: NullableNumber,
+  username: NullableString,
+  httpMethod: NullableString,
+  endpoint: NullableString,
+  statusCode: NullableNumber,
+  action: NullableString,
+  outcome: NullableString,
+  severityInitial: NullableString,
+  rawMessage: NullableString,
+  rawData: z.record(z.string(), z.unknown()).nullable(),
+}) satisfies z.ZodType<ApiNormalizedLog>;
+
+export const ApiIncidentDetailSchema = z.looseObject({
+  incident: ApiIncidentSchema,
+  recentLogs: z.array(ApiNormalizedLogSchema),
+  ipProfile: ApiIpProfileSchema.nullable(),
+}) satisfies z.ZodType<ApiIncidentDetail>;
+
+export const ApiLogsResponseSchema = z.looseObject({
+  logs: z.array(ApiNormalizedLogSchema),
+  total: z.number(),
+  limit: z.number(),
+  offset: z.number(),
+}) satisfies z.ZodType<ApiLogsResponse>;
+
+export const ApiHostSchema = z.looseObject({
+  id: z.string(),
+  organizationId: z.string(),
+  hostKey: z.string(),
+  hostname: z.string(),
+  ipAddress: NullableString,
+  osInfo: NullableString,
+  agentVersion: NullableString,
+  status: HostStatusSchema,
+  lastLogAt: NullableString,
+  lastSeenAt: NullableString,
+  createdAt: z.string(),
+}) satisfies z.ZodType<ApiHost>;
+
+export const ApiMitigationSchema = z.looseObject({
+  id: z.string(),
+  organizationId: z.string(),
+  incidentId: NullableString,
+  targetIp: z.string(),
+  action: MitigationActionSchema,
+  triggerSource: MitigationTriggerSourceSchema,
+  durationMinutes: NullableNumber,
+  expiresAt: NullableString,
+  triggeredBy: NullableString,
+  createdAt: z.string(),
+}) satisfies z.ZodType<ApiMitigation>;
+
+export const ApiMitigationDeliverySchema = z.looseObject({
+  id: z.string(),
+  mitigationId: z.string(),
+  hostId: z.string(),
+  status: MitigationDeliveryStatusSchema,
+  errorMessage: NullableString,
+  appliedAt: NullableString,
+  updatedAt: z.string(),
+}) satisfies z.ZodType<ApiMitigationDelivery>;
+
+export const ApiMitigationWithDeliveriesSchema = z.looseObject({
+  mitigation: ApiMitigationSchema,
+  deliveries: z.array(ApiMitigationDeliverySchema),
+}) satisfies z.ZodType<ApiMitigationWithDeliveries>;
+
+export const ApiAllowlistSchema = z.looseObject({
+  id: z.string(),
+  organizationId: z.string(),
+  cidr: z.string(),
+  label: z.string(),
+  createdBy: NullableString,
+  createdAt: z.string(),
+}) satisfies z.ZodType<ApiAllowlist>;
+
+export const ApiKeyMetadataSchema = z.looseObject({
+  id: z.string(),
+  organizationId: z.string(),
+  name: z.string(),
+  keyPrefix: z.string(),
+  lastUsedAt: NullableString,
+  revokedAt: NullableString,
+  createdBy: NullableString,
+  createdAt: z.string(),
+}) satisfies z.ZodType<ApiKeyMetadata>;
+
+/** POST /api-keys returns the metadata subset plus the raw key (no lastUsedAt/revokedAt). */
+export const ApiCreatedKeySchema = z.looseObject({
+  id: z.string(),
+  organizationId: z.string(),
+  name: z.string(),
+  keyPrefix: z.string(),
+  apiKey: z.string(),
+  createdBy: NullableString,
+  createdAt: z.string(),
+});
+
+export const ApiOrganizationSettingsSchema = z.looseObject({
+  organizationId: z.string(),
+  autoBlockEnabled: z.boolean(),
+  autoBlockThreshold: z.number(),
+  defaultBlockDurationMin: z.number(),
+  customFieldMappings: z.record(z.string(), z.array(z.string())),
+  noiseFilterEnabled: z.boolean(),
+  noiseFilterRules: z.looseObject({
+    ignorePaths: z.array(z.string()).optional(),
+    ignoreExtensions: z.array(z.string()).optional(),
+    dropLevels: z.array(z.string()).optional(),
+  }),
+  createdAt: NullableString,
+  updatedAt: NullableString,
+});
+
+export const ApiResetTelemetrySchema = z.looseObject({
+  cleared: z.literal(true),
+  logsDeleted: z.number(),
+  incidentsDeleted: z.number(),
+  mitigationsDeleted: z.number(),
+});
+
+export const ApiPersonalTokenSchema = z.looseObject({
+  id: z.string(),
+  userId: z.string(),
+  organizationId: z.string(),
+  name: z.string(),
+  scope: PersonalTokenScopeSchema,
+  tokenPrefix: z.string(),
+  lastUsedAt: NullableString,
+  expiresAt: NullableString,
+  revokedAt: NullableString,
+  createdAt: z.string(),
+}) satisfies z.ZodType<ApiPersonalToken>;
+
+export const ApiCreatedPersonalTokenSchema = ApiPersonalTokenSchema.extend({
+  token: z.string(),
+}) satisfies z.ZodType<ApiCreatedPersonalToken>;
+
+export const ApiWhoamiSchema = z.looseObject({
+  userId: z.string(),
+  email: NullableString,
+  organizationId: z.string(),
+  organizationName: NullableString,
+  role: z.string(),
+  credential: z.discriminatedUnion("kind", [
+    z.looseObject({ kind: z.literal("session") }),
+    z.looseObject({
+      kind: z.literal("personal_token"),
+      tokenId: z.string(),
+      scope: PersonalTokenScopeSchema,
+      expiresAt: NullableString,
+    }),
+  ]),
+}) satisfies z.ZodType<ApiWhoami>;
+
+export const ApiHealthSchema = z.looseObject({
+  status: z.string(),
+  database: NullableString,
+  serverTime: NullableString,
+  postgresVersion: NullableString,
+  branch: NullableString,
+  redis: z.string(),
+});
+
+export const DeviceAuthStartResponseSchema = z.looseObject({
+  device_code: z.string(),
+  user_code: z.string(),
+  verification_uri: z.string(),
+  verification_uri_complete: z.string(),
+  expires_in: z.number(),
+  interval: z.number(),
+});
+
+/** Poll response for `client: "cli"` device logins. */
+export const DeviceAuthCliPollResponseSchema = z.union([
+  z.looseObject({ status: z.literal("pending"), interval: z.number() }),
+  z.looseObject({ status: z.literal("denied") }),
+  z.looseObject({ status: z.literal("expired") }),
+  z.looseObject({
+    status: z.literal("approved"),
+    client: z.literal("cli"),
+    token: z.string(),
+    token_id: z.string(),
+    scope: PersonalTokenScopeSchema,
+    organization_id: z.string(),
+    hostname: z.string(),
+  }),
+]);

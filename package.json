@@ -3,6 +3,7 @@
   "private": true,
   "workspaces": [
     "apps/api",
+    "apps/cli",
     "apps/dashboard",
     "apps/www",
     "packages/*"
@@ -23,7 +24,8 @@
     "fmt": "bun fmt",
     "fmt:check": "bun fmt --check",
     "test": "bun test --concurrent",
-    "verify": "bun run --parallel fmt:check lint check test build:api"
+    "verify": "bun run --parallel fmt:check lint check test build:api build:cli",
+    "build:cli": "bun run --filter @cyberledger/cli build"
   },
   "dependencies": {
     "@neon/config": "^1.14.8",
