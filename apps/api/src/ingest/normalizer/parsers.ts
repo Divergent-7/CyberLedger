@@ -521,9 +521,12 @@ function parseLinuxAuthEvent(
     srcIp = srcIp ?? normalizeIp(disconnectMatch[3]);
     srcPort = srcPort ?? parsePort(disconnectMatch[4]);
     dstPort = dstPort ?? 22;
+    // `Disconnected from user X` is written when any authenticated session ends
+    // normally, so only preauth closes (`invalid`/`authenticating` user) are failures.
+    const isPreauth = Boolean(disconnectMatch[1]);
     action = action ?? "ssh_disconnect";
-    outcome = outcome ?? "failure";
-    severityInitial = severityInitial ?? "low";
+    outcome = outcome ?? (isPreauth ? "failure" : "unknown");
+    severityInitial = severityInitial ?? (isPreauth ? "low" : "info");
   } else if (sudoMatch) {
     username = username ?? parseNonDashString(sudoMatch[1]);
     const targetUser = parseNonDashString(sudoMatch[2]);
