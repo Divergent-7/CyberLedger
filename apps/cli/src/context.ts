@@ -16,8 +16,12 @@ export interface CliDeps {
   readonly env: Record<string, string | undefined>;
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
+  /** Resolves once stdout can take more data, so large streams don't pile up in memory. */
+  readonly drainStdout: () => Promise<void>;
   readonly configDir: string;
   readonly isTTY: boolean;
+  /** Whether stderr is a terminal; progress lines are only drawn there. */
+  readonly stderrIsTTY: boolean;
   readonly sleep: (ms: number) => Promise<void>;
   readonly now: () => number;
   readonly openBrowser: (url: string) => Promise<boolean>;

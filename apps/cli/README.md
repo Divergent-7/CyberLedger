@@ -64,17 +64,18 @@ default is `https://api.cyberledger.dev`.
 
 ## Commands
 
-| Area        | Commands                                                                                |
-| ----------- | --------------------------------------------------------------------------------------- |
-| Auth        | `login`, `logout`, `whoami`, `tokens create / list / revoke`                            |
-| Settings    | `settings get`, `settings set`, `settings reset-telemetry --yes`                        |
-| API keys    | `keys create / list / delete` (ingest keys for agents and shippers)                     |
-| Hosts       | `hosts list`, `hosts delete --yes`                                                      |
-| Allowlist   | `allowlist add / list / delete`                                                         |
-| Incidents   | `incidents list` (filters), `incidents show <id>`, `incidents set-status <id> <status>` |
-| Logs        | `logs list` (filters: layer, IPs, host, incident, outcome, search, time range, paging)  |
-| Mitigations | `mitigations list`, `mitigations block <ip> --yes`, `mitigations unblock <ip>`          |
-| Health      | `health` (no login needed)                                                              |
+| Area        | Commands                                                                                  |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| Auth        | `login`, `logout`, `whoami`, `tokens create / list / revoke`                              |
+| Settings    | `settings get`, `settings set`, `settings reset-telemetry --yes`                          |
+| API keys    | `keys create / list / delete` (ingest keys for agents and shippers)                       |
+| Hosts       | `hosts list`, `hosts delete --yes`                                                        |
+| Allowlist   | `allowlist add / list / delete`                                                           |
+| Incidents   | `incidents list` (filters), `incidents show <id>`, `incidents set-status <id> <status>`   |
+| Logs        | `logs list` (filters: layer, IPs, host, incident, outcome, search, time range, paging)    |
+| Logs export | `logs export --since <dur\|ISO> --out <file>`: every log in a range to one CSV/JSONL file |
+| Mitigations | `mitigations list`, `mitigations block <ip> --yes`, `mitigations unblock <ip>`            |
+| Health      | `health` (no login needed)                                                                |
 
 Every command has `--help` with examples, for instance `cyberledger-cli mitigations block --help`.
 Account deletion is intentionally not available from the CLI.
@@ -103,6 +104,51 @@ The CLI is built to be safe for agents to drive:
 - **Inputs are checked before sending.** Flags are validated locally against the same
   `@cyberledger/contracts` schemas the API uses, and every response is validated too. A response
   this version can't parse fails with `unexpected_response`; upgrade the CLI when you see it.
+
+## AI team: download lab logs
+
+`logs export` pages through `GET /api/v1/logs` and writes every normalized log in a time range to
+one file. A **read-only** token from the Lab organization is enough; ask the cyber team to create
+one (`cyberledger-cli tokens create --name ai-team --scope read --expires-in-days 30`).
+
+```sh
+export CYBERLEDGER_TOKEN=clp_...            # read token, Lab organization
+
+# Last 7 days, every layer, as CSV (the format follows the .csv extension)
+cyberledger-cli logs export --since 7d --out lab-logs.csv
+
+# One practice day of nginx logs as JSONL, with a machine-readable summary
+cyberledger-cli logs export --since 2026-12-19T00:00:00Z --until 2026-12-20T00:00:00Z \
+  --layer nginx --out lab-nginx.jsonl --json
+# {"rows":18234,"file":"/home/you/lab-nginx.jsonl","format":"jsonl","since":"...","until":"..."}
+
+# One attacker IP, straight into another tool
+cyberledger-cli logs export --since 24h --src-ip 192.168.56.101 --format jsonl --out - | jq .rawMessage
+```
+
+```python
+import json, pandas as pd
+
+df = pd.read_csv("lab-logs.csv", parse_dates=["timestamp", "ingestedAt"])
+df["rawData"] = df["rawData"].map(lambda s: json.loads(s) if isinstance(s, str) else None)
+# or: pd.read_json("lab-nginx.jsonl", lines=True)
+```
+
+How it behaves:
+
+- `--since` / `--until` take a duration back from now (`90m`, `24h`, `7d`) or an ISO-8601
+  timestamp; both ends are inclusive and `--until` defaults to the moment the export starts.
+- Rows come newest first. Paging uses a `(timestamp, id)` cursor, so logs that arrive during the
+  export never shift pages: no row is skipped or written twice.
+- CSV has one header row with the API's field names in a fixed order (`id, organizationId, hostId,
+incidentId, timestamp, ingestedAt, sourceLayer, ..., rawMessage, rawData`). Fields with commas,
+  quotes or line breaks are quoted, and `rawData` is a JSON string. JSONL has one log object per
+  line.
+- Output streams to a hidden `.<name>.<id>.partial` file next to `--out`, which is renamed only
+  after the last page. A failed or interrupted run leaves no `--out` file. An existing `--out`
+  file is never overwritten without `--force`.
+- Rate-limited (429), 5xx and network failures are retried with backoff. Progress is drawn on
+  stderr only when it is a terminal.
 
 ### Exit codes
 

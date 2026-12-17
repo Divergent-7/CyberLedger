@@ -12,6 +12,7 @@ import {
   ListLogsQuerySchema,
   ListMitigationsQuerySchema,
   LogOutcomeSchema,
+  LOGS_MAX_PAGE_SIZE,
   LogSourceLayerSchema,
   MitigationActionSchema,
   UnblockIpBodySchema,
@@ -24,6 +25,7 @@ import { z } from "zod";
 import { action, type CliDeps, examples, parseIntFlag, requireYes, validate } from "../context.js";
 import type { QueryParams } from "../http.js";
 import { fields, list } from "../output.js";
+import { registerLogsExportCommand } from "./logs-export.js";
 
 const ID_FLAG = { "": "<id>" };
 
@@ -182,7 +184,7 @@ export function registerSecurityCommands(program: Command, deps: CliDeps): void 
       .option("--search <text>", "case-insensitive text search")
       .option("--from <iso8601>", "earliest timestamp, e.g. 2026-12-01T00:00:00Z")
       .option("--to <iso8601>", "latest timestamp"),
-    200,
+    LOGS_MAX_PAGE_SIZE,
   )
     .addHelpText(
       "after",
@@ -224,6 +226,8 @@ export function registerSecurityCommands(program: Command, deps: CliDeps): void 
         );
       }),
     );
+
+  registerLogsExportCommand(logs, deps);
 
   // ---- mitigations ----------------------------------------------------------------------------
   const mitigations = program

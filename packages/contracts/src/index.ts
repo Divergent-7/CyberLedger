@@ -355,6 +355,8 @@ export interface ApiLogsResponse {
   total: number;
   limit: number;
   offset: number;
+  /** Pass as `cursor` to fetch the next page; `null` on the last page. */
+  nextCursor?: string | null;
 }
 
 export interface ApiHost {
@@ -487,6 +489,45 @@ const IsoDateSchema = z
   .refine((value) => !Number.isNaN(Date.parse(value)), "Expected a valid ISO-8601 timestamp")
   .transform((value) => new Date(value));
 
+/** Largest `limit` accepted by `GET /api/v1/logs`. */
+export const LOGS_MAX_PAGE_SIZE = 1000;
+
+/**
+ * Keyset position in the logs listing, ordered by `(timestamp DESC, id DESC)`. `timestamp` keeps
+ * Postgres' full microsecond precision so rows sharing a millisecond are never skipped.
+ */
+export interface LogsCursor {
+  timestamp: string;
+  id: string;
+}
+
+const LOGS_CURSOR_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
+
+/** Encodes a keyset position as the opaque `cursor` / `nextCursor` string of the logs API. */
+export function encodeLogsCursor(cursor: LogsCursor): string {
+  return `${cursor.timestamp}_${cursor.id}`;
+}
+
+export const LogsCursorSchema = z
+  .string()
+  .trim()
+  .max(100)
+  .transform((value, ctx): LogsCursor => {
+    const [timestamp = "", id = "", ...rest] = value.split("_");
+    if (
+      rest.length > 0 ||
+      !LOGS_CURSOR_TIMESTAMP.test(timestamp) ||
+      !UuidSchema.safeParse(id).success
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Expected a cursor returned as 'nextCursor' by this endpoint",
+      });
+      return z.NEVER;
+    }
+    return { timestamp, id };
+  });
+
 export const ListLogsQuerySchema = z
   .object({
     source_layer: LogSourceLayerSchema.optional(),
@@ -497,12 +538,18 @@ export const ListLogsQuerySchema = z
     search: z.string().trim().min(1).max(200).optional(),
     from: IsoDateSchema.optional(),
     to: IsoDateSchema.optional(),
-    limit: z.coerce.number().int().min(1).max(200).default(50),
+    limit: z.coerce.number().int().min(1).max(LOGS_MAX_PAGE_SIZE).default(50),
     offset: z.coerce.number().int().min(0).default(0),
+    /** Continue after the last row of a previous page (its `nextCursor`); replaces `offset`. */
+    cursor: LogsCursorSchema.optional(),
   })
   .refine((query) => !query.from || !query.to || query.from.getTime() <= query.to.getTime(), {
     message: "'from' must be earlier than or equal to 'to'",
     path: ["from"],
+  })
+  .refine((query) => !query.cursor || query.offset === 0, {
+    message: "Use either 'cursor' or 'offset', not both",
+    path: ["offset"],
   });
 
 export const ListMitigationsQuerySchema = z.object({
@@ -682,6 +729,7 @@ export const ApiLogsResponseSchema = z.looseObject({
   total: z.number(),
   limit: z.number(),
   offset: z.number(),
+  nextCursor: NullableString.optional(),
 }) satisfies z.ZodType<ApiLogsResponse>;
 
 export const ApiHostSchema = z.looseObject({
