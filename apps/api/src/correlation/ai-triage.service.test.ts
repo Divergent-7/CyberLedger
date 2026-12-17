@@ -18,6 +18,7 @@ function makeProfile(overrides: Partial<IpProfile> = {}): IpProfile {
       http4xx: 0,
       http5xx: 0,
       authFailures: 0,
+      authSuccesses: 0,
       appErrors: 0,
     },
     layersTouched: ["nginx"],
@@ -35,7 +36,14 @@ describe("scoreProfileHeuristic", () => {
     const assessment = scoreProfileHeuristic(
       makeProfile({
         totalEvents: 2,
-        counters: { firewallBlocks: 0, http4xx: 1, http5xx: 0, authFailures: 0, appErrors: 0 },
+        counters: {
+          firewallBlocks: 0,
+          http4xx: 1,
+          http5xx: 0,
+          authFailures: 0,
+          authSuccesses: 0,
+          appErrors: 0,
+        },
         targetedPaths: ["/api/status"],
       }),
     );
@@ -54,6 +62,7 @@ describe("scoreProfileHeuristic", () => {
           http4xx: 6,
           http5xx: 0,
           authFailures: 6,
+          authSuccesses: 0,
           appErrors: 0,
         },
         layersTouched: ["firewall", "nginx", "linux_auth"],
@@ -164,7 +173,14 @@ describe.serial("AiTriageService", () => {
 
     const attackProfile = makeProfile({
       totalEvents: 12,
-      counters: { firewallBlocks: 0, http4xx: 0, http5xx: 0, authFailures: 6, appErrors: 0 },
+      counters: {
+        firewallBlocks: 0,
+        http4xx: 0,
+        http5xx: 0,
+        authFailures: 6,
+        authSuccesses: 0,
+        appErrors: 0,
+      },
       layersTouched: ["linux_auth"],
       targetedUsernames: ["root", "admin"],
     });

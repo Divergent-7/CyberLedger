@@ -86,6 +86,14 @@ function isAuthFailure(event: NormalizedEventFields): boolean {
   return action.includes("auth") || action.includes("login");
 }
 
+function isAuthSuccess(event: NormalizedEventFields): boolean {
+  if (event.outcome !== "success") {
+    return false;
+  }
+  const action = event.action?.toLowerCase() ?? "";
+  return action === "win_logon" || action.includes("login");
+}
+
 function isAppError(event: NormalizedEventFields): boolean {
   if (event.sourceLayer !== "custom_app") {
     return false;
@@ -104,6 +112,7 @@ function buildBatchDelta(hostId: string, events: readonly NormalizedEventFields[
   let http4xx = 0;
   let http5xx = 0;
   let authFailures = 0;
+  let authSuccesses = 0;
   let appErrors = 0;
 
   const layers = new Set<LogSourceLayer>();
@@ -135,6 +144,9 @@ function buildBatchDelta(hostId: string, events: readonly NormalizedEventFields[
     }
     if (isAuthFailure(event)) {
       authFailures += 1;
+    }
+    if (isAuthSuccess(event)) {
+      authSuccesses += 1;
     }
     if (isAppError(event)) {
       appErrors += 1;
@@ -180,6 +192,7 @@ function buildBatchDelta(hostId: string, events: readonly NormalizedEventFields[
       http4xx,
       http5xx,
       authFailures,
+      authSuccesses,
       appErrors,
     },
     layers: LAYER_ORDER.filter((layer) => layers.has(layer)),
@@ -289,6 +302,7 @@ function parseProfileFromRedisValues(
       http4xx: parseIntOrZero(hash.http_4xx),
       http5xx: parseIntOrZero(hash.http_5xx),
       authFailures: parseIntOrZero(hash.auth_failures),
+      authSuccesses: parseIntOrZero(hash.auth_successes),
       appErrors: parseIntOrZero(hash.app_errors),
     },
     layersTouched: LAYER_ORDER.filter((layer) => layerSet.has(layer)),
@@ -448,6 +462,9 @@ export class IpProfileService {
       }
       if (delta.counters.authFailures > 0) {
         tx.hincrby(keys.base, "auth_failures", delta.counters.authFailures);
+      }
+      if (delta.counters.authSuccesses > 0) {
+        tx.hincrby(keys.base, "auth_successes", delta.counters.authSuccesses);
       }
       if (delta.counters.appErrors > 0) {
         tx.hincrby(keys.base, "app_errors", delta.counters.appErrors);

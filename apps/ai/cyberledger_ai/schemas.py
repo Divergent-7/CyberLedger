@@ -18,6 +18,7 @@ class IpProfileCounters(BaseModel):
     http4xx: int = 0
     http5xx: int = 0
     authFailures: int = 0
+    authSuccesses: int = 0
     appErrors: int = 0
 
 

@@ -294,6 +294,7 @@ export interface ApiIpProfile {
     http4xx: number;
     http5xx: number;
     authFailures: number;
+    authSuccesses: number;
     appErrors: number;
   };
   layersTouched: LogSourceLayer[];
