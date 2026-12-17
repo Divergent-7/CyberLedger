@@ -2,6 +2,7 @@ import { encodeLogsCursor, type LogsCursor } from "@cyberledger/contracts";
 import { Injectable } from "@nestjs/common";
 import {
   and,
+  asc,
   desc,
   eq,
   getTableColumns,
@@ -53,6 +54,29 @@ export interface ListLogsResponse {
 
 /** `timestamp` as UTC ISO-8601 with Postgres' full microsecond precision (JS Dates keep only ms). */
 const cursorTimestamp = sql<string>`to_char(${normalizedLogs.timestamp} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+/**
+ * A stored log as replay needs it: every column except `raw_data` (unused by profiles and
+ * scoring, and the bulk of a row), plus the batch key and whether the batch is in range.
+ */
+export interface ReplayLogRow extends Omit<NormalizedLogRow, "rawData"> {
+  /** `ingested_at` as UTC ISO-8601 with microseconds. Every row of one insert shares it. */
+  readonly ingestedAtKey: string;
+  /** `ingested_at >= since`: false for warm-up rows that only fill the window. */
+  readonly inRange: boolean;
+}
+
+export interface ReplayLogsRange {
+  /** Inclusive start on `ingested_at`, as sent by the client (ISO-8601, up to microseconds). */
+  readonly since: string;
+  /** Inclusive end on `ingested_at`. */
+  readonly until: string;
+  /** How far before `since` to start reading, so the first window is already full. */
+  readonly warmupMs: number;
+  readonly pageSize: number;
+}
+
+const ingestedAtKey = sql<string>`to_char(${normalizedLogs.ingestedAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 function escapeIlikePattern(raw: string): string {
   return raw.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
@@ -139,6 +163,52 @@ export class LogsService {
       nextCursor:
         hasMore && last ? encodeLogsCursor({ timestamp: last.cursorTimestamp, id: last.id }) : null,
     };
+  }
+
+  /**
+   * Every log of an organization whose `ingested_at` is in `[since − warmup, until]`, in
+   * `(ingested_at, id)` order, one page (a single keyset query) at a time. Uses the
+   * `normalized_logs_org_ingested_idx` index, so each page costs `pageSize` rows whatever the
+   * range. Rows of one ingest batch share `ingested_at` (one `INSERT` = one transaction, and
+   * `now()` is the transaction start) and are numbered in insert order by `uuidv7()`.
+   */
+  async *iterateForReplay(
+    organizationId: string,
+    range: ReplayLogsRange,
+  ): AsyncGenerator<ReplayLogRow[], void, undefined> {
+    const { rawData: _rawData, ...columns } = getTableColumns(normalizedLogs);
+    const warmupFrom = sql`${range.since}::timestamptz - (${range.warmupMs} * interval '1 millisecond')`;
+    let after: { readonly key: string; readonly id: string } | null = null;
+    for (;;) {
+      const conditions: SQL[] = [
+        eq(normalizedLogs.organizationId, organizationId),
+        sql`${normalizedLogs.ingestedAt} >= ${warmupFrom}`,
+        sql`${normalizedLogs.ingestedAt} <= ${range.until}::timestamptz`,
+      ];
+      if (after) {
+        conditions.push(
+          sql`(${normalizedLogs.ingestedAt}, ${normalizedLogs.id}) > (${after.key}::timestamptz, ${after.id}::uuid)`,
+        );
+      }
+      const page: ReplayLogRow[] = await this.database.db
+        .select({
+          ...columns,
+          ingestedAtKey,
+          inRange: sql<boolean>`${normalizedLogs.ingestedAt} >= ${range.since}::timestamptz`,
+        })
+        .from(normalizedLogs)
+        .where(and(...conditions))
+        .orderBy(asc(normalizedLogs.ingestedAt), asc(normalizedLogs.id))
+        .limit(range.pageSize);
+      if (page.length > 0) {
+        yield page;
+      }
+      const last = page.at(-1);
+      if (!last || page.length < range.pageSize) {
+        return;
+      }
+      after = { key: last.ingestedAtKey, id: last.id };
+    }
   }
 
   async insertBatch(rows: readonly NewNormalizedLogRow[]): Promise<InsertedLogSummary[]> {

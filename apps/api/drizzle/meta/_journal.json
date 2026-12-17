@@ -36,6 +36,13 @@
       "when": 1797523484631,
       "tag": "0004_personal_access_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797529314445,
+      "tag": "0005_normalized_logs_ingested_idx",
+      "breakpoints": true
     }
   ]
 }

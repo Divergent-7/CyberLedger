@@ -2,6 +2,8 @@ import type { LogSourceLayer, TimelineDigestEntry } from "../database/schema.js"
 
 export interface IpProfileCounters {
   readonly firewallBlocks: number;
+  /** Events that carried an HTTP status code (any class); the denominator of `error_ratio`. */
+  readonly httpResponses: number;
   readonly http4xx: number;
   readonly http5xx: number;
   readonly authFailures: number;

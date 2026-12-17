@@ -64,18 +64,19 @@ default is `https://api.cyberledger.dev`.
 
 ## Commands
 
-| Area        | Commands                                                                                  |
-| ----------- | ----------------------------------------------------------------------------------------- |
-| Auth        | `login`, `logout`, `whoami`, `tokens create / list / revoke`                              |
-| Settings    | `settings get`, `settings set`, `settings reset-telemetry --yes`                          |
-| API keys    | `keys create / list / delete` (ingest keys for agents and shippers)                       |
-| Hosts       | `hosts list`, `hosts delete --yes`                                                        |
-| Allowlist   | `allowlist add / list / delete`                                                           |
-| Incidents   | `incidents list` (filters), `incidents show <id>`, `incidents set-status <id> <status>`   |
-| Logs        | `logs list` (filters: layer, IPs, host, incident, outcome, search, time range, paging)    |
-| Logs export | `logs export --since <dur\|ISO> --out <file>`: every log in a range to one CSV/JSONL file |
-| Mitigations | `mitigations list`, `mitigations block <ip> --yes`, `mitigations unblock <ip>`            |
-| Health      | `health` (no login needed)                                                                |
+| Area        | Commands                                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------ |
+| Auth        | `login`, `logout`, `whoami`, `tokens create / list / revoke`                               |
+| Settings    | `settings get`, `settings set`, `settings reset-telemetry --yes`                           |
+| API keys    | `keys create / list / delete` (ingest keys for agents and shippers)                        |
+| Hosts       | `hosts list`, `hosts delete --yes`                                                         |
+| Allowlist   | `allowlist add / list / delete`                                                            |
+| Incidents   | `incidents list` (filters), `incidents show <id>`, `incidents set-status <id> <status>`    |
+| Logs        | `logs list` (filters: layer, IPs, host, incident, outcome, search, time range, paging)     |
+| Logs export | `logs export --since <dur\|ISO> --out <file>`: every log in a range to one CSV/JSONL file  |
+| Lab export  | `lab export --since <dur\|ISO> --notes notes.csv --tz <zone> --out <file>`: training table |
+| Mitigations | `mitigations list`, `mitigations block <ip> --yes`, `mitigations unblock <ip>`             |
+| Health      | `health` (no login needed)                                                                 |
 
 Every command has `--help` with examples, for instance `cyberledger-cli mitigations block --help`.
 Account deletion is intentionally not available from the CLI.
@@ -150,6 +151,122 @@ incidentId, timestamp, ingestedAt, sourceLayer, ..., rawMessage, rawData`). Fiel
 - Rate-limited (429), 5xx and network failures are retried with backoff. Progress is drawn on
   stderr only when it is a terminal.
 
+## AI team: build the training table
+
+`lab export` builds the model's training table (#52, #50). The API replays the organization's
+stored normalized logs through the **same per-IP profile code the app runs live** and streams one
+snapshot per IP per ingest batch. The CLI labels the snapshots from the cyber team's `notes.csv`
+and writes them to one file. A **read-only** token from the Lab organization is enough.
+
+```sh
+export CYBERLEDGER_TOKEN=clp_...            # read token, Lab organization
+
+cyberledger-cli lab export --since 2026-12-19T00:00:00Z --until 2026-12-22T00:00:00Z \
+  --notes notes.csv --tz Africa/Cairo \
+  --out train.csv --features-out features.json --json
+```
+
+```python
+import json, pandas as pd
+
+df = pd.read_csv("train.csv", parse_dates=["ts"])
+features = json.load(open("features.json"))
+X, y, groups = df[features], df["label"], df["session_id"]   # GroupKFold on session_id
+```
+
+### What a row is
+
+After every ingest batch, live triage looks at each source IP in that batch, using its profile
+over the last 60 minutes (5-minute buckets). A row is that same snapshot, rebuilt from the stored
+logs:
+
+- **Batches.** These are the real ingest batches. Rows stored by one insert share an exact
+  `ingested_at`, and the export groups rows by `ingested_at` and host.
+- **Event time.** Each event is placed in the window by its own `timestamp`, the same way live
+  places it.
+- **Noise filter.** It ran before storage, so the stored logs are already what live profiled.
+- **Warm-up.** Replay starts reading 65 minutes before `--since`, so the first rows already have
+  full windows.
+
+`--since` and `--until` select batches by **ingest time** and may span at most 14 days.
+
+### Columns
+
+| Column               | Meaning                                                                         | Model input? |
+| -------------------- | ------------------------------------------------------------------------------- | ------------ |
+| `ip`                 | Source IP of the snapshot                                                       | **No**       |
+| `ts`                 | Snapshot time: the batch's `ingested_at`, UTC with microseconds                 | **No**       |
+| `session_id`         | Attack: a stable hash of its notes row. Normal: one per IP per day (`--tz` day) | **No**       |
+| `label`              | The notes `label` (`normal`, `brute_force`, `port_scan`, …), lower-cased        | Target       |
+| `rule_score`         | 0–100 rule score of the snapshot, for comparison with the model (see below)     | **No**       |
+| `total_events`       | Events from the IP in the window                                                | Yes          |
+| `minutes_active`     | `max(1, (last seen − first seen) / 60 s)`                                       | Yes          |
+| `events_per_min`     | `total_events / minutes_active`                                                 | Yes          |
+| `firewall_blocks`    | Firewall block/deny/drop events                                                 | Yes          |
+| `http_responses`     | Events with an HTTP status code                                                 | Yes          |
+| `http_4xx`           | HTTP 4xx responses                                                              | Yes          |
+| `http_5xx`           | HTTP 5xx responses                                                              | Yes          |
+| `auth_failures`      | Failed logins (SSH `Failed …` / `Invalid user`, app auth failures)              | Yes          |
+| `auth_successes`     | Successful logins                                                               | Yes          |
+| `app_errors`         | Custom-app failures or high/critical events                                     | Yes          |
+| `error_ratio`        | `(http_4xx + http_5xx) / http_responses`, or 0 without HTTP traffic             | Yes          |
+| `distinct_layers`    | Distinct log layers (firewall, nginx, custom_app, linux_auth)                   | Yes          |
+| `distinct_ports`     | Distinct destination ports (capped at 50)                                       | Yes          |
+| `distinct_paths`     | Distinct HTTP paths (capped at 50)                                              | Yes          |
+| `distinct_usernames` | Distinct usernames tried (capped at 30)                                         | Yes          |
+| `distinct_hosts`     | Distinct monitored hosts that saw the IP (capped at 20)                         | Yes          |
+
+`features.json` lists the feature columns in model input order. The API builds them with
+`buildFeatureRow` in `apps/api/src/correlation/profile-features.ts`, the module live model
+scoring (#53) will use. **`ip`, `ts`, `session_id` and `rule_score` are not model inputs.**
+
+**`rule_score` is not the production stage-1 score.** It comes from the API's TypeScript
+fallback heuristic (`scoreProfileHeuristic`), which live triage uses only when the AI service is
+down. Production scores with the Python stage 1 in `apps/ai`, whose thresholds and weights
+differ. Calling it once per row would be too heavy, so use `rule_score` as a close proxy for
+"what the rules alone would flag". A batch stage-1 scoring option may come later.
+
+### Labels from notes.csv
+
+`notes.csv` has the columns `start,end,from_ip,label,tool_and_command,notes`. Times are the
+attacker's local wall clock (`YYYY-MM-DD HH:MM`) with no time zone, so `--tz` (an IANA name such
+as `Africa/Cairo`) is required whenever the file has rows. Labelling happens on your machine:
+
+| Snapshot                                                                     | Result                                      |
+| ---------------------------------------------------------------------------- | ------------------------------------------- |
+| From an attack row's `from_ip`, with `ts` in `[start, end + 60 min]`         | That row's `label`, `session_id` = row hash |
+| Inside two attack windows of the same IP at once                             | Dropped: `overlapping_attacks`              |
+| From an IP with a `normal` row covering `ts` (`[start, end]`)                | `normal`, one session per IP per day        |
+| From an IP with attack rows, outside every attack window (and no normal row) | Dropped: `outside_attack_window`            |
+| From an IP with only `normal` rows, outside all of them                      | Dropped: `outside_normal_window`            |
+| From an IP that no notes row mentions                                        | Dropped: `ip_not_in_notes`                  |
+
+An attack window takes precedence over a `normal` row that also covers the snapshot.
+
+With `--json`, the summary gives the following (sessions are counted on the `--tz` day of each
+row):
+
+- `rowsPerLabel`;
+- `sessionsPerLabelPerDay`;
+- `dropped` by reason, and `ipsNotInNotes` (distinct IPs);
+- `snapshots` received;
+- the range (`since`, `until`, `firstTs`, `lastTs`).
+
+### Limits
+
+- **Output.** It is written and renamed like `logs export`: a hidden `.partial` file next to
+  `--out` (and `--features-out`), renamed on success. An existing file is never overwritten
+  without `--force`.
+- **Memory.** The API streams NDJSON and keeps only the IPs active in the last ~65 minutes. The
+  CLI holds one snapshot time at a time, so memory does not grow with the range.
+- **Long ranges.** Replay is ordered, so one request is one sequential scan. After about 4
+  minutes the API stops at a batch boundary and returns a resume point, and the CLI continues
+  from there automatically. A broken connection is retried from the last unfinished snapshot
+  time, so no row is written twice.
+- **Known differences from live.** Two hosts' batches handled at the same moment by different
+  workers may have reached Redis in the other order. Live's window clock is a few milliseconds
+  after `ingested_at`.
+
 ### Exit codes
 
 | Code | Meaning                                                         |
@@ -172,7 +289,7 @@ node apps/cli/dist/cyberledger-cli.js --api-url http://localhost:4000 health
 
 ### Releasing
 
-1. Bump `version` in `apps/cli/package.json`.
+1. Bump `version` in `apps/cli/package.json` (0.2.0 adds `lab export`).
 2. Merge the change, then push a `cli-v<version>` tag.
 
 `.github/workflows/release-cli.yml` then tests, bundles and publishes the package with the

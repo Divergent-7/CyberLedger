@@ -306,6 +306,8 @@ export interface ApiIpProfile {
   totalEvents: number;
   counters: {
     firewallBlocks: number;
+    /** Events with an HTTP status code. Absent on profiles stored before it existed. */
+    httpResponses?: number;
     http4xx: number;
     http5xx: number;
     authFailures: number;
@@ -552,6 +554,97 @@ export const ListLogsQuerySchema = z
     path: ["offset"],
   });
 
+/** Longest `since` → `until` range `GET /api/v1/lab/training-rows` accepts. */
+export const LAB_TRAINING_MAX_RANGE_DAYS = 14;
+
+/**
+ * Strict ISO-8601 with an explicit offset, up to microseconds. Kept as a string so a
+ * `resumeSince` returned by the stream round-trips at Postgres' full precision.
+ */
+const LAB_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
+const LabTimestampSchema = z
+  .string()
+  .trim()
+  .refine(
+    (value) => LAB_TIMESTAMP.test(value) && !Number.isNaN(Date.parse(value)),
+    "Expected an ISO-8601 timestamp with a time zone, e.g. 2026-12-19T08:00:00Z",
+  );
+
+export const LabTrainingRowsQuerySchema = z
+  .object({
+    /** Inclusive start, on `ingested_at`: snapshots of batches ingested at or after it. */
+    since: LabTimestampSchema,
+    /** Inclusive end, on `ingested_at`. Defaults to the moment the request starts. */
+    until: LabTimestampSchema.optional(),
+  })
+  .refine((query) => !query.until || Date.parse(query.since) < Date.parse(query.until), {
+    message: "'since' must be earlier than 'until'",
+    path: ["since"],
+  });
+
+/** First line of the stream: the feature columns in order, and the resolved range. */
+export interface LabTrainingMetaLine {
+  type: "meta";
+  /** `features.json`: feature names in model input order. */
+  features: string[];
+  since: string;
+  until: string;
+  /** Where replay starts reading, so the first snapshots see a full 60-minute window. */
+  warmupFrom: string;
+  /** Which scorer produced `ruleScore`. */
+  ruleScorer: "typescript_fallback_heuristic";
+}
+
+/** One per-IP profile snapshot, taken right after an ingest batch that touched the IP. */
+export interface LabTrainingRowLine {
+  type: "row";
+  ip: string;
+  /** The batch's `ingested_at` (UTC, microseconds): the snapshot time. */
+  ts: string;
+  hostId: string | null;
+  ruleScore: number;
+  features: Record<string, number>;
+}
+
+/** Last line. `complete: false` means the server hit its time budget: resume from `resumeSince`. */
+export interface LabTrainingEndLine {
+  type: "end";
+  complete: boolean;
+  resumeSince: string | null;
+  rows: number;
+  batches: number;
+  events: number;
+}
+
+export type LabTrainingLine = LabTrainingMetaLine | LabTrainingRowLine | LabTrainingEndLine;
+
+export const LabTrainingLineSchema = z.discriminatedUnion("type", [
+  z.looseObject({
+    type: z.literal("meta"),
+    features: z.array(z.string()).min(1),
+    since: z.string(),
+    until: z.string(),
+    warmupFrom: z.string(),
+    ruleScorer: z.literal("typescript_fallback_heuristic"),
+  }),
+  z.looseObject({
+    type: z.literal("row"),
+    ip: z.string(),
+    ts: z.string(),
+    hostId: z.string().nullable(),
+    ruleScore: z.number(),
+    features: z.record(z.string(), z.number()),
+  }),
+  z.looseObject({
+    type: z.literal("end"),
+    complete: z.boolean(),
+    resumeSince: z.string().nullable(),
+    rows: z.number(),
+    batches: z.number(),
+    events: z.number(),
+  }),
+]) satisfies z.ZodType<LabTrainingLine>;
+
 export const ListMitigationsQuerySchema = z.object({
   target_ip: IpSchema.optional(),
   action: MitigationActionSchema.optional(),
@@ -680,6 +773,7 @@ export const ApiIpProfileSchema = z.looseObject({
   totalEvents: z.number(),
   counters: z.looseObject({
     firewallBlocks: z.number(),
+    httpResponses: z.number().optional(),
     http4xx: z.number(),
     http5xx: z.number(),
     authFailures: z.number(),

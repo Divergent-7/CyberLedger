@@ -19,6 +19,7 @@ function makeProfile(
     totalEvents: 30,
     counters: {
       firewallBlocks: 0,
+      httpResponses: 0,
       http4xx: 0,
       http5xx: 0,
       authFailures: 0,

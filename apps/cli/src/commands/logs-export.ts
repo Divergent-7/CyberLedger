@@ -44,7 +44,7 @@ export const LOG_EXPORT_COLUMNS = [
 ] as const satisfies readonly (keyof ApiNormalizedLog)[];
 
 /** Delays before each retry of a rate-limited, 5xx, or network-failed page request. */
-const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
+export const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 
 const DURATION_UNITS_MS: Record<string, number> = {
   s: 1_000,
@@ -99,7 +99,7 @@ export function jsonlRow(log: ApiNormalizedLog): string {
 }
 
 /** Where the rows go: stdout, or a temp file that only becomes `--out` on success. */
-interface Sink {
+export interface Sink {
   write(text: string): Promise<void>;
   /** Makes the output visible under its final name. */
   commit(): Promise<void>;
@@ -107,7 +107,7 @@ interface Sink {
   discard(): Promise<void>;
 }
 
-function stdoutSink(deps: CliDeps): Sink {
+export function stdoutSink(deps: CliDeps): Sink {
   return {
     async write(text) {
       deps.stdout(text);
@@ -136,7 +136,7 @@ function outputExistsError(path: string): CliError {
   });
 }
 
-async function fileSink(path: string, force: boolean): Promise<Sink> {
+export async function fileSink(path: string, force: boolean): Promise<Sink> {
   if (!force && (await exists(path))) throw outputExistsError(path);
   const directory = dirname(path);
   // Hidden and suffixed `.partial`, so an interrupted run never looks like a finished export.

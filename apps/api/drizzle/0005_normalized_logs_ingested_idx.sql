@@ -1,0 +1,1 @@
+CREATE INDEX "normalized_logs_org_ingested_idx" ON "normalized_logs" USING btree ("organization_id","ingested_at","id");

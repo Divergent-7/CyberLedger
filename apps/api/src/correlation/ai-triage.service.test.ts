@@ -15,6 +15,7 @@ function makeProfile(overrides: Partial<IpProfile> = {}): IpProfile {
     totalEvents: 1,
     counters: {
       firewallBlocks: 0,
+      httpResponses: 0,
       http4xx: 0,
       http5xx: 0,
       authFailures: 0,
@@ -38,6 +39,7 @@ describe("scoreProfileHeuristic", () => {
         totalEvents: 2,
         counters: {
           firewallBlocks: 0,
+          httpResponses: 0,
           http4xx: 1,
           http5xx: 0,
           authFailures: 0,
@@ -59,6 +61,7 @@ describe("scoreProfileHeuristic", () => {
         totalEvents: 22,
         counters: {
           firewallBlocks: 10,
+          httpResponses: 0,
           http4xx: 6,
           http5xx: 0,
           authFailures: 6,
@@ -175,6 +178,7 @@ describe.serial("AiTriageService", () => {
       totalEvents: 12,
       counters: {
         firewallBlocks: 0,
+        httpResponses: 0,
         http4xx: 0,
         http5xx: 0,
         authFailures: 6,

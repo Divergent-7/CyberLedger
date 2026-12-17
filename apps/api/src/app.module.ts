@@ -12,6 +12,7 @@ import { HealthController } from "./health/health.controller.js";
 import { HostsModule } from "./hosts/hosts.module.js";
 import { IncidentsModule } from "./incidents/incidents.module.js";
 import { IngestModule } from "./ingest/ingest.module.js";
+import { LabModule } from "./lab/lab.module.js";
 import { LogsModule } from "./logs/logs.module.js";
 import { PersonalTokensModule } from "./personal-tokens/personal-tokens.module.js";
 import { RealtimeBusModule } from "./realtime/realtime-bus.module.js";
@@ -60,6 +61,7 @@ import { RedisThrottlerStorage } from "./throttler/redis-throttler.storage.js";
     HostsModule,
     IncidentsModule,
     LogsModule,
+    LabModule,
     SettingsModule,
     SoarModule,
     IngestModule,
