@@ -59,6 +59,15 @@ MITRE_KB: tuple[MitreTechniqueEntry, ...] = (
         remediation="Enable per-IP and per-account rate limiting on authentication endpoints and audit targeted accounts.",
     ),
     MitreTechniqueEntry(
+        technique_id="T1078",
+        tactic_id="TA0001",
+        tactic_name="Initial Access",
+        name="Valid Accounts",
+        summary="Successful login with valid credentials, e.g. right after a brute-force run from the same source IP.",
+        signals=("account_compromise", "auth_success_after_failures"),
+        remediation="Terminate active sessions for the affected accounts, rotate their credentials, and review post-login activity.",
+    ),
+    MitreTechniqueEntry(
         technique_id="T1190",
         tactic_id="TA0001",
         tactic_name="Initial Access",

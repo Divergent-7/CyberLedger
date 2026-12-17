@@ -136,3 +136,35 @@ def test_stage1_url_decodes_single_and_double_encoded_attack_payloads() -> None:
     assert any("SQL injection" in f for f in res.findings)
     assert any("command injection" in f for f in res.findings)
     assert any("path traversal" in f for f in res.findings)
+
+
+def test_stage1_escalates_successful_login_after_brute_force_to_critical() -> None:
+    # Lab scenario: 23 failed SSH logins, then "Accepted password for testuser".
+    req = _make_request(
+        counters=IpProfileCounters(authFailures=23, authSuccesses=1),
+        layers=["linux_auth"],
+        ports=[22],
+        usernames=["testuser"],
+        total_events=24,
+    )
+    res = evaluate_stage1(req)
+    assert res.severity == "critical"
+    assert res.risk_score >= 90
+    assert res.mitre_entries[0].technique_id == "T1078"
+    assert "likely compromised account" in res.findings[0]
+    assert res.title.startswith("Likely account compromise")
+    assert any("rotate their credentials" in step for step in res.remediation_steps)
+
+
+def test_stage1_compromise_rule_needs_five_failures_and_a_success() -> None:
+    below = evaluate_stage1(
+        _make_request(counters=IpProfileCounters(authFailures=4, authSuccesses=1), layers=["linux_auth"])
+    )
+    assert below.severity != "critical"
+    assert "T1078" not in [entry.technique_id for entry in below.mitre_entries]
+
+    no_success = evaluate_stage1(
+        _make_request(counters=IpProfileCounters(authFailures=23), layers=["linux_auth"])
+    )
+    assert no_success.severity != "critical"
+    assert "T1078" not in [entry.technique_id for entry in no_success.mitre_entries]

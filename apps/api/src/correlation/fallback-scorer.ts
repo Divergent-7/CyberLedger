@@ -17,6 +17,11 @@ export interface ThreatAssessment {
 
 export const INCIDENT_CREATION_THRESHOLD = 40;
 
+/** Auth failures in the profile window after which a successful login implies compromise. */
+export const COMPROMISE_AUTH_FAILURE_THRESHOLD = 5;
+/** Floor applied to a likely account compromise so it always lands in "critical" (>= 85). */
+export const COMPROMISE_MIN_RISK_SCORE = 90;
+
 const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
   /\/\.env\b/i,
   /\/\.git\b/i,
@@ -57,7 +62,8 @@ export function scoreProfileHeuristic(
   const findings: string[] = [];
   const remediation: string[] = [];
 
-  const { firewallBlocks, http4xx, http5xx, authFailures, appErrors } = profile.counters;
+  const { firewallBlocks, http4xx, http5xx, authFailures, authSuccesses, appErrors } =
+    profile.counters;
 
   // 1. Firewall & port reconnaissance
   if (firewallBlocks >= 25) {
@@ -169,6 +175,20 @@ export function scoreProfileHeuristic(
     score += 15;
   }
 
+  // 6. Successful login after repeated failures: the brute force likely worked.
+  const likelyCompromise = authSuccesses > 0 && authFailures >= COMPROMISE_AUTH_FAILURE_THRESHOLD;
+  if (likelyCompromise) {
+    score = Math.max(score, COMPROMISE_MIN_RISK_SCORE);
+    tactics.add("TA0001");
+    techniques.add("T1078");
+    findings.unshift(
+      `logged in successfully ${authSuccesses} time(s) after ${authFailures} authentication failures (likely compromised account; escalated to critical)`,
+    );
+    remediation.unshift(
+      `Treat ${profile.targetedUsernames.slice(0, 5).join(", ") || "the targeted accounts"} as compromised: terminate active sessions, rotate credentials, and review post-login activity`,
+    );
+  }
+
   const riskScore = Math.max(0, Math.min(100, Math.round(score)));
   const severity = severityFromRiskScore(riskScore);
 
@@ -177,6 +197,7 @@ export function scoreProfileHeuristic(
   }
 
   const title = buildIncidentTitle(profile, {
+    likelyCompromise,
     authFailures,
     firewallBlocks,
     sensitiveProbe,
@@ -204,6 +225,7 @@ export function scoreProfileHeuristic(
 function buildIncidentTitle(
   profile: IpProfile,
   signals: {
+    likelyCompromise: boolean;
     authFailures: number;
     firewallBlocks: number;
     sensitiveProbe: boolean;
@@ -211,6 +233,9 @@ function buildIncidentTitle(
     http5xx: number;
   },
 ): string {
+  if (signals.likelyCompromise) {
+    return `Likely account compromise: successful login after brute force from ${profile.ip}`;
+  }
   if (profile.layersTouched.length >= 2) {
     return `Multi-layer attack activity from ${profile.ip} (${profile.layersTouched.join(" + ")})`;
   }

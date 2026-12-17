@@ -215,6 +215,7 @@ describe("IpProfileService", () => {
       http4xx: 1,
       http5xx: 1,
       authFailures: 1,
+      authSuccesses: 0,
       appErrors: 1,
     });
     expect(profile?.layersTouched).toEqual(["firewall", "nginx", "custom_app", "linux_auth"]);
@@ -233,6 +234,26 @@ describe("IpProfileService", () => {
     const fetched = await service.getProfile(ORG_ID, "203.0.113.45");
     expect(fetched).toEqual(profile ?? null);
     expect(await service.getProfile(ORG_ID, "198.51.100.99")).toBeNull();
+  });
+
+  it("counts successful logins separately from failures and accumulates them in Redis", async () => {
+    const { client } = createInMemoryRedisClient();
+    const service = new IpProfileService({ getClient: () => client } as unknown as RedisService);
+
+    await service.recordBatchEvents(ORG_ID, HOST_ID, [
+      makeEvent({ sourceLayer: "linux_auth", action: "ssh_login", outcome: "failure" }),
+      makeEvent({ sourceLayer: "linux_auth", action: "ssh_login", outcome: "success" }),
+      makeEvent({ sourceLayer: "linux_auth", action: "sudo_exec", outcome: "success" }),
+    ]);
+    const profiles = await service.recordBatchEvents(ORG_ID, HOST_ID, [
+      makeEvent({ sourceLayer: "linux_auth", action: "win_logon", outcome: "success" }),
+      makeEvent({ sourceLayer: "linux_auth", action: "win_priv_logon", outcome: "success" }),
+    ]);
+
+    expect(profiles.get("203.0.113.45")?.counters).toMatchObject({
+      authFailures: 1,
+      authSuccesses: 2,
+    });
   });
 
   it("bounds timeline to MAX_TIMELINE_ENTRIES and fails open when Redis is unconfigured or errors", async () => {
