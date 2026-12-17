@@ -54,6 +54,25 @@ jobs:
         working-directory: apps/agent
         run: uv run --with pytest pytest -v
 
+  verify-lab-runner:
+    name: Verify lab attack runner (tools/lab)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run lab attack runner pytest suite
+        working-directory: tools/lab
+        run: uv run --with pytest pytest -v
+
   verify-ai-service:
     name: Verify Python AI triage service (apps/ai)
     runs-on: ubuntu-latest

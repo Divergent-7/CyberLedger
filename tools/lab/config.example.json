@@ -1,0 +1,47 @@
+{
+  "end_time": "2026-12-23 18:00",
+  "schedule": {
+    "sessions_per_label_per_day": 2,
+    "min_gap_minutes": 65,
+    "max_gap_minutes": 110,
+    "start_jitter_minutes": 5
+  },
+  "dvwa": {
+    "base_path": "/DVWA",
+    "username": "admin",
+    "password": "password"
+  },
+  "ssh": {
+    "usernames": ["testuser", "admin", "ubuntu", "msfadmin", "pi"],
+    "wordlist": "/usr/share/wordlists/rockyou.txt",
+    "valid_password": "replace-with-the-lab-testuser-password",
+    "brute_password_min": 15,
+    "brute_password_max": 40,
+    "slow_password_count": 30,
+    "threads": [4, 8, 16]
+  },
+  "web": {
+    "gobuster_wordlist": "/usr/share/wordlists/dirb/common.txt",
+    "threads": [10, 20, 30]
+  },
+  "timeouts_minutes": {
+    "port_scan": 15,
+    "brute_force": 20,
+    "slow_brute_force": 45,
+    "sql_injection": 15,
+    "web_scan": 15
+  },
+  "estimated_durations_minutes": {
+    "port_scan": 5,
+    "brute_force": 8,
+    "slow_brute_force": 32,
+    "sql_injection": 5,
+    "web_scan": 5
+  },
+  "output": {
+    "notes_csv": "notes.csv",
+    "jsonl_log": "sessions.jsonl",
+    "state_file": "state.json",
+    "session_log_dir": "session_logs"
+  }
+}
