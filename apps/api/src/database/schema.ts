@@ -297,6 +297,8 @@ export const normalizedLogs = pgTable(
       table.srcIp,
       table.timestamp.desc(),
     ),
+    // Training-table replay (`GET /api/v1/lab/training-rows`) reads in ingest order.
+    index("normalized_logs_org_ingested_idx").on(table.organizationId, table.ingestedAt, table.id),
     index("normalized_logs_incident_idx")
       .on(table.incidentId)
       .where(sql`${table.incidentId} IS NOT NULL`),

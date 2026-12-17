@@ -1,6 +1,7 @@
 import { Command, CommanderError } from "commander";
 
 import { registerAuthCommands } from "./commands/auth.js";
+import { registerLabCommands } from "./commands/lab-export.js";
 import { registerOrganizationCommands } from "./commands/organization.js";
 import { registerSecurityCommands } from "./commands/security.js";
 import { DEFAULT_API_URL } from "./config.js";
@@ -39,6 +40,7 @@ export function createProgram(deps: CliDeps): Command {
   registerAuthCommands(program, deps);
   registerOrganizationCommands(program, deps);
   registerSecurityCommands(program, deps);
+  registerLabCommands(program, deps);
 
   const configure = (command: Command): void => {
     command.exitOverride().configureOutput({

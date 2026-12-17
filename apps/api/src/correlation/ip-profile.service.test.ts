@@ -234,6 +234,7 @@ describe("IpProfileService sliding window", () => {
       totalEvents: 4,
       counters: {
         firewallBlocks: 1,
+        httpResponses: 2,
         http4xx: 1,
         http5xx: 1,
         authFailures: 1,

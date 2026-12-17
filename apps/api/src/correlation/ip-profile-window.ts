@@ -83,6 +83,7 @@ export interface IpProfileBucket {
 
 export const EMPTY_COUNTERS: IpProfileCounters = {
   firewallBlocks: 0,
+  httpResponses: 0,
   http4xx: 0,
   http5xx: 0,
   authFailures: 0,
@@ -281,6 +282,7 @@ export function buildIpProfileBucketDeltas(
       bucket.counters.firewallBlocks += 1;
     }
     if (event.statusCode !== null && event.statusCode !== undefined) {
+      bucket.counters.httpResponses += 1;
       if (event.statusCode >= 400 && event.statusCode < 500) {
         bucket.counters.http4xx += 1;
       } else if (event.statusCode >= 500 && event.statusCode < 600) {
@@ -359,6 +361,7 @@ export function mergeIpProfileBucket(
     totalEvents: stored.totalEvents + delta.totalEvents,
     counters: {
       firewallBlocks: stored.counters.firewallBlocks + delta.counters.firewallBlocks,
+      httpResponses: stored.counters.httpResponses + delta.counters.httpResponses,
       http4xx: stored.counters.http4xx + delta.counters.http4xx,
       http5xx: stored.counters.http5xx + delta.counters.http5xx,
       authFailures: stored.counters.authFailures + delta.counters.authFailures,
@@ -410,6 +413,7 @@ export function buildIpProfileFromBuckets(
     lastSeenMs = Math.max(lastSeenMs, bucket.lastSeenMs);
     totalEvents += bucket.totalEvents;
     counters.firewallBlocks += bucket.counters.firewallBlocks;
+    counters.httpResponses += bucket.counters.httpResponses;
     counters.http4xx += bucket.counters.http4xx;
     counters.http5xx += bucket.counters.http5xx;
     counters.authFailures += bucket.counters.authFailures;
@@ -524,6 +528,25 @@ export class IpProfileReplayStore {
     return stored
       ? buildIpProfileFromBuckets(organizationId, ip, [...stored.values()], nowMs)
       : null;
+  }
+
+  /**
+   * Drop every IP whose buckets have all expired at `nowMs`. `recordBatch` only prunes the IPs a
+   * batch touches; long replays call this periodically so memory stays bounded by the IPs active
+   * in the last ~65 minutes rather than every IP ever seen.
+   */
+  pruneExpired(nowMs: number): void {
+    for (const [key, stored] of this.buckets) {
+      this.prune(stored, nowMs);
+      if (stored.size === 0) {
+        this.buckets.delete(key);
+      }
+    }
+  }
+
+  /** Number of IPs with stored buckets (for tests and memory accounting). */
+  get trackedIps(): number {
+    return this.buckets.size;
   }
 
   private bucketsFor(organizationId: string, ip: string): Map<number, IpProfileBucket> {

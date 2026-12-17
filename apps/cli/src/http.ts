@@ -122,6 +122,48 @@ export class ApiClient {
   }
 
   async request<T>(method: HttpMethod, path: string, init: RequestOptions<T>): Promise<T> {
+    const response = await this.send(method, path, init, "application/json");
+    const text = await response.text();
+    let payload: unknown = null;
+    if (text) {
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        payload = null;
+      }
+    }
+
+    const parsed = init.schema.safeParse(payload);
+    if (!parsed.success) {
+      throw new CliError(`Unexpected response from ${method} ${path}`, {
+        code: "unexpected_response",
+        exitCode: ExitCode.ERROR,
+        status: response.status,
+        details: parsed.error.issues.slice(0, 5).map((issue) => ({
+          path: issue.path.join("."),
+          message: issue.message,
+        })),
+        hint: "This CLI version may be older than the API; upgrade with `npm i -g @cyberledger/cli@latest`.",
+      });
+    }
+    return parsed.data;
+  }
+
+  /**
+   * A GET whose successful body is a stream (e.g. NDJSON). Errors are mapped exactly like
+   * `request`; the caller reads and validates the body itself.
+   */
+  async stream(path: string, query: QueryParams, accept: string): Promise<Response> {
+    return this.send("GET", path, { query }, accept);
+  }
+
+  /** Sends one request; resolves to the response only when it is 2xx. */
+  private async send(
+    method: HttpMethod,
+    path: string,
+    init: { readonly query?: QueryParams; readonly body?: unknown; readonly auth?: boolean },
+    accept: string,
+  ): Promise<Response> {
     const url = new URL(`${this.options.apiUrl}${path}`);
     for (const [key, value] of Object.entries(init.query ?? {})) {
       if (value !== undefined && value !== "") {
@@ -130,7 +172,7 @@ export class ApiClient {
     }
 
     const headers: Record<string, string> = {
-      Accept: "application/json",
+      Accept: accept,
       "User-Agent": this.options.userAgent,
     };
     if (init.auth !== false) {
@@ -163,35 +205,18 @@ export class ApiClient {
       });
     }
 
-    const text = await response.text();
-    let payload: unknown = null;
-    if (text) {
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      let payload: unknown = null;
       try {
-        payload = JSON.parse(text);
+        payload = text ? JSON.parse(text) : null;
       } catch {
         payload = null;
       }
-    }
-
-    if (!response.ok) {
       const body = payload && typeof payload === "object" ? (payload as ErrorBody) : null;
       const message = extractMessage(body, response.statusText || `HTTP ${response.status}`);
       throw errorForStatus(response.status, message, body?.issues);
     }
-
-    const parsed = init.schema.safeParse(payload);
-    if (!parsed.success) {
-      throw new CliError(`Unexpected response from ${method} ${path}`, {
-        code: "unexpected_response",
-        exitCode: ExitCode.ERROR,
-        status: response.status,
-        details: parsed.error.issues.slice(0, 5).map((issue) => ({
-          path: issue.path.join("."),
-          message: issue.message,
-        })),
-        hint: "This CLI version may be older than the API; upgrade with `npm i -g @cyberledger/cli@latest`.",
-      });
-    }
-    return parsed.data;
+    return response;
   }
 }

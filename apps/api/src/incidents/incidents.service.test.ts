@@ -84,6 +84,7 @@ function makeProfile(): IpProfile {
     totalEvents: 10,
     counters: {
       firewallBlocks: 4,
+      httpResponses: 0,
       http4xx: 0,
       http5xx: 0,
       authFailures: 6,

@@ -52,6 +52,7 @@ function bucketKeys(organizationId: string, ip: string, startMs: number) {
 
 const COUNTER_FIELDS: ReadonlyArray<readonly [keyof IpProfileCounters, string]> = [
   ["firewallBlocks", "firewall_blocks"],
+  ["httpResponses", "http_responses"],
   ["http4xx", "http_4xx"],
   ["http5xx", "http_5xx"],
   ["authFailures", "auth_failures"],
