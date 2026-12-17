@@ -373,3 +373,65 @@ def test_dry_run_respects_resume_counts_and_gap(cfg):
     assert stored["sessions_recorded"] == 0
     assert not cfg.output.notes_csv.exists()
     assert not cfg.output.jsonl_log.exists()
+
+
+
+class SimClock:
+    """Fake wall clock plus a stop event whose wait() advances simulated time."""
+
+    def __init__(self, start):
+        self.start = start
+        self.now = start
+        self._stopped = False
+
+    def __call__(self):
+        return self.now
+
+    def monotonic(self):
+        return (self.now - self.start).total_seconds()
+
+    # stop_event interface used by LabRunner
+    def is_set(self):
+        return self._stopped
+
+    def set(self):
+        self._stopped = True
+
+    def wait(self, timeout=None):
+        self.now += timedelta(seconds=timeout or 0.5)
+        return self._stopped
+
+
+def test_run_retries_instead_of_exiting_when_safety_fails_mid_run(cfg):
+    """A failed safety check after startup skips the slot and retries later.
+
+    Nothing runs while the check is failing, and the multi-day run keeps going.
+    """
+    clock = SimClock(datetime(2026, 12, 20, 8, 0))
+    calls = {"n": 0}
+
+    def flaky_safety():
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise SafetyError("target 192.168.56.102 did not answer on TCP 22 or 80")
+        return REPORT
+
+    popen_calls = []
+
+    def fake_popen(*args, **kwargs):
+        popen_calls.append(clock.now)
+        return FakeProc(returncode=0)
+
+    runner, _state = make_runner(
+        cfg,
+        popen=fake_popen,
+        stop_event=clock,
+        monotonic=clock.monotonic,
+        clock=clock,
+        safety_checker=flaky_safety,
+    )
+    code = runner.run(end_time=clock.start + timedelta(hours=6))
+
+    assert code == 0
+    assert calls["n"] >= 3  # startup, the failed mid-run check, a later success
+    assert popen_calls, "the run should continue after the failed check"

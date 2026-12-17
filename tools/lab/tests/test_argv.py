@@ -263,3 +263,13 @@ def test_parse_hydra_success():
     )
     assert parse_hydra_success(output) == ("testuser", "validpass")
     assert parse_hydra_success("no success here") is None
+
+
+def test_port_scan_never_uses_syn_scan_without_root():
+    """nmap -sS needs root; without it the runner must pick -sT or -sV instead."""
+    import random as _random
+
+    for seed in range(200):
+        argv = build_port_scan_argv(_random.Random(seed), can_syn_scan=False)
+        assert "-sS" not in argv
+        assert ("-sT" in argv) or ("-sV" in argv)

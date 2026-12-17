@@ -27,6 +27,10 @@ sudo apt install -y python3 nmap hydra sqlmap gobuster dirb wordlists
 sudo gunzip -k /usr/share/wordlists/rockyou.txt.gz 2>/dev/null || true
 ```
 
+Run the runner with `sudo` if you want SYN scans (`nmap -sS`), which need root. Without root it automatically uses `-sT` and `-sV` instead.
+
+If a safety check fails during a multi-day run (for example, the victim VM is rebooting), the runner runs nothing, logs a warning, and tries again 5 minutes later. It doesn't exit. A failure at startup still exits straight away.
+
 If `gobuster` is not installed, `nikto` is used instead
 (`sudo apt install -y nikto`). Default wordlists:
 

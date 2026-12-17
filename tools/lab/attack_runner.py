@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 TARGET_IP = "192.168.56.102"
+SAFETY_RETRY_SECONDS = 300
 LAB_SUBNET = ipaddress.IPv4Network("192.168.56.0/24")
 LABELS = ("port_scan", "brute_force", "slow_brute_force", "sql_injection", "web_scan")
 CSV_HEADER = ["start", "end", "from_ip", "label", "tool_and_command", "notes"]
@@ -802,8 +803,18 @@ class CommandPlan:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def build_port_scan_argv(rng: random.Random) -> list[str]:
-    scan_type = rng.choice(("-sS", "-sT", "-sV"))
+def _running_as_root() -> bool:
+    geteuid = getattr(os, "geteuid", None)
+    return bool(geteuid is not None and geteuid() == 0)
+
+
+def build_port_scan_argv(
+    rng: random.Random, *, can_syn_scan: bool = True
+) -> list[str]:
+    # nmap -sS (SYN scan) needs root; without it nmap quits immediately, which
+    # would leave a port_scan row in notes.csv with no scan traffic behind it.
+    scan_types = ("-sS", "-sT", "-sV") if can_syn_scan else ("-sT", "-sV")
+    scan_type = rng.choice(scan_types)
     timing = rng.choice(("-T2", "-T3", "-T4"))
     if scan_type == "-sS":
         ports = rng.choice(("100", "500", "1000"))
@@ -1046,7 +1057,10 @@ def build_command_plan(
     if label not in LABELS:
         raise CommandError(f"unknown attack label: {label}")
     if label == "port_scan":
-        return CommandPlan(label=label, argv=build_port_scan_argv(rng))
+        return CommandPlan(
+            label=label,
+            argv=build_port_scan_argv(rng, can_syn_scan=_running_as_root()),
+        )
     if label == "brute_force":
         return build_brute_force_plan(cfg, rng, work_dir, dry_run=dry_run)
     if label == "slow_brute_force":
@@ -1645,8 +1659,17 @@ class LabRunner:
             try:
                 report = self.safety_checker()
             except SafetyError as exc:
-                print(f"error: safety check failed: {exc}", file=sys.stderr)
-                return 1
+                # Mid-run (e.g. the victim VM is rebooting): skip this slot and
+                # retry later instead of ending a multi-day unattended run.
+                # Nothing is executed and no notes row is written.
+                retry_at = now + timedelta(seconds=SAFETY_RETRY_SECONDS)
+                self.log(
+                    f"warning: safety check failed, nothing was run: {exc}; "
+                    f"retrying at {format_csv_time(retry_at)}"
+                )
+                if not self._wait_until(retry_at, end_time):
+                    break
+                continue
             if self.stop_event.is_set():
                 break
             self._run_session(nxt.label, report)
