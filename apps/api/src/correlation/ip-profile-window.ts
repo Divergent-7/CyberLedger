@@ -161,18 +161,32 @@ function isFirewallBlock(event: NormalizedEventFields): boolean {
   );
 }
 
-function isAuthFailure(event: NormalizedEventFields): boolean {
+const SSHD_PAM_RE = /\bpam_[\w-]+\(sshd:/;
+
+function isSshdPamEvent(event: NormalizedEventFields): boolean {
+  return event.serviceName === "sshd" || SSHD_PAM_RE.test(event.rawMessage ?? "");
+}
+
+export function isAuthFailure(event: NormalizedEventFields): boolean {
   if (event.outcome !== "failure") {
     return false;
   }
   if (event.sourceLayer === "linux_auth") {
+    // One mistyped SSH password also logs a PAM `authentication failure` and a
+    // preauth disconnect; count only the sshd `Failed …`/`Invalid user` lines.
+    if (event.action === "ssh_disconnect") {
+      return false;
+    }
+    if (event.action === "pam_auth") {
+      return !isSshdPamEvent(event);
+    }
     return true;
   }
   const action = event.action?.toLowerCase() ?? "";
   return action.includes("auth") || action.includes("login");
 }
 
-function isAuthSuccess(event: NormalizedEventFields): boolean {
+export function isAuthSuccess(event: NormalizedEventFields): boolean {
   if (event.outcome !== "success") {
     return false;
   }
