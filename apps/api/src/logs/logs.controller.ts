@@ -29,6 +29,7 @@ export class LogsController {
       to: parsed.to,
       limit: parsed.limit,
       offset: parsed.offset,
+      cursor: parsed.cursor,
     });
   }
 }

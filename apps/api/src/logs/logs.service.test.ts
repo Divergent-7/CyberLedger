@@ -19,7 +19,14 @@ interface RecordedQuery {
   readonly values: unknown[];
 }
 
-function makeLogTuple(overrides: Partial<schema.NormalizedLogRow> = {}): unknown[] {
+/**
+ * One row as Postgres returns it for the page query: every `normalized_logs` column, then the
+ * microsecond-precision `cursorTimestamp` the service selects for keyset cursors.
+ */
+function makeLogTuple(
+  overrides: Partial<schema.NormalizedLogRow> = {},
+  cursorTimestamp = "2026-12-03T18:10:00.000000Z",
+): unknown[] {
   const row: schema.NormalizedLogRow = {
     id: LOG_ID,
     organizationId: ORG_ID,
@@ -67,6 +74,7 @@ function makeLogTuple(overrides: Partial<schema.NormalizedLogRow> = {}): unknown
     row.severityInitial,
     row.rawMessage,
     row.rawData,
+    cursorTimestamp,
   ];
 }
 
@@ -134,7 +142,8 @@ describe("LogsService & LogsController", () => {
     expect(selectQuery?.text).toContain('"normalized_logs"."timestamp" <=');
     expect(selectQuery?.text).toContain("ilike");
     expect(selectQuery?.values).toContain("%admin\\_100\\%%");
-    expect(selectQuery?.values).toContain(25);
+    // limit + 1: the extra row only signals that another page exists.
+    expect(selectQuery?.values).toContain(26);
     expect(selectQuery?.values).toContain(5);
   });
 
@@ -142,11 +151,11 @@ describe("LogsService & LogsController", () => {
     const { controller, queries } = createLogsHarness({ rows: [], total: 0 });
 
     const response = await controller.list(analyst, {});
-    expect(response).toEqual({ logs: [], total: 0, limit: 50, offset: 0 });
+    expect(response).toEqual({ logs: [], total: 0, limit: 50, offset: 0, nextCursor: null });
     const selectQuery = queries.find((q) =>
       q.text.includes('order by "normalized_logs"."timestamp" desc'),
     );
-    expect(selectQuery?.values).toEqual([ORG_ID, 50]);
+    expect(selectQuery?.values).toEqual([ORG_ID, 51]);
   });
 
   it("rejects invalid filter inputs at the controller boundary", async () => {
@@ -170,8 +179,86 @@ describe("LogsService & LogsController", () => {
         to: "2026-12-03T18:00:00.000Z",
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
-    await expect(controller.list(analyst, { limit: "500" })).rejects.toBeInstanceOf(
+    await expect(controller.list(analyst, { limit: "1001" })).rejects.toBeInstanceOf(
       BadRequestException,
     );
+    await expect(controller.list(analyst, { cursor: "not-a-cursor" })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(
+      controller.list(analyst, { cursor: `2026-12-03T18:10:00.000000Z_${LOG_ID}`, offset: "10" }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  describe("keyset cursor paging", () => {
+    const SECOND_ID = "019a4f30-7c1b-7000-8000-000000000102";
+    const THIRD_ID = "019a4f30-7c1b-7000-8000-000000000103";
+    // Two rows share one millisecond but differ in microseconds, as Postgres stores them.
+    const sameMillisecondRows = () => [
+      makeLogTuple({ id: THIRD_ID }, "2026-12-03T18:10:00.123457Z"),
+      makeLogTuple({ id: SECOND_ID }, "2026-12-03T18:10:00.123456Z"),
+      makeLogTuple({ id: LOG_ID }, "2026-12-03T18:10:00.123456Z"),
+    ];
+
+    it("returns a microsecond-precise nextCursor from the last row when more rows exist", async () => {
+      const { controller, queries } = createLogsHarness({ rows: sameMillisecondRows(), total: 9 });
+
+      const response = await controller.list(analyst, { limit: "2" });
+
+      expect(response.logs.map((row) => row.id)).toEqual([THIRD_ID, SECOND_ID]);
+      expect(response.logs[0]).not.toHaveProperty("cursorTimestamp");
+      expect(response.nextCursor).toBe(`2026-12-03T18:10:00.123456Z_${SECOND_ID}`);
+      expect(response.total).toBe(9);
+
+      const selectQuery = queries.find((q) => q.text.includes("to_char("));
+      expect(selectQuery?.text).toContain(
+        'order by "normalized_logs"."timestamp" desc, "normalized_logs"."id" desc',
+      );
+      expect(selectQuery?.text).toContain(`'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'`);
+      expect(selectQuery?.values).toEqual([ORG_ID, 3]);
+    });
+
+    it("returns a null nextCursor on the last page", async () => {
+      const { controller } = createLogsHarness({ rows: sameMillisecondRows(), total: 3 });
+
+      const response = await controller.list(analyst, { limit: "3" });
+
+      expect(response.logs).toHaveLength(3);
+      expect(response.nextCursor).toBeNull();
+    });
+
+    it("continues strictly after the cursor's (timestamp, id) and keeps the count over the whole range", async () => {
+      const { controller, queries } = createLogsHarness({
+        rows: [makeLogTuple({ id: LOG_ID }, "2026-12-03T18:10:00.123456Z")],
+        total: 9,
+      });
+
+      const response = await controller.list(analyst, {
+        from: "2026-12-03T18:00:00.000Z",
+        cursor: `2026-12-03T18:10:00.123456Z_${SECOND_ID}`,
+        limit: "2",
+      });
+
+      expect(response.logs.map((row) => row.id)).toEqual([LOG_ID]);
+      expect(response.nextCursor).toBeNull();
+      expect(response.total).toBe(9);
+
+      const selectQuery = queries.find((q) => q.text.includes("to_char("));
+      expect(selectQuery?.text).toContain('"normalized_logs"."timestamp" <= $3::timestamptz');
+      expect(selectQuery?.text).toContain(
+        '("normalized_logs"."timestamp", "normalized_logs"."id") < ($4::timestamptz, $5::uuid)',
+      );
+      expect(selectQuery?.values).toEqual([
+        ORG_ID,
+        "2026-12-03T18:00:00.000Z",
+        "2026-12-03T18:10:00.123456Z",
+        "2026-12-03T18:10:00.123456Z",
+        SECOND_ID,
+        3,
+      ]);
+
+      const countQuery = queries.find((q) => q.text.includes("count(*)::int"));
+      expect(countQuery?.text).not.toContain("::timestamptz");
+    });
   });
 });

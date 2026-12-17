@@ -1,5 +1,18 @@
+import { encodeLogsCursor, type LogsCursor } from "@cyberledger/contracts";
 import { Injectable } from "@nestjs/common";
-import { and, desc, eq, gte, ilike, inArray, lte, or, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  getTableColumns,
+  gte,
+  ilike,
+  inArray,
+  lte,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 
 import { DatabaseService, type DrizzleDbClient } from "../database/database.service.js";
 import {
@@ -25,6 +38,8 @@ export interface ListLogsFilter {
   readonly to?: Date;
   readonly limit: number;
   readonly offset: number;
+  /** Keyset position: only rows strictly after it in `(timestamp DESC, id DESC)` order. */
+  readonly cursor?: LogsCursor;
 }
 
 export interface ListLogsResponse {
@@ -32,7 +47,12 @@ export interface ListLogsResponse {
   readonly total: number;
   readonly limit: number;
   readonly offset: number;
+  /** Cursor for the page after this one, or `null` when this is the last page. */
+  readonly nextCursor: string | null;
 }
+
+/** `timestamp` as UTC ISO-8601 with Postgres' full microsecond precision (JS Dates keep only ms). */
+const cursorTimestamp = sql<string>`to_char(${normalizedLogs.timestamp} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 function escapeIlikePattern(raw: string): string {
   return raw.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
@@ -80,27 +100,44 @@ export class LogsService {
       }
     }
 
-    const whereClause = and(...conditions);
+    // `total` counts the whole filtered range, so the keyset condition only narrows the page query.
+    const countWhere = and(...conditions);
+    const pageWhere = filter.cursor
+      ? and(
+          countWhere,
+          // The plain `<=` lets Postgres range-scan the (organization_id, timestamp) index.
+          sql`${normalizedLogs.timestamp} <= ${filter.cursor.timestamp}::timestamptz`,
+          sql`(${normalizedLogs.timestamp}, ${normalizedLogs.id}) < (${filter.cursor.timestamp}::timestamptz, ${filter.cursor.id}::uuid)`,
+        )
+      : countWhere;
 
-    const [rows, countRows] = await Promise.all([
+    const [pageRows, countRows] = await Promise.all([
       this.database.db
-        .select()
+        .select({ ...getTableColumns(normalizedLogs), cursorTimestamp })
         .from(normalizedLogs)
-        .where(whereClause)
+        .where(pageWhere)
         .orderBy(desc(normalizedLogs.timestamp), desc(normalizedLogs.id))
-        .limit(filter.limit)
+        // One extra row tells us whether another page exists without a second query.
+        .limit(filter.limit + 1)
         .offset(filter.offset),
       this.database.db
         .select({ total: sql<number>`count(*)::int` })
         .from(normalizedLogs)
-        .where(whereClause),
+        .where(countWhere),
     ]);
 
+    const hasMore = pageRows.length > filter.limit;
+    const page = hasMore ? pageRows.slice(0, filter.limit) : pageRows;
+    const last = page.at(-1);
+    const logs = page.map(({ cursorTimestamp: _cursor, ...row }) => row);
+
     return {
-      logs: rows,
-      total: countRows[0]?.total ?? rows.length,
+      logs,
+      total: countRows[0]?.total ?? logs.length,
       limit: filter.limit,
       offset: filter.offset,
+      nextCursor:
+        hasMore && last ? encodeLogsCursor({ timestamp: last.cursorTimestamp, id: last.id }) : null,
     };
   }
 
