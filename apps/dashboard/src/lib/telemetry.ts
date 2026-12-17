@@ -7,6 +7,7 @@ import type {
   AttackVector,
   FeedRow,
   FeedTone,
+  IncidentAnalysisSource,
   TabId,
   TimeRange,
   TrafficPoint,
@@ -36,6 +37,37 @@ const MITRE_LABELS: Readonly<Record<string, { name: string; color: string }>> = 
   T1548: { name: "Abuse Elevation Control", color: "#E06C62" },
   T1498: { name: "Network Denial of Service", color: "#E06C62" },
 };
+
+const ANALYSIS_SOURCE_BADGES: Readonly<
+  Record<IncidentAnalysisSource, { label: string; description: string }>
+> = {
+  heuristic_fallback: {
+    label: "Rule-based",
+    description: "Scored by the API's fallback heuristics; the AI service was unavailable.",
+  },
+  ai_stage1: {
+    label: "AI stage 1",
+    description: "Scored by the AI service's fast stage-1 triage; no MITRE RAG synthesis.",
+  },
+  ai_stage2_rag: {
+    label: "MITRE RAG",
+    description:
+      "Stage-2 MITRE RAG template narrative; no LLM was configured or the LLM call failed.",
+  },
+  ai_stage2: {
+    label: "LLM",
+    description: "Stage-2 narrative written by the LLM from MITRE RAG context.",
+  },
+};
+
+export function analysisSourceBadge(source: IncidentAnalysisSource | null): {
+  label: string;
+  description: string;
+} {
+  return source
+    ? ANALYSIS_SOURCE_BADGES[source]
+    : { label: "Unknown source", description: "Recorded before the scorer was tracked." };
+}
 
 const FALLBACK_COLORS = ["#D9A14A", "#7B95B5", "#E06C62", "#7FA982", "#9C9A93"];
 const ADMIN_ROLES = new Set<string>(["owner", "admin"]);

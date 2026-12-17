@@ -1,0 +1,2 @@
+CREATE TYPE "public"."incident_analysis_source" AS ENUM('heuristic_fallback', 'ai_stage1', 'ai_stage2_rag', 'ai_stage2');--> statement-breakpoint
+ALTER TABLE "incidents" ADD COLUMN "analysis_source" "incident_analysis_source";

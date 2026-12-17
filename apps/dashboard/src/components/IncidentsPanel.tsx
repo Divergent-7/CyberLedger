@@ -4,6 +4,7 @@ import { memo, useMemo } from "react";
 
 import { DataTable } from "@/components/DataTable";
 import {
+  analysisSourceBadge,
   fmtRelativeTime,
   fmtTime,
   getLatestMitigationForIp,
@@ -276,6 +277,12 @@ export const IncidentsPanel = memo(function IncidentsPanel({
               </span>
               <span className="border-line bg-well text-ink-muted rounded border px-1.5 py-0.5 font-mono text-[10.5px]">
                 {selectedIncident.eventCount} events
+              </span>
+              <span
+                title={analysisSourceBadge(selectedIncident.analysisSource).description}
+                className="border-line bg-well text-ink-muted rounded border px-1.5 py-0.5 font-mono text-[10.5px]"
+              >
+                Scored by: {analysisSourceBadge(selectedIncident.analysisSource).label}
               </span>
               {selectedDeliveryStats && selectedDeliveryStats.total > 0 ? (
                 <span className="bg-safe/12 text-safe rounded px-1.5 py-0.5 font-mono text-[10.5px]">

@@ -8,7 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 LogSourceLayer = Literal["firewall", "nginx", "custom_app", "linux_auth"]
 IncidentSeverity = Literal["low", "medium", "high", "critical"]
-AnalysisSource = Literal["ai_stage1", "ai_stage2", "heuristic_fallback"]
+# "ai_stage2" means the LLM wrote the storyline; "ai_stage2_rag" means Stage-2 fell back to
+# the MITRE RAG template because no LLM is configured or the LLM call failed.
+AnalysisSource = Literal["ai_stage1", "ai_stage2_rag", "ai_stage2", "heuristic_fallback"]
 
 
 class IpProfileCounters(BaseModel):

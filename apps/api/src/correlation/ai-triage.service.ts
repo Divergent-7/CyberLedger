@@ -1,3 +1,4 @@
+import { IncidentAnalysisSourceSchema } from "@cyberledger/contracts";
 import { Injectable, Logger } from "@nestjs/common";
 import { z } from "zod";
 
@@ -20,7 +21,7 @@ const AiAnalyzeResponseSchema = z.object({
   mitre_techniques: z.array(z.string().trim().min(1).max(64)).max(30).default([]),
   ai_storyline: z.string().trim().max(8_000).nullable().optional(),
   remediation_steps: z.array(z.string().trim().min(1).max(500)).max(20).default([]),
-  analysis_source: z.enum(["ai_stage1", "ai_stage2", "heuristic_fallback"]).default("ai_stage1"),
+  analysis_source: IncidentAnalysisSourceSchema.default("ai_stage1"),
 });
 
 export function validateAiServiceUrl(rawUrl: string): string {

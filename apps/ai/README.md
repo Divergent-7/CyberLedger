@@ -8,10 +8,11 @@ Private Python FastAPI microservice called by `@cyberledger/api`'s BullMQ worker
    - Extracts behavioral features (firewall block velocity, port fan-out, SSH/login brute force, username spraying, HTTP 4xx/5xx bursts, sudo failures, cross-layer kill-chain correlation) and payload exploit signatures (SQLi, RCE, path traversal, XSS, dotfile probing).
    - Scores `risk_score` (`0–100`) and maps matching MITRE ATT&CK tactics/techniques.
    - Scores below `AI_STAGE2_THRESHOLD` (default `75`) return immediately without invoking Stage-2.
-2. **Stage-2 MITRE RAG & LLM Synthesis (`ai_stage2` when `risk_score >= 75`):**
+2. **Stage-2 MITRE RAG & LLM Synthesis (when `risk_score >= 75`):**
    - Retrieves relevant MITRE ATT&CK v15 techniques and remediation playbooks from `mitre_kb.py`.
    - When `AI_LLM_BASE_URL` and `AI_LLM_API_KEY` are configured (compatible with OpenAI, Neon AI Gateway, or local Ollama), calls `/chat/completions` within a strict `3s` timeout (staying inside the worker's `5s` budget) for enriched storyline synthesis.
    - Cleanly falls back to deterministic MITRE-RAG storyline synthesis if no LLM key is set or if the upstream LLM times out.
+   - Reports `analysis_source: "ai_stage2"` only when the LLM wrote the storyline, and `"ai_stage2_rag"` when it fell back to the RAG template. The API persists this as `incidents.analysis_source`.
 
 ## Environment Variables
 
