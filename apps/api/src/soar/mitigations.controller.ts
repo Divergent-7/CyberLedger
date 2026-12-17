@@ -1,7 +1,6 @@
 import {
   BlockIpBodySchema,
-  IpSchema,
-  MitigationActionSchema,
+  ListMitigationsQuerySchema,
   UnblockIpBodySchema,
 } from "@cyberledger/contracts";
 import {
@@ -14,20 +13,12 @@ import {
   Query,
   UseGuards,
 } from "@nestjs/common";
-import { z } from "zod";
 
 import { CurrentUser } from "../auth/auth.decorators.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { NeonAuthGuard } from "../auth/neon-auth.guard.js";
 import { parseOrThrowBadRequest } from "../common/validation.js";
 import { MitigationsService, type MitigationWithDeliveries } from "./mitigations.service.js";
-
-const ListMitigationsQuerySchema = z.object({
-  target_ip: IpSchema.optional(),
-  action: MitigationActionSchema.optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-  offset: z.coerce.number().int().min(0).default(0),
-});
 
 @Controller("api/v1/mitigations")
 @UseGuards(NeonAuthGuard)

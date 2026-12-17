@@ -3,6 +3,7 @@ import type { LogSourceLayer } from "@cyberledger/contracts";
 export type {
   ApiAllowlist,
   ApiCreatedKey,
+  ApiCreatedPersonalToken,
   ApiDevicePairingDecision,
   ApiDevicePairingLookup,
   ApiHost,
@@ -16,6 +17,7 @@ export type {
   ApiMitigationWithDeliveries,
   ApiNormalizedLog,
   ApiOrganizationSettings,
+  ApiPersonalToken,
   AuthUser,
   CustomFieldMappings,
   DevicePairingStatus,
@@ -28,6 +30,7 @@ export type {
   MitigationDeliveryStatus,
   MitigationTriggerSource,
   NoiseFilterRules,
+  PersonalTokenScope,
   SessionResponse,
   TimelineDigestEntry,
   UserOrganization,

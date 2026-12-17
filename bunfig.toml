@@ -87,9 +87,10 @@ files = ["apps/api/src/**/*.ts"]
       "mitigations",
       "normalizedLogs",
       "organizationSettings",
+      "personalAccessTokens",
     ],
     allowTypeImports = true,
-    message = "Import Drizzle table definitions only inside their owning domain service (AllowlistsService, ApiKeysService, HostsService, IncidentsService, LogsService, MitigationsService, or SettingsService).",
+    message = "Import Drizzle table definitions only inside their owning domain service (AllowlistsService, ApiKeysService, HostsService, IncidentsService, LogsService, MitigationsService, PersonalTokensService, or SettingsService).",
   }],
 }]
 
@@ -108,6 +109,7 @@ files = ["apps/api/src/allowlists/allowlists.service.ts"]
       "mitigations",
       "normalizedLogs",
       "organizationSettings",
+      "personalAccessTokens",
     ],
     allowTypeImports = true,
     message = "AllowlistsService owns only the allowlists table; route other tables through their owning services.",
@@ -128,6 +130,7 @@ files = ["apps/api/src/api-keys/api-keys.service.ts"]
       "mitigations",
       "normalizedLogs",
       "organizationSettings",
+      "personalAccessTokens",
     ],
     allowTypeImports = true,
     message = "ApiKeysService owns only the api_keys table; route other tables through their owning services.",
@@ -148,6 +151,7 @@ files = ["apps/api/src/hosts/hosts.service.ts"]
       "mitigations",
       "normalizedLogs",
       "organizationSettings",
+      "personalAccessTokens",
     ],
     allowTypeImports = true,
     message = "HostsService owns only the hosts table; route other tables through their owning services.",
@@ -168,6 +172,7 @@ files = ["apps/api/src/incidents/incidents.service.ts"]
       "mitigations",
       "normalizedLogs",
       "organizationSettings",
+      "personalAccessTokens",
     ],
     allowTypeImports = true,
     message = "IncidentsService owns only the incidents table; route other tables through their owning services.",
@@ -188,6 +193,7 @@ files = ["apps/api/src/logs/logs.service.ts"]
       "mitigationDeliveries",
       "mitigations",
       "organizationSettings",
+      "personalAccessTokens",
     ],
     allowTypeImports = true,
     message = "LogsService owns only the normalized_logs table; route other tables through their owning services.",
@@ -208,6 +214,7 @@ files = ["apps/api/src/settings/settings.service.ts"]
       "mitigationDeliveries",
       "mitigations",
       "normalizedLogs",
+      "personalAccessTokens",
     ],
     allowTypeImports = true,
     message = "SettingsService owns only the organization_settings table; route other tables through their owning services.",
@@ -227,9 +234,31 @@ files = ["apps/api/src/soar/mitigations.service.ts"]
       "incidents",
       "normalizedLogs",
       "organizationSettings",
+      "personalAccessTokens",
     ],
     allowTypeImports = true,
     message = "MitigationsService owns only mitigations and mitigation_deliveries; route other tables through their owning services.",
+  }],
+}]
+
+[[lint.overrides]]
+files = ["apps/api/src/personal-tokens/personal-tokens.service.ts"]
+[lint.overrides.rules]
+"eslint/no-restricted-imports" = ["error", {
+  patterns = [{
+    regex = "(^|/)database/schema(\\.js)?$",
+    importNames = [
+      "allowlists",
+      "apiKeys",
+      "hosts",
+      "incidents",
+      "mitigationDeliveries",
+      "mitigations",
+      "normalizedLogs",
+      "organizationSettings",
+    ],
+    allowTypeImports = true,
+    message = "PersonalTokensService owns only the personal_access_tokens table; route other tables through their owning services.",
   }],
 }]
 
@@ -250,6 +279,7 @@ files = ["apps/api/src/**/*.controller.ts"]
         "mitigations",
         "normalizedLogs",
         "organizationSettings",
+        "personalAccessTokens",
       ],
       allowTypeImports = true,
       message = "Controllers must not import Drizzle tables directly; delegate to the owning domain service.",

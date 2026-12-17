@@ -1,6 +1,7 @@
 import type {
   ApiAllowlist,
   ApiCreatedKey,
+  ApiCreatedPersonalToken,
   ApiDevicePairingDecision,
   ApiDevicePairingLookup,
   ApiHost,
@@ -10,11 +11,13 @@ import type {
   ApiLogsResponse,
   ApiMitigationWithDeliveries,
   ApiOrganizationSettings,
+  ApiPersonalToken,
   CustomFieldMappings,
   IncidentSeverity,
   IncidentStatus,
   LogSourceLayer,
   NoiseFilterRules,
+  PersonalTokenScope,
 } from "@/lib/types";
 
 const env = import.meta.env as Record<string, string | undefined>;
@@ -260,6 +263,30 @@ export class CyberLedgerApiClient {
 
   async revokeApiKey(id: string): Promise<ApiKeyMetadata> {
     return this.request<ApiKeyMetadata>(`/api/v1/api-keys/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async listPersonalTokens(signal?: AbortSignal): Promise<ApiPersonalToken[]> {
+    const data = await this.request<{ tokens: ApiPersonalToken[] }>("/api/v1/personal-tokens", {
+      signal,
+    });
+    return data.tokens;
+  }
+
+  async createPersonalToken(input: {
+    name: string;
+    scope: PersonalTokenScope;
+    expires_in_days: number | null;
+  }): Promise<ApiCreatedPersonalToken> {
+    return this.request<ApiCreatedPersonalToken>("/api/v1/personal-tokens", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  async revokePersonalToken(id: string): Promise<ApiPersonalToken> {
+    return this.request<ApiPersonalToken>(`/api/v1/personal-tokens/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
   }

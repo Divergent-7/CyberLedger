@@ -139,6 +139,35 @@ export const apiKeys = pgTable(
   ],
 );
 
+export const personalTokenScopeEnum = pgEnum("personal_token_scope", ["read", "write"]);
+
+/**
+ * User-owned management API credentials (CLI and scripts). Bound to one user and one organization;
+ * only the SHA-256 hash of the token is stored.
+ */
+export const personalAccessTokens = pgTable(
+  "personal_access_tokens",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`uuidv7()`),
+    userId: uuid("user_id").notNull(),
+    organizationId: uuid("organization_id").notNull(),
+    name: text("name").notNull(),
+    scope: personalTokenScopeEnum("scope").notNull(),
+    tokenPrefix: varchar("token_prefix", { length: 16 }).notNull(),
+    tokenHash: char("token_hash", { length: 64 }).notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("personal_access_tokens_token_hash_unique").on(table.tokenHash),
+    index("personal_access_tokens_user_org_idx").on(table.userId, table.organizationId),
+  ],
+);
+
 export const hosts = pgTable(
   "hosts",
   {
@@ -327,6 +356,8 @@ export type OrganizationSettingsRow = typeof organizationSettings.$inferSelect;
 export type NewOrganizationSettingsRow = typeof organizationSettings.$inferInsert;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type NewApiKeyRow = typeof apiKeys.$inferInsert;
+export type PersonalAccessTokenRow = typeof personalAccessTokens.$inferSelect;
+export type NewPersonalAccessTokenRow = typeof personalAccessTokens.$inferInsert;
 export type HostRow = typeof hosts.$inferSelect;
 export type NewHostRow = typeof hosts.$inferInsert;
 export type AllowlistRow = typeof allowlists.$inferSelect;

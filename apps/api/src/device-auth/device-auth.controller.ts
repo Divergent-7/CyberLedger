@@ -1,3 +1,4 @@
+import { DeviceAuthClientSchema } from "@cyberledger/contracts";
 import {
   Body,
   Controller,
@@ -25,6 +26,7 @@ import {
 } from "./device-auth.service.js";
 
 const StartDeviceAuthSchema = z.object({
+  client: DeviceAuthClientSchema.default("agent"),
   hostname: z.string().trim().min(1).max(120),
   os_info: z.string().trim().max(240).optional(),
 });
@@ -44,6 +46,7 @@ export class DeviceAuthController {
     const parsed = parseOrThrowBadRequest(StartDeviceAuthSchema, body);
     const osInfo = parsed.os_info && parsed.os_info.length > 0 ? parsed.os_info : null;
     return this.deviceAuthService.start({
+      client: parsed.client,
       hostname: parsed.hostname,
       osInfo,
     });

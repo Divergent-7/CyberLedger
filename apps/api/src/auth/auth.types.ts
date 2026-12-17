@@ -1,4 +1,16 @@
+import type { PersonalTokenScope } from "@cyberledger/contracts";
+
 import type { ApiKeyPrefix } from "./api-key.crypto.js";
+
+/** How the caller authenticated: a Neon Auth session JWT or a personal access token. */
+export type AuthCredential =
+  | { readonly kind: "session" }
+  | {
+      readonly kind: "personal_token";
+      readonly tokenId: string;
+      readonly scope: PersonalTokenScope;
+      readonly expiresAt: Date | null;
+    };
 
 export type OrgRole = "owner" | "admin" | "member" | (string & {});
 
@@ -7,6 +19,8 @@ export interface VerifiedUserAuth {
   readonly email: string | null;
   readonly organizationId: string;
   readonly role: OrgRole;
+  /** Set by NeonAuthGuard; absent means a Neon Auth session. */
+  readonly credential?: AuthCredential;
 }
 
 export interface VerifiedApiKeyAuth {
@@ -16,6 +30,7 @@ export interface VerifiedApiKeyAuth {
 }
 
 export interface AuthenticatedRequest {
+  method?: string;
   headers?: Record<string, string | string[] | undefined>;
   cyberledgerUser?: VerifiedUserAuth;
   cyberledgerApiKey?: VerifiedApiKeyAuth;

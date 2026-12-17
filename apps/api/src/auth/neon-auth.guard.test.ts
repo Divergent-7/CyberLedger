@@ -11,6 +11,9 @@ import {
 import { createLocalJWKSet, errors as joseErrors, exportJWK, generateKeyPair, SignJWT } from "jose";
 
 import type { DatabaseService } from "../database/database.service.js";
+import { createTestDatabaseService } from "../database/test-bun-sql.js";
+import { PersonalTokensService } from "../personal-tokens/personal-tokens.service.js";
+import { generatePersonalToken } from "./api-key.crypto.js";
 import type { AuthenticatedRequest } from "./auth.types.js";
 import { NeonAuthGuard } from "./neon-auth.guard.js";
 import {
@@ -26,6 +29,8 @@ const USER_ID = "11111111-1111-4111-8111-111111111111";
 const ORG_A = "22222222-2222-4222-8222-222222222222";
 const ORG_B = "33333333-3333-4333-8333-333333333333";
 const OTHER_ORG = "44444444-4444-4444-8444-444444444444";
+
+const NO_TOKENS = new PersonalTokensService(createTestDatabaseService(() => []));
 
 function createHttpContext(request: AuthenticatedRequest): ExecutionContext {
   return {
@@ -108,6 +113,7 @@ describe("NeonAuthGuard", () => {
         { organizationId: ORG_A, role: "owner" },
         { organizationId: ORG_B, role: "member" },
       ]),
+      NO_TOKENS,
     );
     const request: AuthenticatedRequest = {
       headers: {
@@ -124,6 +130,7 @@ describe("NeonAuthGuard", () => {
       email: "alice@example.com",
       organizationId: ORG_A,
       role: "owner",
+      credential: { kind: "session" },
     });
   });
 
@@ -139,6 +146,7 @@ describe("NeonAuthGuard", () => {
         { organizationId: ORG_A, role: "owner" },
         { organizationId: ORG_B, role: "admin" },
       ]),
+      NO_TOKENS,
     );
     const request: AuthenticatedRequest = {
       headers: { authorization: `Bearer ${token}` },
@@ -152,6 +160,7 @@ describe("NeonAuthGuard", () => {
       email: "bob@example.com",
       organizationId: ORG_B,
       role: "admin",
+      credential: { kind: "session" },
     });
   });
 
@@ -160,6 +169,7 @@ describe("NeonAuthGuard", () => {
     const guard = new NeonAuthGuard(
       verifier,
       createMembershipService([{ organizationId: ORG_A, role: "member" }]),
+      NO_TOKENS,
     );
     const request: AuthenticatedRequest = {
       headers: { authorization: `Bearer ${token}` },
@@ -173,6 +183,7 @@ describe("NeonAuthGuard", () => {
       email: null,
       organizationId: ORG_A,
       role: "member",
+      credential: { kind: "session" },
     });
   });
 
@@ -184,6 +195,7 @@ describe("NeonAuthGuard", () => {
         { organizationId: ORG_A, role: "owner" },
         { organizationId: ORG_B, role: "member" },
       ]),
+      NO_TOKENS,
     );
     const request: AuthenticatedRequest = {
       headers: { authorization: `Bearer ${token}` },
@@ -196,7 +208,7 @@ describe("NeonAuthGuard", () => {
 
   it("throws 403 when a user has no organization memberships", async () => {
     const token = await signToken();
-    const guard = new NeonAuthGuard(verifier, createMembershipService([]));
+    const guard = new NeonAuthGuard(verifier, createMembershipService([]), NO_TOKENS);
     const request: AuthenticatedRequest = {
       headers: { authorization: `Bearer ${token}` },
     };
@@ -211,6 +223,7 @@ describe("NeonAuthGuard", () => {
     const guard = new NeonAuthGuard(
       verifier,
       createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
+      NO_TOKENS,
     );
     const request: AuthenticatedRequest = {
       headers: {
@@ -229,6 +242,7 @@ describe("NeonAuthGuard", () => {
     const guard = new NeonAuthGuard(
       verifier,
       createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
+      NO_TOKENS,
     );
     const request: AuthenticatedRequest = {
       headers: {
@@ -246,6 +260,7 @@ describe("NeonAuthGuard", () => {
     const guard = new NeonAuthGuard(
       verifier,
       createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
+      NO_TOKENS,
     );
 
     await expect(guard.canActivate(createHttpContext({ headers: {} }))).rejects.toBeInstanceOf(
@@ -261,6 +276,7 @@ describe("NeonAuthGuard", () => {
     const guard = new NeonAuthGuard(
       verifier,
       createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
+      NO_TOKENS,
     );
 
     const expired = await signToken({ expiresIn: "-1m" });
@@ -288,6 +304,7 @@ describe("NeonAuthGuard", () => {
       const guard = new NeonAuthGuard(
         new NeonJwksVerifier(),
         createMembershipService([{ organizationId: ORG_A, role: "owner" }]),
+        NO_TOKENS,
       );
 
       await expect(
@@ -314,6 +331,7 @@ describe("NeonAuthGuard", () => {
         verify: () => Promise.reject(new joseErrors.JWKSTimeout()),
       } as unknown as NeonJwksVerifier,
       memberships,
+      NO_TOKENS,
     );
     await expect(timeoutGuard.canActivate(createHttpContext(request))).rejects.toBeInstanceOf(
       ServiceUnavailableException,
@@ -324,6 +342,7 @@ describe("NeonAuthGuard", () => {
         verify: () => Promise.reject(new TypeError("fetch failed")),
       } as unknown as NeonJwksVerifier,
       memberships,
+      NO_TOKENS,
     );
     await expect(networkGuard.canActivate(createHttpContext(request))).rejects.toBeInstanceOf(
       ServiceUnavailableException,
@@ -392,5 +411,117 @@ describe("OrgMembershipService", () => {
       { organizationId: ORG_A, role: "owner" },
       { organizationId: ORG_B, role: "member" },
     ]);
+  });
+});
+
+describe("NeonAuthGuard with personal access tokens", () => {
+  const TOKEN_ID = "00000000-0000-4000-8000-0000000000aa";
+  const verifier = NeonJwksVerifier.fromKeySet(
+    createLocalJWKSet({ keys: [] }),
+    deriveNeonIssuers(NEON_BASE_URL),
+  );
+
+  /** Answers the guard's single authenticate UPDATE with the token row matching the hash. */
+  function tokensWith(rows: Record<string, { scope: "read" | "write"; orgId: string }>) {
+    const lookups: string[] = [];
+    const service = new PersonalTokensService(
+      createTestDatabaseService((text, values) => {
+        if (!text.includes('set "last_used_at" = NOW()')) {
+          return [];
+        }
+        const hash = String(values[0]);
+        lookups.push(hash);
+        const row = rows[hash];
+        return row ? [[TOKEN_ID, USER_ID, row.orgId, row.scope, null]] : [];
+      }),
+    );
+    return { service, lookups };
+  }
+
+  async function activate(
+    guard: NeonAuthGuard,
+    token: string,
+    method: string,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<AuthenticatedRequest> {
+    const request: AuthenticatedRequest = {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...extraHeaders },
+    };
+    await guard.canActivate(createHttpContext(request));
+    return request;
+  }
+
+  const readToken = generatePersonalToken();
+  const writeToken = generatePersonalToken();
+  const { service, lookups } = tokensWith({
+    [readToken.tokenHash]: { scope: "read", orgId: ORG_A },
+    [writeToken.tokenHash]: { scope: "write", orgId: ORG_A },
+  });
+  const guard = new NeonAuthGuard(
+    verifier,
+    createMembershipService([{ organizationId: ORG_A, role: "admin" }]),
+    service,
+  );
+
+  it("resolves the token owner's user and organization context", async () => {
+    const request = await activate(guard, readToken.rawToken, "GET");
+    expect(request.cyberledgerUser).toEqual({
+      userId: USER_ID,
+      email: null,
+      organizationId: ORG_A,
+      role: "admin",
+      credential: { kind: "personal_token", tokenId: TOKEN_ID, scope: "read", expiresAt: null },
+    });
+    expect(lookups).toContain(readToken.tokenHash);
+  });
+
+  it("rejects read-scoped tokens on every non-GET method", async () => {
+    expect((await activate(guard, readToken.rawToken, "HEAD")).cyberledgerUser).toBeDefined();
+    for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
+      await expect(activate(guard, readToken.rawToken, method)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    }
+  });
+
+  it("allows write-scoped tokens on mutating methods", async () => {
+    for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
+      const request = await activate(guard, writeToken.rawToken, method);
+      expect(request.cyberledgerUser?.organizationId).toBe(ORG_A);
+    }
+  });
+
+  it("rejects unknown, revoked, or malformed tokens with 401 without trusting the input", async () => {
+    const unknown = generatePersonalToken();
+    await expect(activate(guard, unknown.rawToken, "GET")).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    const before = lookups.length;
+    await expect(activate(guard, "clp_not-a-token", "GET")).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    expect(lookups.length).toBe(before);
+  });
+
+  it("rejects a mismatched x-organization-id and owners who left the organization", async () => {
+    await expect(
+      activate(guard, writeToken.rawToken, "GET", { "x-organization-id": ORG_B }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    const request = await activate(guard, writeToken.rawToken, "GET", {
+      "x-organization-id": ORG_A,
+    });
+    expect(request.cyberledgerUser?.organizationId).toBe(ORG_A);
+
+    const formerMember = new NeonAuthGuard(verifier, createMembershipService([]), service);
+    await expect(activate(formerMember, writeToken.rawToken, "GET")).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+  });
+
+  it("leaves session JWTs on every method untouched by token scope checks", async () => {
+    await expect(activate(guard, "not-a-jwt", "POST")).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
   });
 });

@@ -11,6 +11,7 @@ import { ApiKeysService } from "../api-keys/api-keys.service.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import type { RedisApiKeyCache } from "../auth/redis-api-key.cache.js";
 import { createTestDatabaseService } from "../database/test-bun-sql.js";
+import { PersonalTokensService } from "../personal-tokens/personal-tokens.service.js";
 import type { RedisService } from "../redis/redis.service.js";
 import { DeviceAuthController } from "./device-auth.controller.js";
 import { DeviceAuthService, normalizeUserCode } from "./device-auth.service.js";
@@ -75,6 +76,38 @@ function createApiKeysServiceHarness() {
   return { apiKeysService, createdNames };
 }
 
+function createPersonalTokensHarness() {
+  const inserted: { userId: string; organizationId: string; name: string; scope: string }[] = [];
+  const database = createTestDatabaseService((text, values) => {
+    if (!text.startsWith('insert into "personal_access_tokens"')) {
+      return [];
+    }
+    // values: user_id, organization_id, name, scope, token_prefix, token_hash, expires_at
+    inserted.push({
+      userId: String(values[0]),
+      organizationId: String(values[1]),
+      name: String(values[2]),
+      scope: String(values[3]),
+    });
+    const id = `00000000-0000-4000-9000-${String(inserted.length).padStart(12, "0")}`;
+    return [
+      [
+        id,
+        values[0],
+        values[1],
+        values[2],
+        values[3],
+        values[4],
+        null,
+        values[6],
+        null,
+        new Date(),
+      ],
+    ];
+  });
+  return { service: new PersonalTokensService(database), inserted };
+}
+
 class FakeRedisService {
   readonly store = new Map<string, { value: unknown; ttlSeconds: number }>();
   readonly deletedKeys: string[] = [];
@@ -120,7 +153,11 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     process.env.DASHBOARD_URL = "https://console.cyberledger.test///";
     const redis = new FakeRedisService(false);
     const { apiKeysService, createdNames } = createApiKeysServiceHarness();
-    const service = new DeviceAuthService(redis as unknown as RedisService, apiKeysService);
+    const service = new DeviceAuthService(
+      redis as unknown as RedisService,
+      apiKeysService,
+      createPersonalTokensHarness().service,
+    );
     const controller = new DeviceAuthController(service);
 
     const started = await controller.start({
@@ -145,6 +182,7 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     const messyCode = `  ${started.user_code.replace("-", " ").toLowerCase()}  `;
     const status = await controller.getStatus(messyCode);
     expect(status.status).toBe("pending");
+    expect(status.client).toBe("agent");
     expect(status.userCode).toBe(started.user_code);
     expect(status.hostname).toBe("web-prod-01");
     expect(status.osInfo).toBe("Ubuntu 24.04 LTS");
@@ -153,10 +191,11 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
 
     const approved = await controller.approve(OWNER_AUTH, messyCode);
     expect(approved.status).toBe("approved");
+    expect(approved.client).toBe("agent");
     expect(approved.userCode).toBe(started.user_code);
     expect(approved.hostname).toBe("web-prod-01");
     expect(approved.organizationId).toBe(ORG_ID);
-    expect(approved.apiKeyId).toBeTruthy();
+    expect(approved.client === "agent" ? approved.apiKeyId : null).toBeTruthy();
     expect(createdNames).toEqual(["web-prod-01-agent"]);
 
     const approvedStatus = await controller.getStatus(started.user_code);
@@ -166,9 +205,13 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
 
     const delivered = await controller.poll({ device_code: started.device_code });
     expect(delivered.status).toBe("approved");
-    if (delivered.status === "approved") {
+    expect("api_key" in delivered).toBe(true);
+    if (delivered.status === "approved" && "api_key" in delivered) {
       expect(delivered.api_key).toMatch(/^cl_live_[0-9a-f]{64}$/);
-      expect(delivered.api_key_id).toBe(approved.apiKeyId);
+      expect(Object.keys(delivered).sort()).toEqual(
+        ["api_key", "api_key_id", "hostname", "organization_id", "status"].sort(),
+      );
+      expect(delivered.api_key_id).toBe(approved.client === "agent" ? approved.apiKeyId : "");
       expect(delivered.organization_id).toBe(ORG_ID);
       expect(delivered.hostname).toBe("web-prod-01");
     }
@@ -183,7 +226,11 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     delete process.env.DASHBOARD_URL;
     const redis = new FakeRedisService(true);
     const { apiKeysService } = createApiKeysServiceHarness();
-    const service = new DeviceAuthService(redis as unknown as RedisService, apiKeysService);
+    const service = new DeviceAuthService(
+      redis as unknown as RedisService,
+      apiKeysService,
+      createPersonalTokensHarness().service,
+    );
     const controller = new DeviceAuthController(service);
 
     const started = await controller.start({ hostname: "edge-01" });
@@ -211,7 +258,11 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     const redis = new FakeRedisService(true);
     const { apiKeysService } = createApiKeysServiceHarness();
     const controller = new DeviceAuthController(
-      new DeviceAuthService(redis as unknown as RedisService, apiKeysService),
+      new DeviceAuthService(
+        redis as unknown as RedisService,
+        apiKeysService,
+        createPersonalTokensHarness().service,
+      ),
     );
 
     const started = await controller.start({ hostname: "rogue-host" });
@@ -234,7 +285,11 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     const redis = new FakeRedisService(false);
     const { apiKeysService, createdNames } = createApiKeysServiceHarness();
     const controller = new DeviceAuthController(
-      new DeviceAuthService(redis as unknown as RedisService, apiKeysService),
+      new DeviceAuthService(
+        redis as unknown as RedisService,
+        apiKeysService,
+        createPersonalTokensHarness().service,
+      ),
     );
 
     const started = await controller.start({ hostname: "db-node-01" });
@@ -256,7 +311,11 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     const redis = new FakeRedisService(false);
     const { apiKeysService } = createApiKeysServiceHarness();
     const controller = new DeviceAuthController(
-      new DeviceAuthService(redis as unknown as RedisService, apiKeysService),
+      new DeviceAuthService(
+        redis as unknown as RedisService,
+        apiKeysService,
+        createPersonalTokensHarness().service,
+      ),
     );
 
     const startedA = await controller.start({ hostname: "host-a" });
@@ -286,7 +345,11 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     const redis = new FakeRedisService(false);
     const { apiKeysService } = createApiKeysServiceHarness();
     const controller = new DeviceAuthController(
-      new DeviceAuthService(redis as unknown as RedisService, apiKeysService),
+      new DeviceAuthService(
+        redis as unknown as RedisService,
+        apiKeysService,
+        createPersonalTokensHarness().service,
+      ),
     );
 
     const expiring = await controller.start({ hostname: "ephemeral-host" });
@@ -317,7 +380,11 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     const redis = new FakeRedisService(false);
     const { apiKeysService, createdNames } = createApiKeysServiceHarness();
     const controller = new DeviceAuthController(
-      new DeviceAuthService(redis as unknown as RedisService, apiKeysService),
+      new DeviceAuthService(
+        redis as unknown as RedisService,
+        apiKeysService,
+        createPersonalTokensHarness().service,
+      ),
     );
 
     const longHostname = "h".repeat(120);
@@ -339,5 +406,83 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     await expect(controller.poll({ device_code: "too-short" })).rejects.toBeInstanceOf(
       BadRequestException,
     );
+  });
+
+  it("issues a personal write token (not an ingest key) for the CLI flow, approvable by members", async () => {
+    const redis = new FakeRedisService(false);
+    const { apiKeysService, createdNames } = createApiKeysServiceHarness();
+    const tokens = createPersonalTokensHarness();
+    const controller = new DeviceAuthController(
+      new DeviceAuthService(redis as unknown as RedisService, apiKeysService, tokens.service),
+    );
+
+    const started = await controller.start({ client: "cli", hostname: "dev-laptop" });
+    const status = await controller.getStatus(started.user_code);
+    expect(status.client).toBe("cli");
+
+    const approved = await controller.approve(MEMBER_AUTH, started.user_code);
+    expect(approved.status).toBe("approved");
+    expect(approved.client).toBe("cli");
+    expect(createdNames).toEqual([]);
+    expect(tokens.inserted).toEqual([
+      { userId: USER_ID, organizationId: ORG_ID, name: "dev-laptop-cli", scope: "write" },
+    ]);
+
+    const delivered = await controller.poll({ device_code: started.device_code });
+    expect(delivered.status).toBe("approved");
+    if (delivered.status !== "approved" || !("client" in delivered)) {
+      throw new Error("expected a CLI approval payload");
+    }
+    expect(delivered.token).toMatch(/^clp_[0-9a-f]{64}$/);
+    expect(delivered.token_id).toBe(approved.client === "cli" ? approved.personalTokenId : "");
+    expect(delivered.scope).toBe("write");
+    expect(delivered.organization_id).toBe(ORG_ID);
+    expect("api_key" in delivered).toBe(false);
+    expect(await controller.poll({ device_code: started.device_code })).toEqual({
+      status: "expired",
+    });
+  });
+
+  it("lets members deny their own CLI login but keeps agent pairing owner/admin-only", async () => {
+    const redis = new FakeRedisService(false);
+    const { apiKeysService } = createApiKeysServiceHarness();
+    const tokens = createPersonalTokensHarness();
+    const controller = new DeviceAuthController(
+      new DeviceAuthService(redis as unknown as RedisService, apiKeysService, tokens.service),
+    );
+
+    const cli = await controller.start({ client: "cli", hostname: "dev-laptop" });
+    expect((await controller.deny(MEMBER_AUTH, cli.user_code)).status).toBe("denied");
+    expect(tokens.inserted).toEqual([]);
+
+    const agent = await controller.start({ hostname: "web-01" });
+    await expect(controller.approve(MEMBER_AUTH, agent.user_code)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    await expect(controller.start({ client: "browser", hostname: "x" })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
+
+  it("treats pre-existing records without a client field as agent pairings", async () => {
+    const redis = new FakeRedisService(true);
+    const { apiKeysService, createdNames } = createApiKeysServiceHarness();
+    const controller = new DeviceAuthController(
+      new DeviceAuthService(
+        redis as unknown as RedisService,
+        apiKeysService,
+        createPersonalTokensHarness().service,
+      ),
+    );
+    const started = await controller.start({ hostname: "legacy-host" });
+    const key = `device_pair:code:${started.device_code}`;
+    const stored = redis.store.get(key);
+    if (!stored) throw new Error("record not stored");
+    const { client: _client, ...legacy } = stored.value as Record<string, unknown>;
+    redis.store.set(key, { ...stored, value: legacy });
+
+    expect((await controller.getStatus(started.user_code)).client).toBe("agent");
+    await controller.approve(OWNER_AUTH, started.user_code);
+    expect(createdNames).toEqual(["legacy-host-agent"]);
   });
 });
