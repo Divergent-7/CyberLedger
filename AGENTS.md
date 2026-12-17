@@ -37,6 +37,7 @@ Pushing to `main` auto-deploys Vercel frontends (`@cyberledger/www`, `@cyberledg
 | `apps/api/**` or `packages/contracts/**` | Auto-deploys `cyberledger-api` & `cyberledger-worker` on `main` (manual: `railway up --service <name> --ci`)          |
 | `apps/ai/**`                             | Auto-deploys `cyberledger-ai` on `main` (manual: `railway up ./apps/ai --path-as-root --service cyberledger-ai --ci`) |
 | `apps/agent/**` (code, assets, deps)     | Bump version and publish to PyPI (tag `agent-v*` or `uv publish`); see `apps/agent/AGENTS.md`                         |
+| `apps/cli/**`                            | Bump `apps/cli/package.json` version and push tag `cli-v<version>` to publish `@cyberledger/cli` to npm               |
 
 - **Railway CLI caveats:** Deploy Railway via CLI only (never link Railway to GitHub), omit `.` in `railway up`, pipe TTY spinners when non-interactive, and bind Python services to `0.0.0.0` (Railway VM healthchecks probe IPv4).
 - **When driving Windows from WSL**, follow the `WSL ↔ Windows interop` section in `.agents/skills/verify-cyberledger/SKILL.md`.
