@@ -1,245 +1,122 @@
 import { Injectable, Logger } from "@nestjs/common";
+import type { ChainableCommander } from "ioredis";
 
-import type { LogSourceLayer, TimelineDigestEntry } from "../database/schema.js";
+import type { TimelineDigestEntry } from "../database/schema.js";
 import type { NormalizedEventFields } from "../ingest/normalizer/parsers.js";
 import { RedisService } from "../redis/redis.service.js";
+import {
+  bucketExpiresAtMs,
+  buildBatchOnlyIpProfile,
+  buildIpProfileBucketDeltas,
+  buildIpProfileFromBuckets,
+  EMPTY_COUNTERS,
+  groupEventsByIp,
+  type IpProfileBucket,
+  isLogSourceLayer,
+  MAX_TIMELINE_ENTRIES,
+  resolveRecordedIpProfile,
+  windowBucketStarts,
+} from "./ip-profile-window.js";
 import type { IpProfile, IpProfileCounters } from "./ip-profile.types.js";
 
-export const IP_PROFILE_TTL_SECONDS = 3_600;
-export const MAX_TRACKED_PORTS = 50;
-export const MAX_TRACKED_PATHS = 50;
-export const MAX_TRACKED_USERNAMES = 30;
-export const MAX_TRACKED_HOSTS = 20;
-export const MAX_TIMELINE_ENTRIES = 25;
+export {
+  IP_PROFILE_BUCKET_MS,
+  IP_PROFILE_WINDOW_MS,
+  MAX_TIMELINE_ENTRIES,
+  MAX_TRACKED_HOSTS,
+  MAX_TRACKED_PATHS,
+  MAX_TRACKED_PORTS,
+  MAX_TRACKED_USERNAMES,
+} from "./ip-profile-window.js";
 
-const VALID_LAYERS = new Set<LogSourceLayer>(["firewall", "nginx", "custom_app", "linux_auth"]);
-const LAYER_ORDER: readonly LogSourceLayer[] = ["firewall", "nginx", "custom_app", "linux_auth"];
-
-interface BatchIpDelta {
-  readonly firstSeenAt: string;
-  readonly lastSeenAt: string;
-  readonly totalEvents: number;
-  readonly counters: IpProfileCounters;
-  readonly layers: LogSourceLayer[];
-  readonly ports: string[];
-  readonly paths: string[];
-  readonly usernames: string[];
-  readonly hosts: string[];
-  readonly timeline: TimelineDigestEntry[];
-}
-
+/**
+ * Redis layout (one set of keys per org + IP + 5-minute bucket):
+ *
+ * - `ip_profile:{org}:{ip}:w:{bucketStartMs}:c` HASH: counters (`total_events`, `auth_failures`, …)
+ *   plus set members as `layer:{x}`, `port:{n}`, `path:{p}`, `user:{u}`, `host:{h}` fields.
+ * - `…:t` ZSET: `first` / `last` seen (ms), maintained with `ZADD LT` / `ZADD GT`.
+ * - `…:l` LIST: timeline JSON, newest first, `LTRIM`med to `MAX_TIMELINE_ENTRIES`.
+ *
+ * Every key gets an absolute `PEXPIREAT` of bucket end + 65 min, so nothing slides.
+ * Keys from the pre-window format (`ip_profile:{org}:{ip}`, `…:layers`, …) are never read and
+ * expire on their own within an hour of the last write by an old worker.
+ */
 export function buildIpProfileKey(organizationId: string, ip: string): string {
   return `ip_profile:${organizationId}:${ip}`;
 }
 
-function getProfileKeys(organizationId: string, ip: string) {
-  const base = buildIpProfileKey(organizationId, ip);
-  return {
-    base,
-    layers: `${base}:layers`,
-    ports: `${base}:ports`,
-    paths: `${base}:paths`,
-    usernames: `${base}:usernames`,
-    hosts: `${base}:hosts`,
-    timeline: `${base}:timeline`,
-  };
+function bucketKeys(organizationId: string, ip: string, startMs: number) {
+  const prefix = `${buildIpProfileKey(organizationId, ip)}:w:${startMs}`;
+  return { counters: `${prefix}:c`, seen: `${prefix}:t`, timeline: `${prefix}:l` };
 }
 
-function formatSummary(event: NormalizedEventFields): string {
-  if (event.rawMessage && event.rawMessage.trim().length > 0) {
-    const trimmed = event.rawMessage.trim();
-    return trimmed.length > 240 ? `${trimmed.slice(0, 237)}...` : trimmed;
+const COUNTER_FIELDS: ReadonlyArray<readonly [keyof IpProfileCounters, string]> = [
+  ["firewallBlocks", "firewall_blocks"],
+  ["http4xx", "http_4xx"],
+  ["http5xx", "http_5xx"],
+  ["authFailures", "auth_failures"],
+  ["authSuccesses", "auth_successes"],
+  ["appErrors", "app_errors"],
+];
+
+/** Redis commands that apply one delta (see `mergeIpProfileBucket` for the pure mirror). */
+function queueBucketWrite(
+  tx: ChainableCommander,
+  organizationId: string,
+  ip: string,
+  delta: IpProfileBucket,
+): void {
+  const keys = bucketKeys(organizationId, ip, delta.startMs);
+  const expiresAt = bucketExpiresAtMs(delta.startMs);
+
+  tx.hincrby(keys.counters, "total_events", delta.totalEvents);
+  for (const [name, field] of COUNTER_FIELDS) {
+    if (delta.counters[name] > 0) {
+      tx.hincrby(keys.counters, field, delta.counters[name]);
+    }
   }
-
-  const parts = [
-    event.serviceName ?? event.sourceLayer,
-    event.action,
-    event.httpMethod && event.endpoint ? `${event.httpMethod} ${event.endpoint}` : event.endpoint,
-    event.statusCode !== null && event.statusCode !== undefined ? String(event.statusCode) : null,
-    event.outcome,
-  ].filter((part): part is string => Boolean(part));
-
-  return parts.length > 0 ? parts.join(" ") : event.sourceLayer;
-}
-
-function isFirewallBlock(event: NormalizedEventFields): boolean {
-  if (event.sourceLayer !== "firewall") {
-    return false;
+  const members: string[] = [
+    ...delta.layers.map((value) => `layer:${value}`),
+    ...delta.ports.map((value) => `port:${value}`),
+    ...delta.paths.map((value) => `path:${value}`),
+    ...delta.usernames.map((value) => `user:${value}`),
+    ...delta.hosts.map((value) => `host:${value}`),
+  ];
+  if (members.length > 0) {
+    tx.hset(keys.counters, Object.fromEntries(members.map((member) => [member, "1"])));
   }
-  const action = event.action?.toLowerCase() ?? "";
-  return (
-    event.outcome === "denied" ||
-    action.includes("block") ||
-    action.includes("deny") ||
-    action.includes("drop")
-  );
-}
+  tx.pexpireat(keys.counters, expiresAt);
 
-const SSHD_PAM_RE = /\bpam_[\w-]+\(sshd:/;
+  tx.zadd(keys.seen, "LT", delta.firstSeenMs, "first");
+  tx.zadd(keys.seen, "GT", delta.lastSeenMs, "last");
+  tx.pexpireat(keys.seen, expiresAt);
 
-function isSshdPamEvent(event: NormalizedEventFields): boolean {
-  return event.serviceName === "sshd" || SSHD_PAM_RE.test(event.rawMessage ?? "");
-}
-
-export function isAuthFailure(event: NormalizedEventFields): boolean {
-  if (event.outcome !== "failure") {
-    return false;
+  if (delta.timeline.length > 0) {
+    tx.lpush(keys.timeline, ...delta.timeline.map((entry) => JSON.stringify(entry)));
+    tx.ltrim(keys.timeline, 0, MAX_TIMELINE_ENTRIES - 1);
+    tx.pexpireat(keys.timeline, expiresAt);
   }
-  if (event.sourceLayer === "linux_auth") {
-    // One mistyped SSH password also logs a PAM `authentication failure` and a
-    // preauth disconnect; count only the sshd `Failed …`/`Invalid user` lines.
-    if (event.action === "ssh_disconnect") {
-      return false;
-    }
-    if (event.action === "pam_auth") {
-      return !isSshdPamEvent(event);
-    }
-    return true;
+}
+
+const READS_PER_BUCKET = 3;
+
+function queueWindowRead(
+  tx: ChainableCommander,
+  organizationId: string,
+  ip: string,
+  nowMs: number,
+): number[] {
+  const starts = windowBucketStarts(nowMs);
+  for (const startMs of starts) {
+    const keys = bucketKeys(organizationId, ip, startMs);
+    tx.hgetall(keys.counters);
+    tx.zrange(keys.seen, 0, -1, "WITHSCORES");
+    tx.lrange(keys.timeline, 0, MAX_TIMELINE_ENTRIES - 1);
   }
-  const action = event.action?.toLowerCase() ?? "";
-  return action.includes("auth") || action.includes("login");
+  return starts;
 }
 
-export function isAuthSuccess(event: NormalizedEventFields): boolean {
-  if (event.outcome !== "success") {
-    return false;
-  }
-  const action = event.action?.toLowerCase() ?? "";
-  return action === "win_logon" || action.includes("login");
-}
-
-function isAppError(event: NormalizedEventFields): boolean {
-  if (event.sourceLayer !== "custom_app") {
-    return false;
-  }
-  return (
-    event.outcome === "failure" ||
-    event.severityInitial === "high" ||
-    event.severityInitial === "critical"
-  );
-}
-
-function buildBatchDelta(hostId: string, events: readonly NormalizedEventFields[]): BatchIpDelta {
-  let firstTs = Number.POSITIVE_INFINITY;
-  let lastTs = Number.NEGATIVE_INFINITY;
-  let firewallBlocks = 0;
-  let http4xx = 0;
-  let http5xx = 0;
-  let authFailures = 0;
-  let authSuccesses = 0;
-  let appErrors = 0;
-
-  const layers = new Set<LogSourceLayer>();
-  const ports = new Set<string>();
-  const paths = new Set<string>();
-  const usernames = new Set<string>();
-  const timeline: TimelineDigestEntry[] = [];
-
-  for (const event of events) {
-    const tsMs = event.timestamp.getTime();
-    if (tsMs < firstTs) {
-      firstTs = tsMs;
-    }
-    if (tsMs > lastTs) {
-      lastTs = tsMs;
-    }
-
-    layers.add(event.sourceLayer);
-
-    if (isFirewallBlock(event)) {
-      firewallBlocks += 1;
-    }
-    if (event.statusCode !== null && event.statusCode !== undefined) {
-      if (event.statusCode >= 400 && event.statusCode < 500) {
-        http4xx += 1;
-      } else if (event.statusCode >= 500 && event.statusCode < 600) {
-        http5xx += 1;
-      }
-    }
-    if (isAuthFailure(event)) {
-      authFailures += 1;
-    }
-    if (isAuthSuccess(event)) {
-      authSuccesses += 1;
-    }
-    if (isAppError(event)) {
-      appErrors += 1;
-    }
-
-    if (event.dstPort !== null && event.dstPort !== undefined && ports.size < MAX_TRACKED_PORTS) {
-      ports.add(String(event.dstPort));
-    }
-    if (event.endpoint && paths.size < MAX_TRACKED_PATHS) {
-      paths.add(event.endpoint.slice(0, 200));
-    }
-    if (event.username && usernames.size < MAX_TRACKED_USERNAMES) {
-      usernames.add(event.username.slice(0, 120));
-    }
-
-    timeline.push({
-      timestamp: event.timestamp.toISOString(),
-      layer: event.sourceLayer,
-      serviceName: event.serviceName ?? null,
-      action: event.action ?? null,
-      outcome: event.outcome ?? null,
-      statusCode: event.statusCode ?? null,
-      dstPort: event.dstPort ?? null,
-      endpoint: event.endpoint ?? null,
-      summary: formatSummary(event),
-    });
-  }
-
-  // Sort chronologically ascending so LPUSH leaves the newest entries at index 0.
-  timeline.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-  const boundedTimeline = timeline.slice(-MAX_TIMELINE_ENTRIES);
-
-  const nowIso = new Date().toISOString();
-  const firstSeenAt = Number.isFinite(firstTs) ? new Date(firstTs).toISOString() : nowIso;
-  const lastSeenAt = Number.isFinite(lastTs) ? new Date(lastTs).toISOString() : nowIso;
-
-  return {
-    firstSeenAt,
-    lastSeenAt,
-    totalEvents: events.length,
-    counters: {
-      firewallBlocks,
-      http4xx,
-      http5xx,
-      authFailures,
-      authSuccesses,
-      appErrors,
-    },
-    layers: LAYER_ORDER.filter((layer) => layers.has(layer)),
-    ports: [...ports],
-    paths: [...paths],
-    usernames: [...usernames],
-    hosts: [hostId],
-    timeline: boundedTimeline,
-  };
-}
-
-function buildFallbackProfile(organizationId: string, ip: string, delta: BatchIpDelta): IpProfile {
-  return {
-    organizationId,
-    ip,
-    firstSeenAt: delta.firstSeenAt,
-    lastSeenAt: delta.lastSeenAt,
-    totalEvents: delta.totalEvents,
-    counters: delta.counters,
-    layersTouched: delta.layers,
-    targetedPorts: delta.ports
-      .map((value) => Number.parseInt(value, 10))
-      .filter((port) => Number.isInteger(port))
-      .sort((a, b) => a - b)
-      .slice(0, MAX_TRACKED_PORTS),
-    targetedPaths: [...delta.paths].sort().slice(0, MAX_TRACKED_PATHS),
-    targetedUsernames: [...delta.usernames].sort().slice(0, MAX_TRACKED_USERNAMES),
-    targetedHosts: [...delta.hosts].slice(0, MAX_TRACKED_HOSTS),
-    timeline: [...delta.timeline].reverse(),
-  };
-}
-
-function parseIntOrZero(value: string | undefined): number {
+function parseCount(value: string | undefined): number {
   if (!value) {
     return 0;
   }
@@ -247,22 +124,15 @@ function parseIntOrZero(value: string | undefined): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
-function parseTimelineEntries(rawEntries: unknown): TimelineDigestEntry[] {
-  if (!Array.isArray(rawEntries)) {
-    return [];
-  }
-
+function parseTimelineEntries(rawEntries: readonly string[]): TimelineDigestEntry[] {
   const parsed: TimelineDigestEntry[] = [];
   for (const item of rawEntries) {
-    if (typeof item !== "string") {
-      continue;
-    }
     try {
       const value = JSON.parse(item) as Partial<TimelineDigestEntry>;
       if (
         typeof value.timestamp === "string" &&
         typeof value.layer === "string" &&
-        VALID_LAYERS.has(value.layer) &&
+        isLogSourceLayer(value.layer) &&
         typeof value.summary === "string"
       ) {
         parsed.push({
@@ -281,57 +151,112 @@ function parseTimelineEntries(rawEntries: unknown): TimelineDigestEntry[] {
       // Ignore malformed cached timeline entries.
     }
   }
-  return parsed.slice(0, MAX_TIMELINE_ENTRIES);
+  return parsed;
 }
 
-function parseProfileFromRedisValues(
-  organizationId: string,
-  ip: string,
+function parseBucket(
+  startMs: number,
   hash: Record<string, string>,
-  layers: string[],
-  ports: string[],
-  paths: string[],
-  usernames: string[],
-  hosts: string[],
-  timelineRaw: string[],
-): IpProfile | null {
-  const totalEvents = parseIntOrZero(hash.total_events);
-  if (totalEvents === 0 && Object.keys(hash).length === 0) {
+  seen: readonly string[],
+  timeline: readonly string[],
+): IpProfileBucket | null {
+  const totalEvents = parseCount(hash.total_events);
+  if (totalEvents === 0) {
     return null;
   }
 
-  const nowIso = new Date().toISOString();
-  const layerSet = new Set<LogSourceLayer>(
-    layers.filter((layer): layer is LogSourceLayer => VALID_LAYERS.has(layer as LogSourceLayer)),
-  );
+  const counters = { ...EMPTY_COUNTERS };
+  for (const [name, field] of COUNTER_FIELDS) {
+    counters[name] = parseCount(hash[field]);
+  }
+
+  const layers: IpProfileBucket["layers"][number][] = [];
+  const ports: number[] = [];
+  const paths: string[] = [];
+  const usernames: string[] = [];
+  const hosts: string[] = [];
+  for (const field of Object.keys(hash)) {
+    const separator = field.indexOf(":");
+    if (separator < 0) {
+      continue;
+    }
+    const kind = field.slice(0, separator);
+    const value = field.slice(separator + 1);
+    if (kind === "layer" && isLogSourceLayer(value)) {
+      layers.push(value);
+    } else if (kind === "port") {
+      const port = Number.parseInt(value, 10);
+      if (Number.isInteger(port) && port >= 0 && port <= 65_535) {
+        ports.push(port);
+      }
+    } else if (kind === "path") {
+      paths.push(value);
+    } else if (kind === "user") {
+      usernames.push(value);
+    } else if (kind === "host") {
+      hosts.push(value);
+    }
+  }
+
+  // ZRANGE … WITHSCORES returns [member, score, member, score, …].
+  let firstSeenMs = startMs;
+  let lastSeenMs = startMs;
+  for (let index = 0; index + 1 < seen.length; index += 2) {
+    const score = Number(seen[index + 1]);
+    if (!Number.isFinite(score)) {
+      continue;
+    }
+    if (seen[index] === "first") {
+      firstSeenMs = score;
+    } else if (seen[index] === "last") {
+      lastSeenMs = score;
+    }
+  }
 
   return {
-    organizationId,
-    ip,
-    firstSeenAt: hash.first_seen_at || nowIso,
-    lastSeenAt: hash.last_seen_at || nowIso,
+    startMs,
+    firstSeenMs,
+    lastSeenMs,
     totalEvents,
-    counters: {
-      firewallBlocks: parseIntOrZero(hash.firewall_blocks),
-      http4xx: parseIntOrZero(hash.http_4xx),
-      http5xx: parseIntOrZero(hash.http_5xx),
-      authFailures: parseIntOrZero(hash.auth_failures),
-      authSuccesses: parseIntOrZero(hash.auth_successes),
-      appErrors: parseIntOrZero(hash.app_errors),
-    },
-    layersTouched: LAYER_ORDER.filter((layer) => layerSet.has(layer)),
-    targetedPorts: ports
-      .map((value) => Number.parseInt(value, 10))
-      .filter((port) => Number.isInteger(port) && port >= 0 && port <= 65_535)
-      .sort((a, b) => a - b)
-      .slice(0, MAX_TRACKED_PORTS),
-    targetedPaths: [...paths].sort().slice(0, MAX_TRACKED_PATHS),
-    targetedUsernames: [...usernames].sort().slice(0, MAX_TRACKED_USERNAMES),
-    targetedHosts: [...hosts].sort().slice(0, MAX_TRACKED_HOSTS),
-    timeline: parseTimelineEntries(timelineRaw),
+    counters,
+    layers,
+    ports,
+    paths,
+    usernames,
+    hosts,
+    timeline: parseTimelineEntries(timeline),
   };
 }
 
+/** Parse the tail of a MULTI result produced by `queueWindowRead`, or null on any error. */
+function parseWindowRead(
+  results: Array<[Error | null, unknown]>,
+  starts: readonly number[],
+): IpProfileBucket[] | null {
+  const tail = results.slice(-starts.length * READS_PER_BUCKET);
+  if (tail.length !== starts.length * READS_PER_BUCKET || tail.some(([error]) => error)) {
+    return null;
+  }
+  const buckets: IpProfileBucket[] = [];
+  starts.forEach((startMs, index) => {
+    const offset = index * READS_PER_BUCKET;
+    const bucket = parseBucket(
+      startMs,
+      (tail[offset]?.[1] as Record<string, string> | null) ?? {},
+      (tail[offset + 1]?.[1] as string[] | null) ?? [],
+      (tail[offset + 2]?.[1] as string[] | null) ?? [],
+    );
+    if (bucket) {
+      buckets.push(bucket);
+    }
+  });
+  return buckets;
+}
+
+/**
+ * Sliding 60-minute per-IP profiles in Redis. Aggregation lives in `ip-profile-window.ts`;
+ * this service only stores and loads buckets.
+ */
 @Injectable()
 export class IpProfileService {
   private readonly logger = new Logger(IpProfileService.name);
@@ -342,76 +267,34 @@ export class IpProfileService {
     organizationId: string,
     hostId: string,
     events: readonly NormalizedEventFields[],
+    nowMs: number = Date.now(),
   ): Promise<Map<string, IpProfile>> {
-    const eventsByIp = new Map<string, NormalizedEventFields[]>();
-    for (const event of events) {
-      if (!event.srcIp) {
-        continue;
-      }
-      const list = eventsByIp.get(event.srcIp);
-      if (list) {
-        list.push(event);
-      } else {
-        eventsByIp.set(event.srcIp, [event]);
-      }
-    }
-
     const profiles = new Map<string, IpProfile>();
-    for (const [ip, ipEvents] of eventsByIp) {
-      const profile = await this.updateIpProfile(organizationId, hostId, ip, ipEvents);
-      profiles.set(ip, profile);
+    for (const [ip, ipEvents] of groupEventsByIp(events)) {
+      const profile = await this.updateIpProfile(organizationId, hostId, ip, ipEvents, nowMs);
+      if (profile) {
+        profiles.set(ip, profile);
+      }
     }
-
     return profiles;
   }
 
-  async getProfile(organizationId: string, ip: string): Promise<IpProfile | null> {
+  async getProfile(
+    organizationId: string,
+    ip: string,
+    nowMs: number = Date.now(),
+  ): Promise<IpProfile | null> {
     const client = this.redis.getClient();
     if (!client) {
       return null;
     }
 
-    const keys = getProfileKeys(organizationId, ip);
     try {
-      const results = await client
-        .multi()
-        .hgetall(keys.base)
-        .smembers(keys.layers)
-        .smembers(keys.ports)
-        .smembers(keys.paths)
-        .smembers(keys.usernames)
-        .smembers(keys.hosts)
-        .lrange(keys.timeline, 0, MAX_TIMELINE_ENTRIES - 1)
-        .exec();
-
-      if (!results || results.length < 7) {
-        return null;
-      }
-
-      const [hashRes, layersRes, portsRes, pathsRes, usernamesRes, hostsRes, timelineRes] = results;
-      if (
-        hashRes?.[0] ||
-        layersRes?.[0] ||
-        portsRes?.[0] ||
-        pathsRes?.[0] ||
-        usernamesRes?.[0] ||
-        hostsRes?.[0] ||
-        timelineRes?.[0]
-      ) {
-        return null;
-      }
-
-      return parseProfileFromRedisValues(
-        organizationId,
-        ip,
-        (hashRes?.[1] as Record<string, string> | null) ?? {},
-        (layersRes?.[1] as string[] | null) ?? [],
-        (portsRes?.[1] as string[] | null) ?? [],
-        (pathsRes?.[1] as string[] | null) ?? [],
-        (usernamesRes?.[1] as string[] | null) ?? [],
-        (hostsRes?.[1] as string[] | null) ?? [],
-        (timelineRes?.[1] as string[] | null) ?? [],
-      );
+      const tx = client.multi();
+      const starts = queueWindowRead(tx, organizationId, ip, nowMs);
+      const results = await tx.exec();
+      const buckets = results ? parseWindowRead(results, starts) : null;
+      return buckets ? buildIpProfileFromBuckets(organizationId, ip, buckets, nowMs) : null;
     } catch (error) {
       this.logger.warn(
         `Failed to read Redis IP profile for ${ip}: ${error instanceof Error ? error.message : String(error)}`,
@@ -438,7 +321,7 @@ export class IpProfileService {
         }
       } while (cursor !== "0");
     } catch (error) {
-      // Non-fatal: IP profiles expire naturally within 1h.
+      // Non-fatal: IP profile buckets expire on their own within ~70 minutes.
       this.logger.warn(
         `Failed to clear Redis IP profiles for org ${organizationId}: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -452,110 +335,31 @@ export class IpProfileService {
     hostId: string,
     ip: string,
     events: readonly NormalizedEventFields[],
-  ): Promise<IpProfile> {
-    const delta = buildBatchDelta(hostId, events);
+    nowMs: number,
+  ): Promise<IpProfile | null> {
     const client = this.redis.getClient();
     if (!client) {
-      return buildFallbackProfile(organizationId, ip, delta);
+      return buildBatchOnlyIpProfile(organizationId, ip, hostId, events, nowMs);
     }
 
-    const keys = getProfileKeys(organizationId, ip);
     try {
+      // Apply the deltas and read back the post-update window in one MULTI/EXEC round trip.
       const tx = client.multi();
-      tx.hsetnx(keys.base, "first_seen_at", delta.firstSeenAt);
-      tx.hset(keys.base, "last_seen_at", delta.lastSeenAt);
-      tx.hincrby(keys.base, "total_events", delta.totalEvents);
-      if (delta.counters.firewallBlocks > 0) {
-        tx.hincrby(keys.base, "firewall_blocks", delta.counters.firewallBlocks);
+      for (const delta of buildIpProfileBucketDeltas(hostId, events, nowMs)) {
+        queueBucketWrite(tx, organizationId, ip, delta);
       }
-      if (delta.counters.http4xx > 0) {
-        tx.hincrby(keys.base, "http_4xx", delta.counters.http4xx);
-      }
-      if (delta.counters.http5xx > 0) {
-        tx.hincrby(keys.base, "http_5xx", delta.counters.http5xx);
-      }
-      if (delta.counters.authFailures > 0) {
-        tx.hincrby(keys.base, "auth_failures", delta.counters.authFailures);
-      }
-      if (delta.counters.authSuccesses > 0) {
-        tx.hincrby(keys.base, "auth_successes", delta.counters.authSuccesses);
-      }
-      if (delta.counters.appErrors > 0) {
-        tx.hincrby(keys.base, "app_errors", delta.counters.appErrors);
-      }
-      tx.expire(keys.base, IP_PROFILE_TTL_SECONDS);
-
-      if (delta.layers.length > 0) {
-        tx.sadd(keys.layers, ...delta.layers);
-        tx.expire(keys.layers, IP_PROFILE_TTL_SECONDS);
-      }
-      if (delta.ports.length > 0) {
-        tx.sadd(keys.ports, ...delta.ports);
-        tx.expire(keys.ports, IP_PROFILE_TTL_SECONDS);
-      }
-      if (delta.paths.length > 0) {
-        tx.sadd(keys.paths, ...delta.paths);
-        tx.expire(keys.paths, IP_PROFILE_TTL_SECONDS);
-      }
-      if (delta.usernames.length > 0) {
-        tx.sadd(keys.usernames, ...delta.usernames);
-        tx.expire(keys.usernames, IP_PROFILE_TTL_SECONDS);
-      }
-      if (delta.hosts.length > 0) {
-        tx.sadd(keys.hosts, ...delta.hosts);
-        tx.expire(keys.hosts, IP_PROFILE_TTL_SECONDS);
-      }
-      if (delta.timeline.length > 0) {
-        tx.lpush(keys.timeline, ...delta.timeline.map((entry) => JSON.stringify(entry)));
-        tx.ltrim(keys.timeline, 0, MAX_TIMELINE_ENTRIES - 1);
-        tx.expire(keys.timeline, IP_PROFILE_TTL_SECONDS);
-      }
-
-      // Read back the exact post-update snapshot inside the same MULTI/EXEC transaction.
-      tx.hgetall(keys.base);
-      tx.smembers(keys.layers);
-      tx.smembers(keys.ports);
-      tx.smembers(keys.paths);
-      tx.smembers(keys.usernames);
-      tx.smembers(keys.hosts);
-      tx.lrange(keys.timeline, 0, MAX_TIMELINE_ENTRIES - 1);
-
+      const starts = queueWindowRead(tx, organizationId, ip, nowMs);
       const results = await tx.exec();
-      if (!results || results.length < 7) {
-        return buildFallbackProfile(organizationId, ip, delta);
+      const buckets = results ? parseWindowRead(results, starts) : null;
+      if (!buckets) {
+        return buildBatchOnlyIpProfile(organizationId, ip, hostId, events, nowMs);
       }
-
-      const tail = results.slice(-7);
-      const [hashRes, layersRes, portsRes, pathsRes, usernamesRes, hostsRes, timelineRes] = tail;
-      if (
-        hashRes?.[0] ||
-        layersRes?.[0] ||
-        portsRes?.[0] ||
-        pathsRes?.[0] ||
-        usernamesRes?.[0] ||
-        hostsRes?.[0] ||
-        timelineRes?.[0]
-      ) {
-        return buildFallbackProfile(organizationId, ip, delta);
-      }
-
-      const profile = parseProfileFromRedisValues(
-        organizationId,
-        ip,
-        (hashRes?.[1] as Record<string, string> | null) ?? {},
-        (layersRes?.[1] as string[] | null) ?? [],
-        (portsRes?.[1] as string[] | null) ?? [],
-        (pathsRes?.[1] as string[] | null) ?? [],
-        (usernamesRes?.[1] as string[] | null) ?? [],
-        (hostsRes?.[1] as string[] | null) ?? [],
-        (timelineRes?.[1] as string[] | null) ?? [],
-      );
-      return profile ?? buildFallbackProfile(organizationId, ip, delta);
+      return resolveRecordedIpProfile(organizationId, ip, hostId, events, buckets, nowMs);
     } catch (error) {
       this.logger.warn(
         `Redis IP profile update failed for ${ip}, falling back to in-batch profile: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return buildFallbackProfile(organizationId, ip, delta);
+      return buildBatchOnlyIpProfile(organizationId, ip, hostId, events, nowMs);
     }
   }
 }
