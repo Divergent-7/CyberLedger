@@ -1,0 +1,140 @@
+# Lab attack runner
+
+Runs the five lab attack types against the team's own victim VM
+(`192.168.56.102`) for the CyberLedger training-lab recording. Each finished
+session appends one row to `notes.csv` using the attacker VM's local clock.
+
+The target address is fixed in `attack_runner.py`. It is never read from
+arguments, environment variables or the config file. Before every session the
+runner refuses to run unless:
+
+1. this machine has an IPv4 address in `192.168.56.0/24`;
+2. `ip route get 192.168.56.102` leaves through that host-only interface
+   without a gateway and not through the default-route interface;
+3. `192.168.56.102` answers on TCP 22 or 80 over that lab address.
+
+Only run this on the attacker VM (`192.168.56.101`) inside the isolated lab
+network.
+
+## Install (Kali attacker VM)
+
+Python 3.10+ is enough; no pip packages are needed for the runner itself.
+
+```bash
+sudo apt update
+sudo apt install -y python3 nmap hydra sqlmap gobuster dirb wordlists
+# Kali ships rockyou gzipped; the runner expects the plain file:
+sudo gunzip -k /usr/share/wordlists/rockyou.txt.gz 2>/dev/null || true
+```
+
+If `gobuster` is not installed, `nikto` is used instead
+(`sudo apt install -y nikto`). Default wordlists:
+
+- SSH: `/usr/share/wordlists/rockyou.txt`
+- web scan: `/usr/share/wordlists/dirb/common.txt`
+
+The runner fails early with a clear message if a tool or wordlist is missing.
+
+## Configure
+
+```bash
+cd tools/lab
+cp config.example.json config.json
+nano config.json
+```
+
+Set at least:
+
+- `end_time`: when the run must stop (VM local time, e.g.
+  `"2026-12-23 18:00"`). Use `null` to run until Ctrl+C.
+- `dvwa.base_path` (the real DVWA path, e.g. `/DVWA`), `dvwa.username`,
+  `dvwa.password`.
+- `ssh.usernames`, `ssh.valid_password` (the known `testuser` lab password),
+  `ssh.wordlist`.
+- `web.gobuster_wordlist`.
+- `output.*` paths if you want them somewhere else; relative paths resolve
+  against `config.json`'s folder.
+
+Wrong hosts (`target`, `host`, etc.) are rejected. `dvwa.base_path` is only a
+path; it cannot contain a hostname or query string.
+
+## Run
+
+Check the plan first (prints every scheduled start, label and command, runs
+nothing, writes nothing):
+
+```bash
+python3 attack_runner.py --config config.json --dry-run
+```
+
+Practice one session now (still runs the safety checks and writes the row):
+
+```bash
+python3 attack_runner.py --config config.json --once port_scan
+```
+
+Start the 3-day run:
+
+```bash
+nohup python3 attack_runner.py --config config.json \
+  >> runner.out 2>&1 &
+echo $! > runner.pid
+```
+
+Or run it in a terminal so Ctrl+C stops it cleanly. On Ctrl+C/SIGTERM the
+runner kills the current tool, still appends that session's `notes.csv` row
+marked `stopped early`, then exits.
+
+## Schedule rules
+
+- Every label (`port_scan`, `brute_force`, `slow_brute_force`, `sql_injection`,
+  `web_scan`) runs twice per calendar day in the VM's local timezone.
+- At least 65 minutes between the end of one session and the start of the
+  next; gaps and label order are random, and speeds/wordlist sizes vary.
+- `slow_brute_force` is hydra `-t 1 -W 60` with 30 passwords (about 30
+  minutes).
+- Some `brute_force` runs append the configured known password at the end of
+  the password list so the run ends with a success (`notes` says
+  `password found: <user>`).
+
+## Stop, resume and check
+
+Stop:
+
+```bash
+kill "$(cat runner.pid)"     # sends SIGTERM; same clean shutdown as Ctrl+C
+```
+
+Check progress:
+
+```bash
+python3 - <<'PY'
+import json
+state = json.load(open("state.json"))
+for day, counts in sorted(state["days"].items()):
+    print(day, counts)
+print("last end:", state.get("last_end"), "sessions:", state.get("sessions_recorded"))
+PY
+tail -n 20 notes.csv
+tail -n 5 sessions.jsonl
+```
+
+Resume after a stop or reboot: run the exact same start command again. State
+in `state.json` keeps the per-day counts, the last end time (so the 65-minute
+gap still holds) and the session counter. Do not delete `state.json` during
+the 3-day recording.
+
+## Outputs
+
+- `notes.csv`: columns exactly
+  `start,end,from_ip,label,tool_and_command,notes`; times are
+  `YYYY-MM-DD HH:MM` local. A row is appended only after the session ends,
+  then flushed and fsynced.
+- `sessions.jsonl`: one JSON object per session with full argv, exact
+  start/end times to the second, exit code, status, notes and log path.
+- `state.json`: resume state.
+- `session_logs/<timestamp>-<label>/`: each tool's raw output and any
+  generated password list (audit only).
+
+If the safety guard fails, nothing is run and the exit code is non-zero; fix
+the host-only network or start the victim VM and try again.
