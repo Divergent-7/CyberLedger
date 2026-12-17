@@ -18,6 +18,7 @@ function makeProfile(overrides: Partial<IpProfile> = {}): IpProfile {
       http4xx: 0,
       http5xx: 0,
       authFailures: 0,
+      authSuccesses: 0,
       appErrors: 0,
     },
     layersTouched: ["nginx"],
@@ -35,7 +36,14 @@ describe("scoreProfileHeuristic", () => {
     const assessment = scoreProfileHeuristic(
       makeProfile({
         totalEvents: 2,
-        counters: { firewallBlocks: 0, http4xx: 1, http5xx: 0, authFailures: 0, appErrors: 0 },
+        counters: {
+          firewallBlocks: 0,
+          http4xx: 1,
+          http5xx: 0,
+          authFailures: 0,
+          authSuccesses: 0,
+          appErrors: 0,
+        },
         targetedPaths: ["/api/status"],
       }),
     );
@@ -54,6 +62,7 @@ describe("scoreProfileHeuristic", () => {
           http4xx: 6,
           http5xx: 0,
           authFailures: 6,
+          authSuccesses: 0,
           appErrors: 0,
         },
         layersTouched: ["firewall", "nginx", "linux_auth"],
@@ -164,7 +173,14 @@ describe.serial("AiTriageService", () => {
 
     const attackProfile = makeProfile({
       totalEvents: 12,
-      counters: { firewallBlocks: 0, http4xx: 0, http5xx: 0, authFailures: 6, appErrors: 0 },
+      counters: {
+        firewallBlocks: 0,
+        http4xx: 0,
+        http5xx: 0,
+        authFailures: 6,
+        authSuccesses: 0,
+        appErrors: 0,
+      },
       layersTouched: ["linux_auth"],
       targetedUsernames: ["root", "admin"],
     });
@@ -193,6 +209,20 @@ describe.serial("AiTriageService", () => {
         Promise.reject(new Error("network timeout"))) as unknown as typeof fetch;
       const fromTimeout = await service.analyzeIp(ORG_ID, "203.0.113.45", attackProfile, []);
       expect(fromTimeout.analysisSource).toBe("heuristic_fallback");
+
+      globalThis.fetch = (() =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              risk_score: 70,
+              title: "RAG-only narrative",
+              analysis_source: "ai_stage2_rag",
+            }),
+            { status: 200 },
+          ),
+        )) as unknown as typeof fetch;
+      const fromRagOnly = await service.analyzeIp(ORG_ID, "203.0.113.45", attackProfile, []);
+      expect(fromRagOnly.analysisSource).toBe("ai_stage2_rag");
     } finally {
       globalThis.fetch = prevFetch;
       if (prevUrl === undefined) {

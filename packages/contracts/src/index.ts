@@ -84,6 +84,19 @@ export type IncidentStatus = z.infer<typeof IncidentStatusSchema>;
 export const IncidentSeveritySchema = z.enum(["low", "medium", "high", "critical"]);
 export type IncidentSeverity = z.infer<typeof IncidentSeveritySchema>;
 
+/**
+ * Which scorer produced an incident's current title/storyline/remediation.
+ * `ai_stage2` means an LLM wrote the narrative; `ai_stage2_rag` means stage 2 ran but
+ * fell back to the MITRE RAG template (LLM not configured or the call failed).
+ */
+export const IncidentAnalysisSourceSchema = z.enum([
+  "heuristic_fallback",
+  "ai_stage1",
+  "ai_stage2_rag",
+  "ai_stage2",
+]);
+export type IncidentAnalysisSource = z.infer<typeof IncidentAnalysisSourceSchema>;
+
 export const HostStatusSchema = z.enum(["online", "offline"]);
 export type HostStatus = z.infer<typeof HostStatusSchema>;
 
@@ -273,6 +286,8 @@ export interface ApiIncident {
   title: string;
   aiStoryline: string | null;
   remediationSteps: string[];
+  /** Null for incidents created before the source was recorded. */
+  analysisSource: IncidentAnalysisSource | null;
   timelineDigest: TimelineDigestEntry[];
   eventCount: number;
   firstSeenAt: string;
@@ -294,6 +309,7 @@ export interface ApiIpProfile {
     http4xx: number;
     http5xx: number;
     authFailures: number;
+    authSuccesses: number;
     appErrors: number;
   };
   layersTouched: LogSourceLayer[];

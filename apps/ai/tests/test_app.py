@@ -68,7 +68,7 @@ def test_analyze_enforces_bearer_token_when_configured() -> None:
     )
     assert ok.status_code == 200
     body = ok.json()
-    assert body["analysis_source"] == "ai_stage2"
+    assert body["analysis_source"] == "ai_stage2_rag"
     assert body["risk_score"] >= 75
     assert "T1110" in body["mitre_techniques"]
 
@@ -94,7 +94,7 @@ def test_analyze_returns_stage1_below_threshold_and_stage2_at_or_above() -> None
     )
     assert stage2_resp.status_code == 200
     s2 = stage2_resp.json()
-    assert s2["analysis_source"] == "ai_stage2"
+    assert s2["analysis_source"] == "ai_stage2_rag"
     assert s2["risk_score"] >= 75
     assert s2["ai_storyline"] is not None
     assert len(s2["mitre_tactics"]) >= 1

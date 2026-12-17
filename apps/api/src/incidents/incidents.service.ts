@@ -65,6 +65,29 @@ function higherSeverity(a: IncidentSeverity, b: IncidentSeverity): IncidentSever
   return SEVERITY_RANK[a] >= SEVERITY_RANK[b] ? a : b;
 }
 
+/**
+ * Decides whether a new assessment's title/storyline/remediation replaces the incident's
+ * current narrative. `analysis_source` follows the narrative, so it always names the
+ * scorer that wrote what the analyst sees.
+ *
+ * An LLM-written narrative (`ai_stage2`) is only displaced by another LLM narrative or by a
+ * template narrative that reports a strictly higher risk score.
+ */
+export function shouldReplaceIncidentNarrative(
+  existing: Pick<IncidentRow, "aiStoryline" | "analysisSource" | "riskScore">,
+  assessment: Pick<ThreatAssessment, "analysisSource" | "riskScore">,
+): boolean {
+  if (!existing.aiStoryline || assessment.analysisSource === "ai_stage2") {
+    return true;
+  }
+  if (existing.analysisSource === "ai_stage2") {
+    return assessment.riskScore > existing.riskScore;
+  }
+  return (
+    assessment.analysisSource !== "heuristic_fallback" || assessment.riskScore >= existing.riskScore
+  );
+}
+
 function parseIsoOrNow(raw: string): Date {
   const parsed = new Date(raw);
   return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
@@ -107,10 +130,7 @@ export class IncidentsService {
         higherSeverity(existing.severity, input.assessment.severity),
         severityFromRiskScore(mergedRiskScore),
       );
-      const shouldReplaceNarrative =
-        input.assessment.analysisSource !== "heuristic_fallback" ||
-        input.assessment.riskScore >= existing.riskScore ||
-        !existing.aiStoryline;
+      const shouldReplaceNarrative = shouldReplaceIncidentNarrative(existing, input.assessment);
 
       const [updated] = await this.database.db
         .update(incidents)
@@ -129,6 +149,9 @@ export class IncidentsService {
             shouldReplaceNarrative && input.assessment.remediationSteps.length > 0
               ? input.assessment.remediationSteps
               : existing.remediationSteps,
+          analysisSource: shouldReplaceNarrative
+            ? input.assessment.analysisSource
+            : existing.analysisSource,
           timelineDigest:
             input.profile.timeline.length > 0 ? input.profile.timeline : existing.timelineDigest,
           eventCount: sql`${incidents.eventCount} + ${input.batchEventCount}`,
@@ -162,6 +185,7 @@ export class IncidentsService {
           title: input.assessment.title,
           aiStoryline: input.assessment.aiStoryline,
           remediationSteps: input.assessment.remediationSteps,
+          analysisSource: input.assessment.analysisSource,
           timelineDigest: input.profile.timeline,
           eventCount: input.batchEventCount,
           firstSeenAt,

@@ -5,6 +5,8 @@ export interface IpProfileCounters {
   readonly http4xx: number;
   readonly http5xx: number;
   readonly authFailures: number;
+  /** Successful logins (SSH `ssh_login`, Windows `win_logon`, app login/auth actions). */
+  readonly authSuccesses: number;
   readonly appErrors: number;
 }
 

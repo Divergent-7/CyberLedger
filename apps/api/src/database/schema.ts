@@ -79,6 +79,13 @@ export const incidentSeverityEnum = pgEnum("incident_severity", [
   "critical",
 ]);
 
+export const incidentAnalysisSourceEnum = pgEnum("incident_analysis_source", [
+  "heuristic_fallback",
+  "ai_stage1",
+  "ai_stage2_rag",
+  "ai_stage2",
+]);
+
 export const mitigationActionEnum = pgEnum("mitigation_action", ["block", "unblock"]);
 
 export const mitigationTriggerSourceEnum = pgEnum("mitigation_trigger_source", [
@@ -200,6 +207,7 @@ export const incidents = pgTable(
       .$type<string[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
+    analysisSource: incidentAnalysisSourceEnum("analysis_source"),
     timelineDigest: jsonb("timeline_digest")
       .$type<TimelineDigestEntry[]>()
       .notNull()
@@ -327,6 +335,7 @@ export type IncidentRow = typeof incidents.$inferSelect;
 export type NewIncidentRow = typeof incidents.$inferInsert;
 export type IncidentStatus = IncidentRow["status"];
 export type IncidentSeverity = IncidentRow["severity"];
+export type IncidentAnalysisSource = NonNullable<IncidentRow["analysisSource"]>;
 export type NormalizedLogRow = typeof normalizedLogs.$inferSelect;
 export type NewNormalizedLogRow = typeof normalizedLogs.$inferInsert;
 export type MitigationRow = typeof mitigations.$inferSelect;

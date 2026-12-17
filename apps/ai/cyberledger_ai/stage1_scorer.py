@@ -24,6 +24,11 @@ DOTFILE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A successful login after this many auth failures in the profile window implies compromise.
+COMPROMISE_AUTH_FAILURE_THRESHOLD = 5
+# Floor for a likely account compromise so it always lands in "critical" (>= 85).
+COMPROMISE_MIN_RISK_SCORE = 90
+
 DB_AND_ADMIN_PORTS = frozenset({22, 23, 3306, 5432, 6379, 27017, 3389, 5900, 9200})
 
 
@@ -249,6 +254,21 @@ def evaluate_stage1(
     elif layer_count == 2:
         score += 14
 
+    # 6. Successful login after repeated failures: the brute force likely worked.
+    likely_compromise = (
+        counters.authSuccesses > 0 and counters.authFailures >= COMPROMISE_AUTH_FAILURE_THRESHOLD
+    )
+    if likely_compromise:
+        score = max(score, COMPROMISE_MIN_RISK_SCORE)
+        signals.extend(["account_compromise", "auth_success_after_failures"])
+        explicit_techniques.insert(0, "T1078")
+        findings.insert(
+            0,
+            f"logged in successfully {counters.authSuccesses} time(s) after "
+            f"{counters.authFailures} authentication failures "
+            "(likely compromised account; escalated to critical)",
+        )
+
     risk_score = max(0, min(100, round(score)))
     severity = severity_from_risk_score(risk_score)
 
@@ -282,6 +302,7 @@ def evaluate_stage1(
         has_traversal=has_traversal,
         has_dotfile=has_dotfile,
         has_sudo_issue=has_sudo_issue,
+        likely_compromise=likely_compromise,
         auth_failures=counters.authFailures,
         firewall_blocks=counters.firewallBlocks,
         port_count=port_count,
@@ -314,10 +335,13 @@ def _build_title(
     has_traversal: bool,
     has_dotfile: bool,
     has_sudo_issue: bool,
+    likely_compromise: bool,
     auth_failures: int,
     firewall_blocks: int,
     port_count: int,
 ) -> str:
+    if likely_compromise:
+        return f"Likely account compromise: successful login after brute force from {attacker_ip}"
     if has_rce:
         return f"Remote command injection attempt from {attacker_ip}"
     if has_sqli and auth_failures >= 3:
