@@ -26,7 +26,7 @@ const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
   /\/xmlrpc\.php/i,
   /\.\.\//,
   /\/etc\/passwd/i,
-  /union\s+select/i,
+  /union\s+(?:all\s+)?select/i,
   /<script/i,
 ];
 
@@ -43,8 +43,44 @@ export function severityFromRiskScore(riskScore: number): IncidentSeverity {
   return "low";
 }
 
-function hasSensitiveWebProbe(paths: readonly string[]): boolean {
-  return paths.some((path) => SENSITIVE_PATH_PATTERNS.some((pattern) => pattern.test(path)));
+const PERCENT_ENCODED_RUN = /(?:%[0-9a-f]{2})+/gi;
+
+/**
+ * One `application/x-www-form-urlencoded` decode pass: `+` becomes a space, then each run of
+ * `%XX` escapes is decoded. A run that is not valid UTF-8 (or a stray `%`) is left as-is, so
+ * malformed input never throws and never hides the well-formed payload next to it.
+ */
+function decodeUrlOnce(value: string): string {
+  return value.replace(/\+/g, " ").replace(PERCENT_ENCODED_RUN, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+}
+
+/** The raw path plus its single- and double-decoded forms (deduplicated). */
+export function urlDecodedVariants(raw: string): string[] {
+  const variants = [raw];
+  let current = raw;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const decoded = decodeUrlOnce(current);
+    if (decoded === current) {
+      break;
+    }
+    variants.push(decoded);
+    current = decoded;
+  }
+  return variants;
+}
+
+export function hasSensitiveWebProbe(paths: readonly string[]): boolean {
+  return paths.some((path) =>
+    urlDecodedVariants(path).some((variant) =>
+      SENSITIVE_PATH_PATTERNS.some((pattern) => pattern.test(variant)),
+    ),
+  );
 }
 
 export function scoreProfileHeuristic(

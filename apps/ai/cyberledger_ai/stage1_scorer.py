@@ -10,7 +10,7 @@ from .mitre_kb import MITRE_BY_ID, MitreRagRetriever, MitreTechniqueEntry
 from .schemas import AnalyzeRequest, IncidentSeverity
 
 SQLI_RE = re.compile(
-    r"(\bunion\s+select\b|\bor\s+1\s*=\s*1\b|'\s*or\s*'|--\s*$|information_schema|sleep\(\d+\))",
+    r"(\bunion\s+(?:all\s+)?select\b|\bor\s+1\s*=\s*1\b|'\s*or\s*'|--\s*$|information_schema|sleep\(\d+\))",
     re.IGNORECASE,
 )
 RCE_RE = re.compile(

@@ -136,3 +136,18 @@ def test_stage1_url_decodes_single_and_double_encoded_attack_payloads() -> None:
     assert any("SQL injection" in f for f in res.findings)
     assert any("command injection" in f for f in res.findings)
     assert any("path traversal" in f for f in res.findings)
+
+
+def test_stage1_detects_sqlmap_encoded_paths_and_tolerates_malformed_escapes() -> None:
+    sqlmap_paths = [
+        "/vulnerabilities/sqli/?id=1%27%20UNION%20ALL%20SELECT%20NULL%2CNULL--%20-&Submit=Submit",
+        "/item.php?id=-4521+UNION+ALL+SELECT+NULL%2CNULL--+-",
+        "/item.php?id=1%2520UNION%2520SELECT%25201",
+        "/item.php?id=1%27%20UNION%20SELECT%201--%ZZ",
+    ]
+    for path in sqlmap_paths:
+        res = evaluate_stage1(_make_request(paths=[path]))
+        assert any("SQL injection" in f for f in res.findings), path
+
+    benign = evaluate_stage1(_make_request(paths=["/static/100%.png", "%", "/a?b=%E0%A4%A"]))
+    assert not any("SQL injection" in f for f in benign.findings)
