@@ -33,8 +33,10 @@ const NGINX_ERROR_RE = /^(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(\w+)\]\s
 const NGINX_ERROR_CLIENT_RE = /\bclient:\s*([^,\s]+)/;
 const NGINX_ERROR_REQUEST_RE = /\brequest:\s*"([A-Z]+)\s+([^\s"]+)/;
 
+// Optional "<timestamp> <host> " prefix: BSD (`Dec  7 14:02:11`) or RFC 3339
+// (`2026-12-07T14:02:11.886953+02:00`, written by rsyslog on Ubuntu 24.04+).
 const SYSLOG_TAG_RE =
-  /^(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+)?([a-zA-Z0-9_.-]+)(?:\[\d+\])?:\s*(.*)$/;
+  /^(?:(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s+\S+\s+)?([a-zA-Z0-9_.-]+)(?:\[\d+\])?:\s*(.*)$/;
 const SSH_FAILED_RE =
   /Failed\s+(?:password|publickey|keyboard-interactive\/\S+)\s+for\s+(invalid user\s+)?(\S+)\s+from\s+(\S+)\s+port\s+(\d+)/i;
 const SSH_ACCEPTED_RE =
