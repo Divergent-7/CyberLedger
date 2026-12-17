@@ -329,6 +329,62 @@ describe("4-layer log normalizer", () => {
     expect(sudoExec.severityInitial).toBe("medium");
   });
 
+  it("parses syslog lines with BSD and RFC 3339 timestamp prefixes", () => {
+    const auth = (message: string) =>
+      normalizeEvent(
+        { sourceLayer: "linux_auth", serviceName: null, timestamp: null, message, rawData: null },
+        FALLBACK_TS,
+      );
+
+    const bsdSudo = auth(
+      "Dec  7 14:02:11 victim sudo: testuser : TTY=pts/0 ; PWD=/home/testuser ; USER=root ; COMMAND=/bin/ls",
+    );
+    expect(bsdSudo.serviceName).toBe("sudo");
+    expect(bsdSudo.username).toBe("testuser");
+    expect(bsdSudo.action).toBe("sudo_exec");
+
+    const isoSudo = auth(
+      "2026-12-07T14:02:11.886953+02:00 victim sudo: testuser : TTY=pts/0 ; PWD=/home/testuser ; USER=root ; COMMAND=/bin/ls",
+    );
+    expect(isoSudo.serviceName).toBe("sudo");
+    expect(isoSudo.username).toBe("testuser");
+    expect(isoSudo.action).toBe("sudo_exec");
+    expect(isoSudo.severityInitial).toBe("medium");
+
+    const isoSshFailed = auth(
+      "2026-12-07T14:03:00.123456-05:00 victim sshd[4321]: Failed password for root from 203.0.113.45 port 55122 ssh2",
+    );
+    expect(isoSshFailed.serviceName).toBe("sshd");
+    expect(isoSshFailed.username).toBe("root");
+    expect(isoSshFailed.srcIp).toBe("203.0.113.45");
+    expect(isoSshFailed.srcPort).toBe(55122);
+    expect(isoSshFailed.action).toBe("ssh_login");
+    expect(isoSshFailed.outcome).toBe("failure");
+
+    const isoZulu = auth(
+      "2026-12-07T12:03:05Z victim sshd[4321]: Accepted publickey for deploy from 198.51.100.10 port 49200 ssh2",
+    );
+    expect(isoZulu.serviceName).toBe("sshd");
+    expect(isoZulu.username).toBe("deploy");
+    expect(isoZulu.outcome).toBe("success");
+
+    const isoUfw = normalizeEvent(
+      {
+        sourceLayer: "firewall",
+        serviceName: null,
+        timestamp: null,
+        message:
+          "2026-12-07T14:04:00.000001+02:00 victim kernel: [12345.67] [UFW BLOCK] IN=eth0 OUT= SRC=203.0.113.45 DST=10.0.1.12 LEN=60 PROTO=TCP SPT=54321 DPT=22 SYN",
+        rawData: null,
+      },
+      FALLBACK_TS,
+    );
+    expect(isoUfw.serviceName).toBe("ufw");
+    expect(isoUfw.srcIp).toBe("203.0.113.45");
+    expect(isoUfw.dstPort).toBe(22);
+    expect(isoUfw.action).toBe("block");
+  });
+
   it("maps Pino custom_app JSON via Smart Field Mapper and honors org custom overrides", () => {
     const pinoLog = normalizeEvent(
       {
