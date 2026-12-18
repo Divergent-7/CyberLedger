@@ -348,4 +348,86 @@ describe("RealtimeGatewayService (Socket.io /dashboard & /agent)", () => {
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     }
   });
+
+  it("sends a live mitigation to the host's newest agent socket, not the oldest", async () => {
+    const httpServer: HttpServer = createServer();
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const port = (httpServer.address() as AddressInfo).port;
+    const agentUrl = `http://127.0.0.1:${port}${AGENT_NAMESPACE}`;
+
+    const database = createTestDatabaseService((text) =>
+      text.startsWith('insert into "hosts"') ? [[HOST_ID]] : [],
+    );
+    const apiKeyGuard = {
+      verifyRawKey: () =>
+        Promise.resolve({
+          keyId: "11111111-1111-4111-8111-111111111111",
+          organizationId: ORG_ID,
+          keyPrefix: "cl_live_12345678" as ApiKeyPrefix,
+        }),
+    } as unknown as ApiKeyGuard;
+    const realtimeBus = new RealtimeBusService({
+      getClient: () => null,
+      createBlockingClient: () => null,
+    } as unknown as RedisService);
+    let resolveRecorded: (() => void) | undefined;
+    const recordedPromise = new Promise<void>((resolve) => {
+      resolveRecorded = resolve;
+    });
+    const mitigationsService = {
+      getPendingDeliveriesForHost: () => Promise.resolve([]),
+      recordDeliveryOutcome: () => {
+        resolveRecorded?.();
+        return Promise.resolve(null);
+      },
+    } as unknown as MitigationsService;
+    const gateway = new RealtimeGatewayService(
+      {} as NeonAuthGuard,
+      apiKeyGuard,
+      new HostsService(database),
+      mitigationsService,
+      realtimeBus,
+    );
+    gateway.attachToHttpServer(httpServer);
+
+    const receivedBy: string[] = [];
+    const connectAgent = async (label: string): Promise<ClientSocket> => {
+      const client = createClient(agentUrl, {
+        transports: ["websocket"],
+        reconnection: false,
+        auth: { apiKey: "cl_live_valid", hostname: "Prod-Edge-01", hostKey: "Prod-Edge-01" },
+      });
+      client.on(
+        "mitigate",
+        (_command: AgentMitigateCommand, ack: (res: { status: "applied" }) => void) => {
+          receivedBy.push(label);
+          ack({ status: "applied" });
+        },
+      );
+      await waitForConnect(client);
+      return client;
+    };
+
+    // The agent reconnected; the server has not yet noticed the old socket is dead.
+    const oldSocket = await connectAgent("old");
+    const newSocket = await connectAgent("new");
+
+    try {
+      await realtimeBus.publish({
+        type: "mitigation:created",
+        organizationId: ORG_ID,
+        mitigation: makeMitigation(MITIGATION_LIVE_ID, "203.0.113.45"),
+        deliveries: [makeDelivery(DELIVERY_LIVE_ID, MITIGATION_LIVE_ID)],
+      });
+      await recordedPromise;
+
+      expect(receivedBy).toEqual(["new"]);
+    } finally {
+      oldSocket.disconnect();
+      newSocket.disconnect();
+      await gateway.onModuleDestroy();
+      await realtimeBus.onModuleDestroy();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
 });
