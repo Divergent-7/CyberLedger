@@ -395,7 +395,48 @@ describe("MitigationsService & MitigationsController", () => {
     });
     expect(unblocked?.mitigation.action).toBe("unblock");
     expect(unblocked?.mitigation.triggerSource).toBe("auto_expiry");
-    expect(active.publishedEvents[0]?.type).toBe("mitigation:created");
+    expect(active.publishedEvents.map((event) => event.type)).toContain("mitigation:created");
+  });
+
+  it("reopens the mitigated incident when its block expires, so auto-block can fire again", async () => {
+    const { service, queries, publishedEvents } = createMitigationsHarness({
+      latestMitigation: makeMitigationTuple({ id: MITIGATION_ID, action: "block" }),
+      insertedMitigation: makeMitigationTuple({
+        id: "019a4f30-7c1b-7000-8000-000000000502",
+        action: "unblock",
+        triggerSource: "auto_expiry",
+        durationMinutes: null,
+        expiresAt: null,
+      }),
+      mitigatedIncidentRow: makeIncidentTuple({ status: "open" }),
+    });
+
+    await service.processAutoUnblock({
+      organizationId: ORG_ID,
+      mitigationId: MITIGATION_ID,
+      targetIp: "203.0.113.45",
+      incidentId: INCIDENT_ID,
+    });
+
+    const reopen = queries.find((q) => q.text.startsWith('update "incidents"'));
+    expect(reopen?.values).toContain("open");
+    expect(reopen?.values).toContain("mitigated");
+    expect(publishedEvents.map((event) => event.type)).toEqual([
+      "incident:upserted",
+      "mitigation:created",
+    ]);
+    expect(publishedEvents[0]).toMatchObject({ incident: { id: INCIDENT_ID, status: "open" } });
+  });
+
+  it("leaves the incident mitigated after a manual unblock, so auto-block does not override the operator", async () => {
+    const { controller, queries, publishedEvents } = createMitigationsHarness({
+      insertedMitigation: makeMitigationTuple({ action: "unblock", expiresAt: null }),
+    });
+
+    await controller.unblock(analyst, { target_ip: "203.0.113.45", incident_id: INCIDENT_ID });
+
+    expect(queries.some((q) => q.text.startsWith('update "incidents"'))).toBe(false);
+    expect(publishedEvents.map((event) => event.type)).toEqual(["mitigation:created"]);
   });
 
   it("records agent delivery outcomes with org scoping and enforces viewer RBAC and boundary validation", async () => {

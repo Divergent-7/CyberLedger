@@ -290,14 +290,31 @@ export class IncidentsService {
   }
 
   async markMitigatedIfOpen(organizationId: string, id: string): Promise<IncidentRow | null> {
+    return this.transitionStatus(organizationId, id, "open", "mitigated");
+  }
+
+  /**
+   * Called when a timed block expires: the IP is reachable again, so the incident is active
+   * again and new activity may auto-block it. An operator's manual unblock does not call this.
+   */
+  async reopenIfMitigated(organizationId: string, id: string): Promise<IncidentRow | null> {
+    return this.transitionStatus(organizationId, id, "mitigated", "open");
+  }
+
+  private async transitionStatus(
+    organizationId: string,
+    id: string,
+    from: IncidentStatus,
+    to: IncidentStatus,
+  ): Promise<IncidentRow | null> {
     const [updated] = await this.database.db
       .update(incidents)
-      .set({ status: "mitigated", updatedAt: sql`NOW()` })
+      .set({ status: to, updatedAt: sql`NOW()` })
       .where(
         and(
           eq(incidents.id, id),
           eq(incidents.organizationId, organizationId),
-          eq(incidents.status, "open"),
+          eq(incidents.status, from),
         ),
       )
       .returning();
