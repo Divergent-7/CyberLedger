@@ -55,7 +55,7 @@ class DryRunFirewallExecutor:
         self.history.append((action, canonical))
         if action == "block":
             self.blocked_ips.add(canonical)
-            logger.info("[DRY-RUN] ufw insert 1 deny from %s comment cyberledger-soar", canonical)
+            logger.info("[DRY-RUN] ufw prepend deny from %s comment cyberledger-soar", canonical)
             return FirewallResult(applied=True, detail=f"dry-run blocked {canonical}")
 
         self.blocked_ips.discard(canonical)
@@ -86,8 +86,7 @@ class UfwFirewallExecutor:
             return [
                 *prefix,
                 self._ufw_bin,
-                "insert",
-                "1",
+                "prepend",
                 "deny",
                 "from",
                 canonical,

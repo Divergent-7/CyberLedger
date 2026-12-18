@@ -3,7 +3,7 @@
 # Validate with: visudo -cf /etc/sudoers.d/cyberledger-ufw
 
 Defaults:cyberledger !requiretty
-cyberledger ALL=(root) NOPASSWD: /usr/sbin/ufw insert 1 deny from * comment cyberledger-soar
+cyberledger ALL=(root) NOPASSWD: /usr/sbin/ufw prepend deny from * comment cyberledger-soar
 cyberledger ALL=(root) NOPASSWD: /usr/sbin/ufw --force delete deny from *
 cyberledger ALL=(root) NOPASSWD: /usr/sbin/ufw status
 cyberledger ALL=(root) NOPASSWD: /usr/sbin/iptables -C INPUT -s * -j DROP
