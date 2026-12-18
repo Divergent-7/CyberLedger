@@ -1,6 +1,7 @@
 import type {
   ApiHost,
   ApiIncident,
+  ApiLogsResponse,
   ApiMitigationDelivery,
   ApiMitigationWithDeliveries,
   ApiNormalizedLog,
@@ -8,6 +9,7 @@ import type {
   FeedRow,
   FeedTone,
   IncidentAnalysisSource,
+  LogsQueryFilter,
   TabId,
   TimeRange,
   TrafficPoint,
@@ -123,6 +125,47 @@ export function getTimeRangeMs(range: TimeRange): number {
 
 export function getTimeRangeStartIso(range: TimeRange, now = new Date()): string {
   return new Date(now.getTime() - getTimeRangeMs(range)).toISOString();
+}
+
+const LOGS_PAGE_SIZE = 200;
+const SEARCHED_LOG_FIELDS = [
+  "rawMessage",
+  "endpoint",
+  "serviceName",
+  "username",
+  "action",
+] as const;
+
+/** Mirrors the API's `GET /api/v1/logs` filter, including its ILIKE search over the same columns. */
+export function logMatchesFilter(
+  log: ApiNormalizedLog,
+  filter: LogsQueryFilter,
+  nowMs: number,
+): boolean {
+  if (filter.hostId !== "all" && log.hostId !== filter.hostId) return false;
+  if (filter.layerFilter !== "all" && log.sourceLayer !== filter.layerFilter) return false;
+  if (Date.parse(log.timestamp) < nowMs - getTimeRangeMs(filter.range)) return false;
+  const search = filter.query.trim().toLowerCase();
+  if (!search) return true;
+  return SEARCHED_LOG_FIELDS.some((field) => log[field]?.toLowerCase().includes(search) ?? false);
+}
+
+/** Merges live `logs:ingested` rows into a cached logs page, keeping only rows the page's filter would return. */
+export function mergeIngestedLogs(
+  page: ApiLogsResponse,
+  incoming: readonly ApiNormalizedLog[],
+  filter: LogsQueryFilter,
+  nowMs = Date.now(),
+): ApiLogsResponse {
+  const existingIds = new Set(page.logs.map((row) => row.id));
+  const fresh = incoming.filter(
+    (row) => !existingIds.has(row.id) && logMatchesFilter(row, filter, nowMs),
+  );
+  if (fresh.length === 0) return page;
+  const logs = [...fresh, ...page.logs]
+    .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+    .slice(0, LOGS_PAGE_SIZE);
+  return { ...page, logs, total: page.total + fresh.length };
 }
 
 export function isThreatLog(log: ApiNormalizedLog): boolean {

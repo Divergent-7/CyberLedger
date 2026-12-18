@@ -8,15 +8,18 @@ import {
   isIpCurrentlyBlocked,
   logToFeedRow,
   markIncidentMitigated,
+  mergeIngestedLogs,
   summarizeDeliveries,
   upsertIncidentList,
 } from "./telemetry";
 import type {
   ApiHost,
   ApiIncident,
+  ApiLogsResponse,
   ApiMitigationDelivery,
   ApiMitigationWithDeliveries,
   ApiNormalizedLog,
+  LogsQueryFilter,
 } from "./types";
 
 function makeIncident(overrides: Partial<ApiIncident> = {}): ApiIncident {
@@ -151,6 +154,66 @@ describe("dashboard telemetry helpers", () => {
     ]);
     expect(markIncidentMitigated(list, "resolved")[1]?.status).toBe("resolved");
     expect(markIncidentMitigated(list, "fp")[2]?.status).toBe("false_positive");
+  });
+
+  describe("mergeIngestedLogs", () => {
+    const nowMs = Date.parse("2026-12-03T18:10:00.000Z");
+    const allLogs: LogsQueryFilter = { range: "1h", hostId: "all", layerFilter: "all", query: "" };
+    const page = (logs: ApiNormalizedLog[]): ApiLogsResponse => ({
+      logs,
+      total: logs.length,
+      limit: 200,
+      offset: 0,
+      nextCursor: null,
+    });
+    const merged = (incoming: ApiNormalizedLog[], filter: LogsQueryFilter) =>
+      mergeIngestedLogs(page([makeLog({ id: "old" })]), incoming, filter, nowMs);
+
+    it("adds new rows newest-first and counts them when no filter is set", () => {
+      const result = merged(
+        [
+          makeLog({ id: "a", timestamp: "2026-12-03T18:06:00.000Z" }),
+          makeLog({ id: "b", timestamp: "2026-12-03T18:08:00.000Z" }),
+          makeLog({ id: "old" }),
+        ],
+        allLogs,
+      );
+      expect(result.logs.map((row) => row.id)).toEqual(["b", "a", "old"]);
+      expect(result.total).toBe(3);
+    });
+
+    it("drops rows from other hosts and layers", () => {
+      const result = merged(
+        [
+          makeLog({ id: "other-host", hostId: "host-2" }),
+          makeLog({ id: "other-layer", sourceLayer: "linux_auth" }),
+          makeLog({ id: "match" }),
+        ],
+        { ...allLogs, hostId: "host-1", layerFilter: "nginx" },
+      );
+      expect(result.logs.map((row) => row.id)).toEqual(["match", "old"]);
+      expect(result.total).toBe(2);
+    });
+
+    it("drops rows older than the selected range", () => {
+      const result = merged(
+        [makeLog({ id: "stale", timestamp: "2026-12-03T17:00:00.000Z" })],
+        allLogs,
+      );
+      expect(result.logs.map((row) => row.id)).toEqual(["old"]);
+      expect(result.total).toBe(1);
+    });
+
+    it("matches search case-insensitively on the columns the API searches", () => {
+      const result = merged(
+        [
+          makeLog({ id: "by-user", username: "ROOT", rawMessage: "x", endpoint: null }),
+          makeLog({ id: "by-ip-only", srcIp: "10.0.0.9", rawMessage: "x", endpoint: null }),
+        ],
+        { ...allLogs, query: " root " },
+      );
+      expect(result.logs.map((row) => row.id)).toEqual(["by-user", "old"]);
+    });
   });
 
   it("tracks active IP blocks and applies live mitigation delivery updates", () => {
