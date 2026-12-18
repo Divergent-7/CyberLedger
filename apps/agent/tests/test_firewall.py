@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import fnmatch
+import importlib.resources
 import ipaddress
 import subprocess
 
@@ -25,7 +27,7 @@ def test_ufw_executor_builds_safe_argv_and_handles_idempotency() -> None:
     def fake_runner(argv: list[str], timeout_s: float) -> subprocess.CompletedProcess[str]:
         recorded.append(argv)
         assert timeout_s == 4.0
-        if argv[3] == "insert":
+        if argv[3] == "prepend":
             return _completed(argv, 0, stdout="Rule inserted")
         return _completed(argv, 1, stderr="Could not delete non-existent rule")
 
@@ -38,8 +40,7 @@ def test_ufw_executor_builds_safe_argv_and_handles_idempotency() -> None:
         "sudo",
         "-n",
         "/usr/sbin/ufw",
-        "insert",
-        "1",
+        "prepend",
         "deny",
         "from",
         "203.0.113.45",
@@ -60,6 +61,31 @@ def test_ufw_executor_builds_safe_argv_and_handles_idempotency() -> None:
         "from",
         "203.0.113.45",
     ]
+
+
+@pytest.mark.parametrize("ip", ["203.0.113.45", "2001:db8::45"])
+def test_ufw_commands_work_for_both_families_and_match_shipped_sudoers(ip: str) -> None:
+    # `ufw insert 1` fails with "Invalid position '1'" for an IPv6 rule when any IPv4
+    # rule exists, and for any rule on an empty ruleset; `prepend` puts it first in both.
+    executor = UfwFirewallExecutor(use_sudo=True)
+    ip_obj = ipaddress.ip_address(ip)
+    block = executor.build_command("block", ip_obj)
+    unblock = executor.build_command("unblock", ip_obj)
+    assert block[2:] == ["/usr/sbin/ufw", "prepend", "deny", "from", ip, "comment", "cyberledger-soar"]
+
+    sudoers = (
+        importlib.resources.files("cyberledger_agent")
+        .joinpath("assets", "cyberledger-ufw.sudoers")
+        .read_text(encoding="utf-8")
+    )
+    allowed = [
+        line.split("NOPASSWD: ", 1)[1].strip()
+        for line in sudoers.splitlines()
+        if "NOPASSWD: " in line
+    ]
+    for argv in (block, unblock):
+        assert argv[:2] == ["sudo", "-n"]
+        assert any(fnmatch.fnmatchcase(" ".join(argv[2:]), rule) for rule in allowed), argv
 
 
 def test_ufw_executor_raises_on_real_error_or_timeout() -> None:
