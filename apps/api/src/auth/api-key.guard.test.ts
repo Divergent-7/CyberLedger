@@ -43,13 +43,15 @@ class InMemoryApiKeyCache {
     return Promise.resolve(this.entries.get(keyHash)?.entry ?? null);
   }
 
-  set(keyHash: ApiKeyHash, entry: CachedApiKeyEntry, ttlSeconds: number): Promise<void> {
-    this.entries.set(keyHash, { entry, ttlSeconds });
+  setIfAbsent(keyHash: ApiKeyHash, entry: CachedApiKeyEntry, ttlSeconds: number): Promise<void> {
+    if (!this.entries.has(keyHash)) {
+      this.entries.set(keyHash, { entry, ttlSeconds });
+    }
     return Promise.resolve();
   }
 
-  del(keyHash: ApiKeyHash): Promise<void> {
-    this.entries.delete(keyHash);
+  markRevoked(keyHash: ApiKeyHash): Promise<void> {
+    this.entries.set(keyHash, { entry: { status: "invalid" }, ttlSeconds: API_KEY_CACHE_TTL_SEC });
     return Promise.resolve();
   }
 

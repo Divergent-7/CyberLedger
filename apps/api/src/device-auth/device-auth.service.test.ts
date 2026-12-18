@@ -69,7 +69,7 @@ function createApiKeysServiceHarness() {
     return [];
   });
   const cache = {
-    del: () => Promise.resolve(),
+    markRevoked: () => Promise.resolve(),
   } as unknown as RedisApiKeyCache;
 
   const apiKeysService = new ApiKeysService(database, cache);
