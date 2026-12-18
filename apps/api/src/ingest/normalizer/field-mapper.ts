@@ -1,3 +1,4 @@
+import { isValidIp } from "@cyberledger/contracts";
 import ipaddr from "ipaddr.js";
 
 import type { CustomFieldMappings } from "../../database/schema.js";
@@ -124,7 +125,7 @@ export function normalizeIp(value: unknown): string | null {
       cleaned = cleaned.slice(0, cleaned.indexOf(":"));
     }
 
-    if (ipaddr.isValid(cleaned)) {
+    if (isValidIp(cleaned)) {
       const parsed = ipaddr.parse(cleaned);
       if (parsed.kind() === "ipv6" && (parsed as ipaddr.IPv6).isIPv4MappedAddress()) {
         return (parsed as ipaddr.IPv6).toIPv4Address().toString();
