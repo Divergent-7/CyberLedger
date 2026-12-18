@@ -81,7 +81,17 @@ async function extractErrorMessage(response: Response): Promise<string> {
 }
 
 export class CyberLedgerApiClient {
+  private refreshInFlight: Promise<string | null> | null = null;
+
   constructor(private readonly config: ApiClientConfig) {}
+
+  /** Concurrent 401s share one refresh instead of each minting a new session token. */
+  private refreshToken(): Promise<string | null> {
+    this.refreshInFlight ??= this.config.refreshToken().finally(() => {
+      this.refreshInFlight = null;
+    });
+    return this.refreshInFlight;
+  }
 
   private async request<T>(
     path: string,
@@ -116,7 +126,8 @@ export class CyberLedgerApiClient {
     });
 
     if (response.status === 401 && allowRefresh) {
-      const refreshed = await this.config.refreshToken();
+      const current = this.config.getToken();
+      const refreshed = current && current !== token ? current : await this.refreshToken();
       if (refreshed) {
         return this.request<T>(path, init, false);
       }
