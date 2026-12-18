@@ -143,6 +143,10 @@ function userKey(normalizedUserCode: string): string {
   return `device_pair:user:${normalizedUserCode}`;
 }
 
+function claimKey(deviceCode: string): string {
+  return `device_pair:claim:${deviceCode}`;
+}
+
 export function normalizeUserCode(raw: string): string | null {
   const stripped = raw.toUpperCase().replace(/[-\s]+/g, "");
   if (!USER_CODE_PATTERN.test(stripped)) {
@@ -188,6 +192,7 @@ function assertCanDecide(auth: VerifiedUserAuth, record: DevicePairingRecord): v
 export class DeviceAuthService {
   private readonly memoryByCode = new Map<string, MemoryRecordEntry>();
   private readonly memoryCodeByUser = new Map<string, MemoryUserPointerEntry>();
+  private readonly memoryClaimExpiresAtMs = new Map<string, number>();
 
   constructor(
     private readonly redis: RedisService,
@@ -291,13 +296,16 @@ export class DeviceAuthService {
       expiresAt: record.expiresAt,
     };
     const ttlSeconds = this.computeResolvedTtlSeconds(record.expiresAt);
+    await this.claimDecision(record.deviceCode, ttlSeconds);
 
     if (clientOf(record) === "cli") {
-      const created = await this.personalTokens.create(auth, {
-        name: `${record.hostname}-cli`.slice(0, 120),
-        scope: "write",
-        expiresInDays: null,
-      });
+      const created = await this.mintUnderClaim(record.deviceCode, () =>
+        this.personalTokens.create(auth, {
+          name: `${record.hostname}-cli`.slice(0, 120),
+          scope: "write",
+          expiresInDays: null,
+        }),
+      );
       await this.saveRecord(
         {
           ...base,
@@ -321,7 +329,9 @@ export class DeviceAuthService {
     }
 
     const keyName = `${record.hostname}-agent`.slice(0, 120);
-    const createdKey = await this.apiKeysService.create(auth, keyName);
+    const createdKey = await this.mintUnderClaim(record.deviceCode, () =>
+      this.apiKeysService.create(auth, keyName),
+    );
     await this.saveRecord(
       {
         ...base,
@@ -364,6 +374,7 @@ export class DeviceAuthService {
     };
 
     const ttlSeconds = this.computeResolvedTtlSeconds(record.expiresAt);
+    await this.claimDecision(record.deviceCode, ttlSeconds);
     await this.saveRecord(deniedRecord, ttlSeconds);
 
     return {
@@ -371,6 +382,42 @@ export class DeviceAuthService {
       userCode: deniedRecord.userCode,
       hostname: deniedRecord.hostname,
     };
+  }
+
+  /**
+   * Concurrent approve/deny calls can all read the same pending record, so only the caller that
+   * claims the code decides it. The claim outlives the record (it expires on its own), so a
+   * caller that stalled past the agent's poll cannot claim a consumed code.
+   */
+  private async claimDecision(deviceCode: string, ttlSeconds: number): Promise<void> {
+    if (this.redis.isConfigured()) {
+      if (!(await this.redis.setNxEx(claimKey(deviceCode), "1", ttlSeconds))) {
+        throw new ConflictException("Pairing code is already being decided");
+      }
+      return;
+    }
+
+    // Check and set with no await in between, so the claim is atomic within this process.
+    const nowMs = Date.now();
+    const claimExpiresAtMs = this.memoryClaimExpiresAtMs.get(deviceCode);
+    if (claimExpiresAtMs !== undefined && claimExpiresAtMs > nowMs) {
+      throw new ConflictException("Pairing code is already being decided");
+    }
+    this.memoryClaimExpiresAtMs.set(deviceCode, nowMs + ttlSeconds * 1000);
+  }
+
+  /** Releases the claim when minting fails, so the code can still be approved. */
+  private async mintUnderClaim<T>(deviceCode: string, mint: () => Promise<T>): Promise<T> {
+    try {
+      return await mint();
+    } catch (error) {
+      if (this.redis.isConfigured()) {
+        await this.redis.del(claimKey(deviceCode));
+      } else {
+        this.memoryClaimExpiresAtMs.delete(deviceCode);
+      }
+      throw error;
+    }
   }
 
   private computeResolvedTtlSeconds(expiresAt: string): number {
