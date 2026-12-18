@@ -1838,12 +1838,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"error: could not record the session: {exc}", file=sys.stderr)
                 return 1
             print(
-                f"completed {args.once}: "
+                f"{record['status']} {args.once}: "
                 f"{format_csv_time(datetime.fromtimestamp(record['start_epoch']))} "
                 f"to {format_csv_time(datetime.fromtimestamp(record['end_epoch']))} "
                 f"({record['notes']})"
             )
-            return 0
+            return 0 if record["status"] == "completed" else 1
         try:
             return runner.run(cfg.schedule.end_time)
         except (StateError, OSError) as exc:
