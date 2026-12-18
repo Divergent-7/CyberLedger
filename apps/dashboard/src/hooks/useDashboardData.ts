@@ -8,6 +8,7 @@ import {
   applyDeliveryUpdate,
   fmtTime,
   getTimeRangeStartIso,
+  markIncidentMitigated,
   upsertIncidentList,
   upsertMitigationList,
 } from "@/lib/telemetry";
@@ -502,7 +503,7 @@ export function useDashboardMutations(
           );
           if (incidentId) {
             queryClient.setQueryData<ApiIncident[]>(dashboardKeys.incidents(orgId), (prev = []) =>
-              prev.map((inc) => (inc.id === incidentId ? { ...inc, status: "mitigated" } : inc)),
+              markIncidentMitigated(prev, incidentId),
             );
           }
           toast.success(
