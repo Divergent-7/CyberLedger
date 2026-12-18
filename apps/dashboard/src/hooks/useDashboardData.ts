@@ -361,6 +361,10 @@ export function useDashboardRealtimeSync(options: {
     setLiveEvents([]);
   }, [orgId]);
 
+  // socket.io does not replay events missed while disconnected. Survives socket
+  // re-creation (e.g. after a token refresh), so either kind of reconnect resyncs.
+  const lostConnectionRef = useRef(false);
+
   useEffect(() => {
     if (!enabled || !apiToken || !orgId) {
       setSocketState("disconnected");
@@ -368,7 +372,15 @@ export function useDashboardRealtimeSync(options: {
     }
 
     return connectDashboardSocket(apiToken, orgId, {
-      onStatusChange: (status) => setSocketState(status),
+      onStatusChange: (status) => {
+        setSocketState(status);
+        if (status === "disconnected") {
+          lostConnectionRef.current = true;
+        } else if (status === "connected" && lostConnectionRef.current) {
+          lostConnectionRef.current = false;
+          void queryClient.invalidateQueries({ queryKey: dashboardKeys.workspace(orgId) });
+        }
+      },
       // Refetching the session mints a fresh token; the new apiToken re-runs this effect.
       onTokenExpired: () => {
         void queryClient.invalidateQueries({ queryKey: dashboardKeys.session });
