@@ -259,7 +259,8 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     expect(polled.status).toBe("approved");
     expect(redis.deletedKeys).toContain(codeRedisKey);
     expect(redis.deletedKeys).toContain(userRedisKey);
-    expect(redis.store.size).toBe(0);
+    // Only the decision claim remains, and it expires on its own.
+    expect([...redis.store.keys()]).toEqual([`device_pair:claim:${started.device_code}`]);
   });
 
   it("supports deny flow and deletes both keys after poll observes denial", async () => {
@@ -286,7 +287,7 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
 
     const secondPoll = await controller.poll({ device_code: started.device_code });
     expect(secondPoll).toEqual({ status: "expired" });
-    expect(redis.store.size).toBe(0);
+    expect([...redis.store.keys()]).toEqual([`device_pair:claim:${started.device_code}`]);
   });
 
   it("enforces owner/admin RBAC on approve and deny", async () => {
@@ -376,6 +377,31 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
         status: "approved",
         api_key_id: winner?.client === "agent" ? winner.apiKeyId : "no agent approval",
       });
+    });
+  }
+
+  for (const configured of [true, false]) {
+    it(`releases the claim when minting fails so the code can be approved again (redis configured: ${configured})`, async () => {
+      const redis = new FakeRedisService(configured);
+      const { apiKeysService, createdNames } = createApiKeysServiceHarness();
+      const controller = new DeviceAuthController(
+        new DeviceAuthService(
+          redis as unknown as RedisService,
+          apiKeysService,
+          createPersonalTokensHarness().service,
+        ),
+      );
+      const createSpy = spyOn(apiKeysService, "create").mockRejectedValueOnce(
+        new Error("database unavailable"),
+      );
+
+      const started = await controller.start({ hostname: "retry-host" });
+      await expect(controller.approve(OWNER_AUTH, started.user_code)).rejects.toThrow(
+        "database unavailable",
+      );
+      expect((await controller.approve(OWNER_AUTH, started.user_code)).status).toBe("approved");
+      expect(createdNames).toEqual(["retry-host-agent"]);
+      createSpy.mockRestore();
     });
   }
 
