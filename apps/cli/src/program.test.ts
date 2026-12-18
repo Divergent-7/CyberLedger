@@ -409,6 +409,39 @@ describe("credentials and login", () => {
     expect((await readCredentials(h.deps.configDir))?.token).toBe(TOKEN);
   });
 
+  it("device login keeps polling through a transient server error", async () => {
+    const h = harness({
+      "POST /api/v1/device-auth/start": () =>
+        json(200, {
+          device_code: "d".repeat(64),
+          user_code: "ABCD-EFGH",
+          verification_uri: "https://cyberledger.dev/device",
+          verification_uri_complete: "https://cyberledger.dev/device?code=ABCD-EFGH",
+          expires_in: 600,
+          interval: 3,
+        }),
+      "POST /api/v1/device-auth/poll": [
+        () => json(503, { message: "deploying" }),
+        () =>
+          json(200, {
+            status: "approved",
+            client: "cli",
+            token: TOKEN,
+            token_id: ID,
+            scope: "write",
+            organization_id: ORG_ID,
+            hostname: "dev-laptop",
+          }),
+      ],
+      "GET /api/v1/whoami": () => json(200, WHOAMI),
+    });
+
+    expect(await h.run(["login"])).toBe(ExitCode.OK);
+    expect(h.sleeps).toEqual([3000, 3000]);
+    expect(h.err()).toContain("retrying");
+    expect((await readCredentials(h.deps.configDir))?.token).toBe(TOKEN);
+  });
+
   it("device login exits 3 when denied or when the code expires", async () => {
     const start = () =>
       json(201, {
