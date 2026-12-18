@@ -122,6 +122,32 @@ describe("labelling rules", () => {
     expect(day1.kept && day2.kept && day1.sessionId !== day2.sessionId).toBe(true);
   });
 
+  it("drops a session the runner recorded as an error instead of labelling it an attack", () => {
+    // attack_runner.py writes this row when a session fails before its tool runs.
+    const failed = new Labeller(
+      parseNotes(
+        [
+          HEADER,
+          "2026-12-19 10:00,2026-12-19 10:00,192.168.56.101,sql_injection,,error: could not set DVWA security level to low",
+          "2026-12-19 10:30,2026-12-19 10:40,192.168.56.101,port_scan,nmap -sS 192.168.56.102,exit code 0",
+        ].join("\n"),
+        "Africa/Cairo",
+      ),
+      "Africa/Cairo",
+    );
+    for (const iso of ["2026-12-19T08:00:05Z", "2026-12-19T08:20:00Z"]) {
+      expect(failed.label("192.168.56.101", at(iso))).toEqual({
+        kept: false,
+        reason: "failed_session",
+      });
+    }
+    // Inside the failed row's tail, the real attack still labels without an overlap.
+    expect(failed.label("192.168.56.101", at("2026-12-19T08:35:00Z"))).toMatchObject({
+      kept: true,
+      label: "port_scan",
+    });
+  });
+
   it("drops IPs that the notes never mention", () => {
     expect(label("9.9.9.9", "2026-12-19T08:00:00Z")).toEqual({
       kept: false,
