@@ -41,6 +41,7 @@ describe.serial("RedisService", () => {
     expect(service.isConfigured()).toBe(false);
     expect(service.getClient()).toBeNull();
     expect(service.createBlockingClient()).toBeNull();
+    expect(service.createProducerClient()).toBeNull();
     expect(await service.ping()).toBe("unconfigured");
     expect(await service.getJson("apikey:test")).toBeNull();
     expect(await service.setNxEx("apikey:touch:1", "1", 300)).toBe(false);

@@ -42,7 +42,7 @@ export class IngestQueueService implements OnModuleDestroy {
       return this.queue;
     }
 
-    const connection = this.redis.createBlockingClient();
+    const connection = this.redis.createProducerClient();
     if (!connection) {
       return null;
     }
@@ -50,6 +50,8 @@ export class IngestQueueService implements OnModuleDestroy {
     this.connection = connection;
     this.queue = new Queue<IngestBatchJobData>(INGEST_QUEUE_NAME, {
       connection,
+      skipWaitingForReady: true,
+      skipVersionCheck: true,
       defaultJobOptions: INGEST_DEFAULT_JOB_OPTIONS,
     });
     this.queue.on("error", (error: Error) => {

@@ -86,13 +86,17 @@ export class SoarQueueService implements OnModuleDestroy {
       return this.queue;
     }
 
-    const connection = this.redis.createBlockingClient();
+    const connection = this.redis.createProducerClient();
     if (!connection) {
       return null;
     }
 
     this.connection = connection;
-    this.queue = new Queue<SoarJobData>(SOAR_QUEUE_NAME, { connection });
+    this.queue = new Queue<SoarJobData>(SOAR_QUEUE_NAME, {
+      connection,
+      skipWaitingForReady: true,
+      skipVersionCheck: true,
+    });
     this.queue.on("error", (error: Error) => {
       this.logger.warn(`BullMQ SOAR queue error: ${error.message}`);
     });
