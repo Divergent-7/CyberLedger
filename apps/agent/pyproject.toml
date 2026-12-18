@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cyberledger-agent"
-version = "0.1.2"
+version = "0.1.3"
 description = "Zero-inbound CyberLedger SOAR firewall responder agent and Fluent Bit batch relay"
 readme = "README.md"
 requires-python = ">=3.11"

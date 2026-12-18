@@ -50,7 +50,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Zero-inbound CyberLedger SOAR firewall responder agent",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("--env-file", help="Path to agent.env file to load defaults from")
+    parser.add_argument(
+        "--env-file", help=f"Path to agent.env file to load defaults from (default: {default_env_file()})"
+    )
     parser.add_argument("--api-url", help="CyberLedger API base URL (env: CYBERLEDGER_API_URL)")
     parser.add_argument("--api-key", help="Organization API key (env: CYBERLEDGER_API_KEY)")
     parser.add_argument("--hostname", help="Host display name (env: CYBERLEDGER_HOSTNAME)")
@@ -119,8 +121,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.env_file:
         file_values = load_env_file(args.env_file)
-        for key, value in file_values.items():
-            os.environ.setdefault(key, value)
+    else:
+        # `cyberledger auth` writes here; a manual `cyberledger run` must see it too.
+        # systemd's unprivileged user may not read the file, but it gets the same values via EnvironmentFile=.
+        file_values, _ = _safe_load_env_file(DEFAULT_ENV_FILE)
+    for key, value in file_values.items():
+        os.environ.setdefault(key, value)
 
     try:
         config = AgentConfig.from_env(
