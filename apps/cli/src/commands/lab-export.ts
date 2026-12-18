@@ -409,7 +409,8 @@ Labelling (client-side, from notes.csv):
   attack row (label not "normal")  labels its from_ip in [start, end + 60 min], session_id = hash of the row
   normal row                       labels its from_ip in [start, end] "normal", one session per IP per day
   dropped                          IP not in notes, outside every attack window, outside its normal
-                                   windows, or inside two attack windows at once (counted in the summary)
+                                   windows, inside two attack windows at once, or inside a failed
+                                   session's window (notes "error: ...") (counted in the summary)
 Columns: ${ID_COLUMNS.join(", ")}, then the features in features.json order. ip, ts, session_id and
 rule_score are NOT model inputs. rule_score comes from the API's TypeScript fallback heuristic.
 `,
