@@ -718,7 +718,9 @@ def _read_response(response: Any) -> str:
 
 
 def _dvwa_is_low(page: str) -> bool:
-    return re.search(r"Security\s+Level:\s*low\b", page, re.IGNORECASE) is not None
+    # DVWA renders "<em>Security Level:</em> low", so match on the text alone.
+    text = re.sub(r"<[^>]*>", " ", page)
+    return re.search(r"Security\s+Level:\s*low\b", text, re.IGNORECASE) is not None
 
 
 def dvwa_login(
