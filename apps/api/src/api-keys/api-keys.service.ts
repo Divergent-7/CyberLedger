@@ -115,7 +115,7 @@ export class ApiKeysService {
     }
 
     const { keyHash, ...metadata } = row;
-    await this.cache.del(keyHash as ApiKeyHash);
+    await this.cache.markRevoked(keyHash as ApiKeyHash);
     return { ...metadata, keyPrefix: metadata.keyPrefix as ApiKeyPrefix };
   }
 

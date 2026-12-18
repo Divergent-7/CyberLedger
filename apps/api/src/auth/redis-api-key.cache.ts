@@ -62,12 +62,22 @@ export class RedisApiKeyCache {
     return parseCachedApiKeyEntry(raw);
   }
 
-  async set(keyHash: ApiKeyHash, entry: CachedApiKeyEntry, ttlSeconds: number): Promise<void> {
-    await this.redis.setJson(apiKeyCacheKey(keyHash), entry, ttlSeconds);
+  /**
+   * Fills a cache miss without overwriting a newer entry. A lookup that read the row before a
+   * revoke committed must not replace the revoke's tombstone.
+   */
+  async setIfAbsent(
+    keyHash: ApiKeyHash,
+    entry: CachedApiKeyEntry,
+    ttlSeconds: number,
+  ): Promise<void> {
+    await this.redis.setNxEx(apiKeyCacheKey(keyHash), JSON.stringify(entry), ttlSeconds);
   }
 
-  async del(keyHash: ApiKeyHash): Promise<void> {
-    await this.redis.del(apiKeyCacheKey(keyHash));
+  /** Overwrites any cached entry with a tombstone that outlives in-flight cache fills. */
+  async markRevoked(keyHash: ApiKeyHash): Promise<void> {
+    const tombstone: CachedApiKeyEntry = { status: "invalid" };
+    await this.redis.setJson(apiKeyCacheKey(keyHash), tombstone, API_KEY_CACHE_TTL_SEC);
   }
 
   async acquireTouchLock(keyId: string): Promise<boolean> {
