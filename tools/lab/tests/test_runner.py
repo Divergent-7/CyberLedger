@@ -265,6 +265,38 @@ def test_main_refuses_once_when_safety_check_fails(
     assert not (config_path.parent / "state.json").exists()
 
 
+def test_main_once_reports_the_session_status_in_output_and_exit_code(
+    config_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(attack_runner, "validate_environment", lambda cfg: [])
+    monkeypatch.setattr(attack_runner, "check_safety", lambda **kwargs: REPORT)
+    monkeypatch.setattr(
+        attack_runner.shutil, "which", lambda tool: f"/usr/bin/{tool}"
+    )
+    monkeypatch.setattr(
+        attack_runner.subprocess, "Popen", lambda *a, **k: FakeProc(returncode=0)
+    )
+
+    def fail_login(dvwa_cfg):
+        raise DvwaError("DVWA login failed: bad credentials")
+
+    monkeypatch.setattr(attack_runner, "dvwa_login", fail_login)
+
+    failed = attack_runner.main(
+        ["--config", str(config_path), "--once", "sql_injection"]
+    )
+    failed_out = capsys.readouterr().out
+    assert failed == 1
+    assert failed_out.startswith("error sql_injection: ")
+    assert "DVWA login failed" in failed_out
+
+    completed = attack_runner.main(
+        ["--config", str(config_path), "--once", "port_scan"]
+    )
+    assert completed == 0
+    assert capsys.readouterr().out.startswith("completed port_scan: ")
+
+
 def test_main_fails_early_when_tools_are_missing(
     config_path, monkeypatch, capsys
 ):
