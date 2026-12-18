@@ -155,34 +155,33 @@ describe("argument parsing and request building", () => {
     });
   });
 
-  it("rejects invalid input locally with exit 2 before any HTTP call", async () => {
-    const h = harness();
-    h.deps.env.CYBERLEDGER_TOKEN = TOKEN;
-    const cases: string[][] = [
-      ["incidents", "show", "not-a-uuid"],
-      ["incidents", "set-status", ID, "closed"],
-      ["incidents", "list", "--status", "bogus"],
-      ["incidents", "list", "--limit", "500"],
-      ["logs", "list", "--from", "yesterday"],
-      ["mitigations", "block", "999.1.1.1", "--yes"],
-      ["settings", "set", "--threshold", "500"],
-      ["settings", "set"],
-      ["settings", "set", "--auto-block", "maybe"],
-      ["settings", "set", "--field-mappings", "{not json"],
-      ["allowlist", "add", "--cidr", "10.0.0.0/99", "--label", "x"],
-      ["tokens", "create", "--name", "x", "--scope", "admin"],
-      ["tokens", "create", "--name", "x", "--expires-in-days", "0"],
-      ["keys", "create"],
-      ["frobnicate"],
-    ];
-    for (const args of cases) {
-      expect({ args, code: await h.run([...args, "--json"]) }).toEqual({
-        args,
-        code: ExitCode.USAGE,
-      });
-    }
-    expect(h.calls).toEqual([]);
-  });
+  // One test per case: under `bun test --concurrent` a test's clock also runs during every other
+  // test's interleaved work, so a long loop of runs hits the 5s timeout on a busy machine.
+  const invalid: string[][] = [
+    ["incidents", "show", "not-a-uuid"],
+    ["incidents", "set-status", ID, "closed"],
+    ["incidents", "list", "--status", "bogus"],
+    ["incidents", "list", "--limit", "500"],
+    ["logs", "list", "--from", "yesterday"],
+    ["mitigations", "block", "999.1.1.1", "--yes"],
+    ["settings", "set", "--threshold", "500"],
+    ["settings", "set"],
+    ["settings", "set", "--auto-block", "maybe"],
+    ["settings", "set", "--field-mappings", "{not json"],
+    ["allowlist", "add", "--cidr", "10.0.0.0/99", "--label", "x"],
+    ["tokens", "create", "--name", "x", "--scope", "admin"],
+    ["tokens", "create", "--name", "x", "--expires-in-days", "0"],
+    ["keys", "create"],
+    ["frobnicate"],
+  ];
+  for (const args of invalid) {
+    it(`rejects \`${args.join(" ")}\` locally with exit 2 before any HTTP call`, async () => {
+      const h = harness();
+      h.deps.env.CYBERLEDGER_TOKEN = TOKEN;
+      expect(await h.run([...args, "--json"])).toBe(ExitCode.USAGE);
+      expect(h.calls).toEqual([]);
+    });
+  }
 
   it("prints help with examples and exits 0; no arguments prints help and exits 2", async () => {
     const h = harness();
@@ -239,15 +238,15 @@ describe("--yes enforcement", () => {
     ["settings", "reset-telemetry"],
   ];
 
-  it("refuses every destructive command without --yes and makes no request", async () => {
-    for (const args of destructive) {
+  for (const args of destructive) {
+    it(`refuses \`${args.join(" ")}\` without --yes and makes no request`, async () => {
       const h = harness();
       h.deps.env.CYBERLEDGER_TOKEN = TOKEN;
       expect(await h.run([...args, "--json"])).toBe(ExitCode.USAGE);
       expect(h.errJson().error.code).toBe("confirmation_required");
       expect(h.calls).toEqual([]);
-    }
-  });
+    });
+  }
 
   it("runs the destructive request once --yes is passed", async () => {
     const h = harness({
