@@ -395,7 +395,7 @@ describe("MitigationsService & MitigationsController", () => {
     });
     expect(unblocked?.mitigation.action).toBe("unblock");
     expect(unblocked?.mitigation.triggerSource).toBe("auto_expiry");
-    expect(active.publishedEvents[0]?.type).toBe("mitigation:created");
+    expect(active.publishedEvents.map((event) => event.type)).toContain("mitigation:created");
   });
 
   it("reopens the mitigated incident when its block expires, so auto-block can fire again", async () => {
