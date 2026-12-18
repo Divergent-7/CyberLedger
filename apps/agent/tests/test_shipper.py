@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.request
 
+import httpx
+import pytest
+
+from cyberledger_agent import shipper
 from cyberledger_agent.config import AgentConfig
 from cyberledger_agent.shipper import (
     FluentBitRelayServer,
@@ -141,3 +146,71 @@ def test_long_message_fields_are_truncated_to_the_api_limit_in_utf16_units() -> 
     assert events[0]["message"] == "A" * 16_384
     assert events[1]["log"] == "\U0001f600" * 8_192
     assert events[3]["message"] == "GET / 200"
+
+
+def _post_records(relay: FluentBitRelayServer, count: int) -> int:
+    body = json.dumps(
+        [{"source_layer": "nginx", "message": f"line {i}"} for i in range(count)]
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{relay.port}/ingest",
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+def test_relay_retries_a_failed_envelope_instead_of_resending_delivered_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shipper, "FORWARD_RETRY_DELAYS_S", (0.0, 0.0), raising=False)
+    delivered: list[str] = []
+    calls = {"n": 0}
+
+    def flaky_forwarder(_cfg: AgentConfig, body: bytes) -> int:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise httpx.ReadTimeout("timeout")
+        delivered.extend(event["message"] for event in json.loads(body)["events"])
+        return 202
+
+    relay = FluentBitRelayServer(_make_config(port=0), forwarder=flaky_forwarder)
+    relay.start()
+    try:
+        # 1,200 records -> 3 envelopes; the second times out once. Answering 5xx here
+        # makes Fluent Bit resend the whole chunk, duplicating the first envelope.
+        status = _post_records(relay, 1200)
+        if status != 202:
+            status = _post_records(relay, 1200)  # what Fluent Bit does on 5xx
+    finally:
+        relay.stop()
+
+    assert status == 202
+    assert len(delivered) == 1200
+    assert len(set(delivered)) == 1200
+
+
+def test_relay_does_not_retry_an_envelope_the_api_rejects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shipper, "FORWARD_RETRY_DELAYS_S", (0.0, 0.0), raising=False)
+    calls = {"n": 0}
+
+    def rejecting_forwarder(_cfg: AgentConfig, _body: bytes) -> int:
+        calls["n"] += 1
+        request = httpx.Request("POST", "https://api.cyberledger.dev/api/v1/ingest")
+        response = httpx.Response(400, request=request)
+        raise httpx.HTTPStatusError("400", request=request, response=response)
+
+    relay = FluentBitRelayServer(_make_config(port=0), forwarder=rejecting_forwarder)
+    relay.start()
+    try:
+        assert _post_records(relay, 3) == 502
+    finally:
+        relay.stop()
+    assert calls["n"] == 1
