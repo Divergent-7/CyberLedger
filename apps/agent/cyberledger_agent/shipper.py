@@ -15,9 +15,24 @@ from .config import AgentConfig
 logger = logging.getLogger(__name__)
 
 MAX_EVENTS_PER_BATCH = 500
-MAX_REQUEST_BYTES = 1_048_576
+# Fluent Bit flushes whole chunks (~2 MB+ under a burst); the relay re-chunks them below.
+MAX_REQUEST_BYTES = 16 * 1_048_576
 SAFE_ENVELOPE_BYTES = 900_000
 VALID_LAYERS = frozenset({"firewall", "nginx", "custom_app", "linux_auth"})
+# Mirrors MAX_RAW_MESSAGE_LENGTH in apps/api/src/ingest/ingest.schema.ts, which counts
+# JS (UTF-16) characters and rejects the whole batch when one field is longer.
+MAX_MESSAGE_UTF16_UNITS = 16_384
+MESSAGE_FIELDS = ("message", "Message", "log", "msg")
+
+
+def _truncate_utf16(text: str, max_units: int = MAX_MESSAGE_UTF16_UNITS) -> str:
+    if len(text) * 2 <= max_units:
+        return text
+    encoded = text.encode("utf-16-le", "surrogatepass")
+    if len(encoded) <= max_units * 2:
+        return text
+    # A cut inside a surrogate pair leaves half a character; "ignore" drops it.
+    return encoded[: max_units * 2].decode("utf-16-le", "ignore")
 
 
 def normalize_fluent_records(raw_payload: object) -> list[dict[str, Any]]:
@@ -37,6 +52,10 @@ def normalize_fluent_records(raw_payload: object) -> list[dict[str, Any]]:
         layer = record.get("source_layer")
         if not isinstance(layer, str) or layer not in VALID_LAYERS:
             continue
+        for field in MESSAGE_FIELDS:
+            value = record.get(field)
+            if isinstance(value, str):
+                record[field] = _truncate_utf16(value)
         cleaned.append(record)
     return cleaned
 
@@ -151,7 +170,7 @@ class FluentBitRelayServer:
 
                 content_length = int(self.headers.get("Content-Length", "0"))
                 if content_length <= 0 or content_length > MAX_REQUEST_BYTES:
-                    self.send_error(413, "Payload empty or exceeds 1 MiB")
+                    self.send_error(413, "Payload empty or exceeds 16 MiB")
                     return
 
                 raw = self.rfile.read(content_length)
