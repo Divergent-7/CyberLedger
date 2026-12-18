@@ -50,7 +50,7 @@
     },
     "apps/cli": {
       "name": "@cyberledger/cli",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "bin": {
         "cyberledger-cli": "dist/cyberledger-cli.js",
       },
@@ -90,6 +90,7 @@
         "@types/react": "^19.1.0",
         "@types/react-dom": "^19.1.0",
         "@vitejs/plugin-react": "^4.5.0",
+        "socket.io": "^4.8.4",
         "tailwindcss": "^4.1.0",
         "typescript": "^5.8.0",
         "vite": "^6.3.0",
