@@ -178,7 +178,7 @@ export class IngestProcessorService {
           if (
             settings.autoBlockEnabled &&
             incident.riskScore >= settings.autoBlockThreshold &&
-            incident.status === "open"
+            (incident.status === "open" || incident.status === "mitigated")
           ) {
             const autoResult = await this.mitigations.triggerAutoBlock({
               organizationId: jobData.organizationId,

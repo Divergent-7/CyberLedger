@@ -24,13 +24,17 @@ interface RecordedQuery {
   readonly values: unknown[];
 }
 
-function makeIncidentTuple(attackerIp: string, riskScore = 92): unknown[] {
+function makeIncidentTuple(
+  attackerIp: string,
+  riskScore = 92,
+  status: schema.IncidentStatus = "open",
+): unknown[] {
   const now = new Date("2026-12-03T18:10:05.000Z");
   return [
     INCIDENT_ID,
     ORG_ID,
     attackerIp,
-    "open",
+    status,
     riskScore,
     riskScore >= 85 ? "critical" : "high",
     ["firewall", "nginx", "linux_auth"],
@@ -62,6 +66,7 @@ function createProcessorHarness(
     };
     insertedLogRows?: Array<[string, string | null]>;
     incidentRiskScore?: number;
+    existingIncidentStatus?: schema.IncidentStatus;
   } = {},
 ) {
   const queries: RecordedQuery[] = [];
@@ -97,6 +102,20 @@ function createProcessorHarness(
 
     if (text.startsWith('insert into "normalized_logs"')) {
       return options.insertedLogRows ?? [];
+    }
+
+    if (options.existingIncidentStatus) {
+      const existing = makeIncidentTuple(
+        "203.0.113.45",
+        options.incidentRiskScore ?? 92,
+        options.existingIncidentStatus,
+      );
+      if (text.startsWith("select") && text.includes('from "incidents"')) {
+        return [existing];
+      }
+      if (text.startsWith('update "incidents"')) {
+        return [existing];
+      }
     }
 
     if (text.startsWith('insert into "incidents"')) {
@@ -254,6 +273,75 @@ describe("IngestProcessorService", () => {
     expect(publishedEvents).toHaveLength(2);
     expect(publishedEvents[0]?.type).toBe("logs:ingested");
     expect(publishedEvents[1]?.type).toBe("incident:upserted");
+    expect(autoBlocks).toEqual([
+      {
+        organizationId: ORG_ID,
+        incidentId: INCIDENT_ID,
+        targetIp: "203.0.113.45",
+        durationMinutes: 60,
+      },
+    ]);
+  });
+
+  it("auto-blocks a returning attacker again when their incident is already mitigated", async () => {
+    // The first auto-block marked the incident mitigated; that block has since expired.
+    const { processor, autoBlocks } = createProcessorHarness({
+      settingsRow: {
+        customFieldMappings: {},
+        noiseFilterEnabled: false,
+        noiseFilterRules: {},
+        autoBlockEnabled: true,
+        autoBlockThreshold: 90,
+        defaultBlockDurationMin: 60,
+      },
+      insertedLogRows: [
+        ["019a4f30-7c1b-7000-8000-000000000301", "203.0.113.45"],
+        ["019a4f30-7c1b-7000-8000-000000000302", "203.0.113.45"],
+        ["019a4f30-7c1b-7000-8000-000000000303", "203.0.113.45"],
+      ],
+      incidentRiskScore: 92,
+      existingIncidentStatus: "mitigated",
+    });
+
+    const result = await processor.processBatch({
+      organizationId: ORG_ID,
+      apiKeyId: "11111111-1111-4111-8111-111111111111",
+      receivedAt: "2026-12-03T19:30:00.000Z",
+      hostKey: "prod-edge-01",
+      hostname: "prod-edge-01",
+      hostIp: null,
+      osInfo: null,
+      agentVersion: null,
+      events: [
+        {
+          sourceLayer: "firewall",
+          serviceName: "ufw",
+          timestamp: "2026-12-03T19:30:01.000Z",
+          message:
+            "Dec  3 19:30:01 prod-edge-01 kernel: [UFW BLOCK] IN=eth0 SRC=203.0.113.45 DST=10.0.1.12 PROTO=TCP SPT=51422 DPT=22",
+          rawData: null,
+        },
+        {
+          sourceLayer: "nginx",
+          serviceName: "nginx",
+          timestamp: "2026-12-03T19:30:02.000Z",
+          message:
+            '203.0.113.45 - - [03/Dec/2026:19:30:02 +0000] "GET /.env HTTP/1.1" 404 128 "-" "curl/8.5"',
+          rawData: null,
+        },
+        {
+          sourceLayer: "linux_auth",
+          serviceName: "sshd",
+          timestamp: "2026-12-03T19:30:03.000Z",
+          message:
+            "Dec  3 19:30:03 prod-edge-01 sshd[2001]: Failed password for invalid user root from 203.0.113.45 port 51422 ssh2",
+          rawData: null,
+        },
+      ],
+    });
+
+    expect(result.incidentsTouched).toEqual([INCIDENT_ID]);
+    expect(result.autoBlockedIps).toEqual(["203.0.113.45"]);
     expect(autoBlocks).toEqual([
       {
         organizationId: ORG_ID,
