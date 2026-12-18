@@ -55,6 +55,22 @@ export class RedisService implements OnModuleDestroy {
     return client;
   }
 
+  createProducerClient(): Redis | null {
+    if (!this.redisUrl) {
+      return null;
+    }
+
+    const client = new Redis(this.redisUrl, {
+      enableOfflineQueue: false,
+      enableReadyCheck: false,
+      connectTimeout: 5_000,
+    });
+    client.on("error", (error: Error) => {
+      this.logger.warn(`Redis producer client error: ${error.message}`);
+    });
+    return client;
+  }
+
   getClient(): Redis | null {
     if (!this.redisUrl) {
       return null;
