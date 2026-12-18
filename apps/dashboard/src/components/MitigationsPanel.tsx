@@ -51,11 +51,13 @@ export const MitigationsPanel = memo(function MitigationsPanel({
     formState: { errors, isSubmitting },
   } = useForm<ManualBlockFormInput, unknown, ManualBlockFormOutput>({
     resolver: zodResolver(ManualBlockFormSchema),
-    defaultValues: {
-      targetIp: "",
-      duration: defaultDurationMin,
-      permanent: false,
-    },
+    // `values` (not `defaultValues`) so the TTL follows the org default once settings load;
+    // keepDirtyValues leaves anything the operator already typed alone.
+    values: useMemo(
+      () => ({ targetIp: "", duration: defaultDurationMin, permanent: false }),
+      [defaultDurationMin],
+    ),
+    resetOptions: { keepDirtyValues: true },
   });
 
   const permanent = watch("permanent");
