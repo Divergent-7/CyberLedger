@@ -84,8 +84,11 @@ class FakeOpener:
         if url == f"{prefix}/security.php" and data is not None:
             return FakeResponse("<html>Security level set</html>")
         if url == f"{prefix}/index.php":
+            # Footer markup from DVWA's dvwa/includes/dvwaPage.inc.php.
             return FakeResponse(
-                "<em>Security Level: low</em> <em>PHPIDS: disabled</em>"
+                '<div align="left"><em>Username:</em> admin<br />'
+                "<em>Security Level:</em> low<br />"
+                "<em>Locale:</em> en</div>"
             )
         raise AssertionError(f"unexpected URL {url}")
 
