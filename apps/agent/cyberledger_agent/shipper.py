@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 
@@ -23,6 +24,10 @@ VALID_LAYERS = frozenset({"firewall", "nginx", "custom_app", "linux_auth"})
 # JS (UTF-16) characters and rejects the whole batch when one field is longer.
 MAX_MESSAGE_UTF16_UNITS = 16_384
 MESSAGE_FIELDS = ("message", "Message", "log", "msg")
+# Pauses between attempts at one envelope. Answering 5xx makes Fluent Bit resend the
+# whole chunk, duplicating envelopes already delivered, so a transient failure is
+# retried here first.
+FORWARD_RETRY_DELAYS_S = (0.5, 2.0)
 
 
 def _truncate_utf16(text: str, max_units: int = MAX_MESSAGE_UTF16_UNITS) -> str:
@@ -129,6 +134,25 @@ def post_ingest_envelope(
         return int(resp.status_code)
 
 
+def _forward_with_retry(
+    forwarder: Callable[[AgentConfig, bytes], int], config: AgentConfig, envelope: bytes
+) -> None:
+    for delay in (*FORWARD_RETRY_DELAYS_S, None):
+        try:
+            forwarder(config, envelope)
+            return
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if delay is None or (status < 500 and status != 429):
+                raise
+            logger.info("Upstream /api/v1/ingest returned HTTP %s; retrying", status)
+        except Exception as exc:
+            if delay is None:
+                raise
+            logger.info("Forwarding to /api/v1/ingest failed (%s); retrying", exc)
+        time.sleep(delay)
+
+
 class FluentBitRelayServer:
     """Loopback-only HTTP server bridging Fluent Bit out_http arrays to /api/v1/ingest."""
 
@@ -189,7 +213,7 @@ class FluentBitRelayServer:
                 envelopes = build_ingest_envelopes(config, records)
                 try:
                     for envelope in envelopes:
-                        forwarder(config, envelope)
+                        _forward_with_retry(forwarder, config, envelope)
                 except httpx.HTTPStatusError as exc:
                     logger.warning(
                         "Upstream /api/v1/ingest returned HTTP %s", exc.response.status_code
