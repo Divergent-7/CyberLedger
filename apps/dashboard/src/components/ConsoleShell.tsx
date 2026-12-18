@@ -33,6 +33,7 @@ import { TrafficChart } from "@/components/TrafficChart";
 import {
   useDashboardMutations,
   useDashboardRealtimeSync,
+  useIncidentDetailQuery,
   useWorkspaceQueries,
 } from "@/hooks/useDashboardData";
 import { type CyberLedgerApiClient, WWW_URL } from "@/lib/api";
@@ -146,16 +147,9 @@ export function ConsoleShell({
     apiKeysQuery,
     settingsQuery,
     logsQuery,
-    incidentDetailQuery,
     initialLoading,
     apiError,
-  } = useWorkspaceQueries(
-    apiClient,
-    activeOrgId,
-    Boolean(apiToken && activeOrgId),
-    logsFilter,
-    search.incidentId ?? null,
-  );
+  } = useWorkspaceQueries(apiClient, activeOrgId, Boolean(apiToken && activeOrgId), logsFilter);
 
   const incidents = incidentsQuery.data ?? EMPTY_INCIDENTS;
   const hosts = hostsQuery.data ?? EMPTY_HOSTS;
@@ -165,17 +159,6 @@ export function ConsoleShell({
   const settings = settingsQuery.data ?? null;
   const logs = logsQuery.data?.logs ?? EMPTY_LOGS;
   const logsTotal = logsQuery.data?.total ?? 0;
-
-  const { socketState, liveEvents, clearLiveEvents } = useDashboardRealtimeSync({
-    enabled: Boolean(apiToken && activeOrgId),
-    apiToken,
-    orgId: activeOrgId,
-    feedPaused,
-    logsFilter,
-    selectedIncidentId: search.incidentId ?? incidents[0]?.id ?? null,
-  });
-
-  const mutations = useDashboardMutations(apiClient, activeOrgId, clearLiveEvents);
 
   const userCanManageOrg = canManageOrg(activeOrg?.role);
   const userCanMitigate = canMitigate(activeOrg?.role);
@@ -217,6 +200,26 @@ export function ConsoleShell({
     () => visibleIncidents.find((i) => i.id === search.incidentId) ?? visibleIncidents[0],
     [visibleIncidents, search.incidentId],
   );
+  const selectedIncidentId = selectedIncident?.id ?? null;
+  const showIncidents = tab === "overview" || tab === "incidents";
+
+  const incidentDetailQuery = useIncidentDetailQuery(
+    apiClient,
+    activeOrgId,
+    Boolean(apiToken) && showIncidents,
+    selectedIncidentId,
+  );
+
+  const { socketState, liveEvents, clearLiveEvents } = useDashboardRealtimeSync({
+    enabled: Boolean(apiToken && activeOrgId),
+    apiToken,
+    orgId: activeOrgId,
+    feedPaused,
+    logsFilter,
+    selectedIncidentId,
+  });
+
+  const mutations = useDashboardMutations(apiClient, activeOrgId, clearLiveEvents);
 
   const trafficSeries = useMemo(() => buildTrafficSeries(logs, search.range), [logs, search.range]);
   const vectorStats = useMemo(() => buildAttackVectors(incidents), [incidents]);
@@ -308,7 +311,6 @@ export function ConsoleShell({
   };
 
   const showCharts = tab === "overview" || tab === "incidents";
-  const showIncidents = tab === "overview" || tab === "incidents";
   const showMitigations = tab === "blocked";
   const showFeed = tab === "overview" || tab === "feed";
   const showServers = tab === "overview" || tab === "servers";
