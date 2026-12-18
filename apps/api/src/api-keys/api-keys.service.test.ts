@@ -124,21 +124,23 @@ function createDrizzleHarness() {
 }
 
 class TrackingApiKeyCache {
-  readonly deletedHashes: ApiKeyHash[] = [];
+  readonly revokedHashes: ApiKeyHash[] = [];
   readonly entries = new Map<ApiKeyHash, CachedApiKeyEntry>();
 
   get(keyHash: ApiKeyHash): Promise<CachedApiKeyEntry | null> {
     return Promise.resolve(this.entries.get(keyHash) ?? null);
   }
 
-  set(keyHash: ApiKeyHash, entry: CachedApiKeyEntry): Promise<void> {
-    this.entries.set(keyHash, entry);
+  setIfAbsent(keyHash: ApiKeyHash, entry: CachedApiKeyEntry): Promise<void> {
+    if (!this.entries.has(keyHash)) {
+      this.entries.set(keyHash, entry);
+    }
     return Promise.resolve();
   }
 
-  del(keyHash: ApiKeyHash): Promise<void> {
-    this.deletedHashes.push(keyHash);
-    this.entries.delete(keyHash);
+  markRevoked(keyHash: ApiKeyHash): Promise<void> {
+    this.revokedHashes.push(keyHash);
+    this.entries.set(keyHash, { status: "invalid" });
     return Promise.resolve();
   }
 
@@ -205,7 +207,7 @@ describe("ApiKeysService & ApiKeysController", () => {
     }
   });
 
-  it("revokes a key atomically in one COALESCE query, evicts cache, and stays idempotent", async () => {
+  it("revokes a key atomically in one COALESCE query, tombstones the cache, and stays idempotent", async () => {
     const { database, queries } = createDrizzleHarness();
     const cache = new TrackingApiKeyCache();
     const service = new ApiKeysService(database, cache as unknown as RedisApiKeyCache);
@@ -219,7 +221,7 @@ describe("ApiKeysService & ApiKeysController", () => {
     }
     const keyHash = hashApiKey(parsedRaw);
 
-    await cache.set(keyHash, {
+    await cache.setIfAbsent(keyHash, {
       status: "active",
       keyId: created.id,
       organizationId: ORG_A,
@@ -235,8 +237,8 @@ describe("ApiKeysService & ApiKeysController", () => {
     expect(revokeQueries[0]?.text).toContain('"api_keys"."organization_id" = $2');
     expect(firstRevoke.revokedAt).toBeInstanceOf(Date);
     expect("keyHash" in firstRevoke).toBe(false);
-    expect(cache.entries.has(keyHash)).toBe(false);
-    expect(cache.deletedHashes).toEqual([keyHash]);
+    expect(cache.entries.get(keyHash)).toEqual({ status: "invalid" });
+    expect(cache.revokedHashes).toEqual([keyHash]);
 
     const secondRevoke = await controller.revoke(ADMIN_ORG_A, created.id);
     expect(secondRevoke.revokedAt?.toISOString()).toBe(firstRevoke.revokedAt?.toISOString());
@@ -272,7 +274,7 @@ describe("ApiKeysService & ApiKeysController", () => {
       NotFoundException,
     );
 
-    expect(cache.deletedHashes).toEqual([]);
+    expect(cache.revokedHashes).toEqual([]);
     const listOrgA = await controller.list(OWNER_ORG_A);
     expect(listOrgA.keys[0]?.revokedAt).toBeNull();
   });
