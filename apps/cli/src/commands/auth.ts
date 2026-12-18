@@ -115,11 +115,21 @@ async function deviceLogin(ctx: CommandContext, options: Record<string, unknown>
   let intervalMs = Math.max(1, started.interval) * 1000;
   while (ctx.deps.now() < deadline) {
     await ctx.deps.sleep(intervalMs);
-    const polled = await ctx.api.request("POST", "/api/v1/device-auth/poll", {
-      auth: false,
-      schema: DeviceAuthCliPollResponseSchema,
-      body: { device_code: started.device_code },
-    });
+    let polled;
+    try {
+      polled = await ctx.api.request("POST", "/api/v1/device-auth/poll", {
+        auth: false,
+        schema: DeviceAuthCliPollResponseSchema,
+        body: { device_code: started.device_code },
+      });
+    } catch (error: unknown) {
+      // A deploy or network blip must not throw away a code the user may be approving right now.
+      if (error instanceof CliError && error.exitCode === ExitCode.UNAVAILABLE) {
+        ctx.info(`${error.message}; retrying until the code expires...`);
+        continue;
+      }
+      throw error;
+    }
     if (polled.status === "approved") {
       return polled.token;
     }
