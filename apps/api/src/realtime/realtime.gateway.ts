@@ -327,12 +327,12 @@ export class RealtimeGatewayService implements OnApplicationBootstrap, OnModuleD
         await Promise.all(
           event.deliveries.map(async (delivery) => {
             const sockets = this.hostSockets.get(hostMapKey(event.organizationId, delivery.hostId));
-            const targetSocket = sockets ? sockets.values().next().value : undefined;
-            if (!targetSocket) {
+            const newestSocket = sockets ? [...sockets].at(-1) : undefined;
+            if (!newestSocket) {
               return;
             }
             await this.dispatchMitigationToSocket(
-              targetSocket,
+              newestSocket,
               event.organizationId,
               delivery.hostId,
               event.mitigation,
