@@ -128,6 +128,14 @@ class FakeRedisService {
     return Promise.resolve();
   }
 
+  setNxEx(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    if (this.store.has(key)) {
+      return Promise.resolve(false);
+    }
+    this.store.set(key, { value, ttlSeconds });
+    return Promise.resolve(true);
+  }
+
   del(key: string): Promise<void> {
     this.deletedKeys.push(key);
     this.store.delete(key);
@@ -251,7 +259,8 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     expect(polled.status).toBe("approved");
     expect(redis.deletedKeys).toContain(codeRedisKey);
     expect(redis.deletedKeys).toContain(userRedisKey);
-    expect(redis.store.size).toBe(0);
+    // Only the decision claim remains, and it expires on its own.
+    expect([...redis.store.keys()]).toEqual([`device_pair:claim:${started.device_code}`]);
   });
 
   it("supports deny flow and deletes both keys after poll observes denial", async () => {
@@ -278,7 +287,7 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
 
     const secondPoll = await controller.poll({ device_code: started.device_code });
     expect(secondPoll).toEqual({ status: "expired" });
-    expect(redis.store.size).toBe(0);
+    expect([...redis.store.keys()]).toEqual([`device_pair:claim:${started.device_code}`]);
   });
 
   it("enforces owner/admin RBAC on approve and deny", async () => {
@@ -335,6 +344,88 @@ describe.serial("DeviceAuthService & DeviceAuthController", () => {
     await expect(controller.approve(ADMIN_AUTH, startedB.user_code)).rejects.toBeInstanceOf(
       ConflictException,
     );
+  });
+
+  for (const configured of [true, false]) {
+    it(`mints one credential when two approvals race for the same code (redis configured: ${configured})`, async () => {
+      const redis = new FakeRedisService(configured);
+      const { apiKeysService, createdNames } = createApiKeysServiceHarness();
+      const controller = new DeviceAuthController(
+        new DeviceAuthService(
+          redis as unknown as RedisService,
+          apiKeysService,
+          createPersonalTokensHarness().service,
+        ),
+      );
+
+      const started = await controller.start({ hostname: "double-click-host" });
+      const results = await Promise.allSettled([
+        controller.approve(OWNER_AUTH, started.user_code),
+        controller.approve(ADMIN_AUTH, started.user_code),
+      ]);
+
+      const approvals = results.filter((result) => result.status === "fulfilled");
+      const rejections = results.filter((result) => result.status === "rejected");
+      expect(approvals).toHaveLength(1);
+      expect(rejections).toHaveLength(1);
+      expect(rejections[0]?.reason).toBeInstanceOf(ConflictException);
+      expect(createdNames).toEqual(["double-click-host-agent"]);
+
+      // The agent receives the key the winning approval minted, not an orphan.
+      const winner = approvals[0]?.value;
+      expect(await controller.poll({ device_code: started.device_code })).toMatchObject({
+        status: "approved",
+        api_key_id: winner?.client === "agent" ? winner.apiKeyId : "no agent approval",
+      });
+    });
+  }
+
+  for (const configured of [true, false]) {
+    it(`releases the claim when minting fails so the code can be approved again (redis configured: ${configured})`, async () => {
+      const redis = new FakeRedisService(configured);
+      const { apiKeysService, createdNames } = createApiKeysServiceHarness();
+      const controller = new DeviceAuthController(
+        new DeviceAuthService(
+          redis as unknown as RedisService,
+          apiKeysService,
+          createPersonalTokensHarness().service,
+        ),
+      );
+      const createSpy = spyOn(apiKeysService, "create").mockRejectedValueOnce(
+        new Error("database unavailable"),
+      );
+
+      const started = await controller.start({ hostname: "retry-host" });
+      await expect(controller.approve(OWNER_AUTH, started.user_code)).rejects.toThrow(
+        "database unavailable",
+      );
+      expect((await controller.approve(OWNER_AUTH, started.user_code)).status).toBe("approved");
+      expect(createdNames).toEqual(["retry-host-agent"]);
+      createSpy.mockRestore();
+    });
+  }
+
+  it("lets exactly one of a racing approve and deny decide the code", async () => {
+    const redis = new FakeRedisService(true);
+    const { apiKeysService, createdNames } = createApiKeysServiceHarness();
+    const controller = new DeviceAuthController(
+      new DeviceAuthService(
+        redis as unknown as RedisService,
+        apiKeysService,
+        createPersonalTokensHarness().service,
+      ),
+    );
+
+    const started = await controller.start({ hostname: "contested-host" });
+    const [approved, denied] = await Promise.allSettled([
+      controller.approve(OWNER_AUTH, started.user_code),
+      controller.deny(ADMIN_AUTH, started.user_code),
+    ]);
+
+    expect(approved?.status).toBe("fulfilled");
+    expect(denied?.status === "rejected" ? denied.reason : null).toBeInstanceOf(ConflictException);
+    expect(createdNames).toEqual(["contested-host-agent"]);
+    expect((await controller.poll({ device_code: started.device_code })).status).toBe("approved");
   });
 
   it("expires pending records after 600s and keeps resolved records alive for at least 60s", async () => {
