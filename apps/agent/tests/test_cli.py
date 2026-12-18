@@ -573,3 +573,23 @@ def test_python_module_entrypoints_execute_cleanly() -> None:
             check=False,
         )
         assert proc.returncode == 0, f"{args} failed: {proc.stderr}"
+
+
+def test_run_loads_default_agent_env_written_by_auth(tmp_path: Path) -> None:
+    env_file = tmp_path / "agent.env"
+    env_file.write_text(
+        "CYBERLEDGER_API_URL=https://api.cyberledger.dev\n"
+        "CYBERLEDGER_API_KEY=cl_live_from_auth\n"
+        "CYBERLEDGER_FIREWALL_BACKEND=dry_run\n",
+        encoding="utf-8",
+    )
+    with (
+        patch.dict("os.environ", {}, clear=True),
+        patch("cyberledger_agent.cli.DEFAULT_ENV_FILE", str(env_file)),
+        patch("cyberledger_agent.cli.SoarAgentClient") as agent_client,
+    ):
+        exit_code = main_cli(["run"])
+
+    assert exit_code == 0
+    config = agent_client.call_args.args[0]
+    assert config.api_key == "cl_live_from_auth"
