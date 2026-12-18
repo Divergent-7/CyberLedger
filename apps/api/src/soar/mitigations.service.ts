@@ -421,6 +421,10 @@ export class MitigationsService {
       mitigation.id,
     );
 
+    if (params.triggerSource === "auto_expiry" && params.incidentId) {
+      await this.incidents.reopenIfMitigated(params.organizationId, params.incidentId);
+    }
+
     await this.realtimeBus.publish({
       type: "mitigation:created",
       organizationId: params.organizationId,
