@@ -364,6 +364,10 @@ export function useDashboardRealtimeSync(options: {
 
     return connectDashboardSocket(apiToken, orgId, {
       onStatusChange: (status) => setSocketState(status),
+      // Refetching the session mints a fresh token; the new apiToken re-runs this effect.
+      onTokenExpired: () => {
+        void queryClient.invalidateQueries({ queryKey: dashboardKeys.session });
+      },
       onIncidentUpserted: ({ created, incident }) => {
         queryClient.setQueryData<ApiIncident[]>(dashboardKeys.incidents(orgId), (prev = []) =>
           upsertIncidentList(prev, incident),
