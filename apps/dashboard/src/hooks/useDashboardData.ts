@@ -9,6 +9,7 @@ import {
   fmtTime,
   getTimeRangeStartIso,
   markIncidentMitigated,
+  mergeIngestedLogs,
   upsertIncidentList,
   upsertMitigationList,
 } from "@/lib/telemetry";
@@ -25,10 +26,9 @@ import type {
   CustomFieldMappings,
   FeedRow,
   IncidentStatus,
-  LogSourceLayer,
+  LogsQueryFilter,
   NoiseFilterRules,
   SessionResponse,
-  TimeRange,
   UserOrganization,
 } from "@/lib/types";
 
@@ -71,13 +71,6 @@ export function formatError(err: unknown, fallback: string): string {
   if (err instanceof ApiRequestError) return err.message;
   if (err instanceof Error && err.message) return err.message;
   return fallback;
-}
-
-export interface LogsQueryFilter {
-  range: TimeRange;
-  hostId: string;
-  layerFilter: LogSourceLayer | "all";
-  query: string;
 }
 
 export const dashboardKeys = {
@@ -463,17 +456,7 @@ export function useDashboardRealtimeSync(options: {
         if (feedPausedRef.current || incoming.length === 0) return;
         queryClient.setQueryData<ApiLogsResponse>(
           dashboardKeys.logs(orgId, logsFilterRef.current),
-          (prev) => {
-            if (!prev) return prev;
-            const existingIds = new Set(prev.logs.map((row) => row.id));
-            const fresh = incoming.filter((row) => !existingIds.has(row.id));
-            if (fresh.length === 0) return prev;
-            return {
-              ...prev,
-              logs: [...fresh, ...prev.logs].slice(0, 200),
-              total: prev.total + fresh.length,
-            };
-          },
+          (prev) => prev && mergeIngestedLogs(prev, incoming, logsFilterRef.current),
         );
       },
     });
