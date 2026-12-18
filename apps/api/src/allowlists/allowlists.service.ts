@@ -21,12 +21,10 @@ function assertCanManageAllowlists(auth: VerifiedUserAuth): void {
   }
 }
 
+// Drizzle wraps Bun SQL's PostgresError as `cause`; the SQLSTATE is on `errno`
+// (`code` is the generic "ERR_POSTGRES_SERVER_ERROR").
 function isPgUniqueViolation(error: unknown): boolean {
-  if (!error || typeof error !== "object") {
-    return false;
-  }
-  const err = error as { code?: unknown; cause?: { code?: unknown } };
-  return err.code === "23505" || err.cause?.code === "23505";
+  return (error as { cause?: { errno?: unknown } } | null)?.cause?.errno === "23505";
 }
 
 @Injectable()
