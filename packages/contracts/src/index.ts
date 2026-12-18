@@ -13,12 +13,28 @@ export const ApiKeyNameSchema = z
   .min(1, "API key name is required")
   .max(120, "API key name must be at most 120 characters");
 
+/**
+ * ipaddr.js `isValid` also accepts octal, hex, short and integer IPv4 ("010.0.0.1" parses as
+ * 8.0.0.1), which Postgres `inet` reads as decimal or rejects. Accept dotted-quad decimal IPv4
+ * only, alone or as the tail of an IPv6 address. `node:net` is not available in the dashboard bundle.
+ */
+function isStrictIp(value: string): boolean {
+  if (ipaddr.IPv4.isValidFourPartDecimal(value)) {
+    return true;
+  }
+  if (!ipaddr.IPv6.isValid(value)) {
+    return false;
+  }
+  const tail = value.slice(value.lastIndexOf(":") + 1);
+  return !tail.includes(".") || ipaddr.IPv4.isValidFourPartDecimal(tail);
+}
+
 export function isValidIp(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || trimmed.includes("/")) {
     return false;
   }
-  return ipaddr.isValid(trimmed);
+  return isStrictIp(trimmed);
 }
 
 /**
@@ -33,7 +49,7 @@ export function normalizeCidrInput(raw: string): string | null {
 
   const slashIndex = trimmed.indexOf("/");
   if (slashIndex === -1) {
-    if (!ipaddr.isValid(trimmed)) {
+    if (!isStrictIp(trimmed)) {
       return null;
     }
     try {
@@ -51,7 +67,7 @@ export function normalizeCidrInput(raw: string): string | null {
 
   const addressPart = trimmed.slice(0, slashIndex);
   const prefixRaw = trimmed.slice(slashIndex + 1);
-  if (!/^\d{1,3}$/.test(prefixRaw) || !ipaddr.isValid(addressPart)) {
+  if (!/^\d{1,3}$/.test(prefixRaw) || !isStrictIp(addressPart)) {
     return null;
   }
 
