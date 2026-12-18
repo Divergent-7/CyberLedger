@@ -97,7 +97,10 @@ async function runCli(argv: readonly string[]): Promise<void> {
 
   try {
     const rows = await client.begin("READ ONLY", async (tx) => {
-      return await tx.unsafe(options.sql, options.params);
+      // A bare `tx.unsafe(sql)` without params uses the simple protocol, which runs
+      // "COMMIT; <write>" outside the read-only transaction. Nesting it in a tagged
+      // query forces a prepared statement, which Postgres limits to one command.
+      return await tx`${tx.unsafe(options.sql, options.params)}`;
     });
     // eslint-disable-next-line no-console -- CLI stdout output
     console.log(JSON.stringify(Array.from(rows), null, 2));
