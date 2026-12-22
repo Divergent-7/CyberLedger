@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 
 import { Server } from "socket.io";
 
-import type * as SocketModule from "./socket";
+import { connectDashboardSocket, type DashboardSocketHandlers } from "./socket";
 
 const noop = () => {};
 
@@ -16,9 +16,7 @@ function jwt(expSecondsFromNow: number, sub = "user-1"): string {
 const VALID = jwt(3600);
 const EXPIRED = jwt(-60);
 
-function handlersWith(
-  overrides: Partial<SocketModule.DashboardSocketHandlers>,
-): SocketModule.DashboardSocketHandlers {
+function handlersWith(overrides: Partial<DashboardSocketHandlers>): DashboardSocketHandlers {
   return {
     onStatusChange: noop,
     onTokenExpired: noop,
@@ -33,7 +31,9 @@ function handlersWith(
 
 describe("connectDashboardSocket", () => {
   let io: Server;
-  let connectDashboardSocket: typeof SocketModule.connectDashboardSocket;
+  let baseUrl: string;
+  const connect = (token: string, organizationId: string, handlers: DashboardSocketHandlers) =>
+    connectDashboardSocket(token, organizationId, handlers, baseUrl);
   const rejectedTokens = new Set<string>([EXPIRED]);
 
   beforeAll(async () => {
@@ -45,8 +45,7 @@ describe("connectDashboardSocket", () => {
     });
     await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
     const { port } = httpServer.address() as AddressInfo;
-    process.env.VITE_API_URL = `http://127.0.0.1:${port}`;
-    ({ connectDashboardSocket } = await import("./socket"));
+    baseUrl = `http://127.0.0.1:${port}`;
   });
 
   afterAll(async () => {
@@ -55,7 +54,7 @@ describe("connectDashboardSocket", () => {
 
   it("asks for a fresh token when the server rejects an expired one", async () => {
     const expired = Promise.withResolvers<void>();
-    const disconnect = connectDashboardSocket(
+    const disconnect = connect(
       EXPIRED,
       "org-1",
       handlersWith({ onTokenExpired: () => expired.resolve() }),
@@ -70,7 +69,7 @@ describe("connectDashboardSocket", () => {
     rejectedTokens.add(token);
     const rejected = Promise.withResolvers<void>();
     let refreshes = 0;
-    const disconnect = connectDashboardSocket(
+    const disconnect = connect(
       token,
       "org-1",
       handlersWith({
@@ -90,7 +89,7 @@ describe("connectDashboardSocket", () => {
 
   it("connects with a valid token", async () => {
     const connected = Promise.withResolvers<void>();
-    const disconnect = connectDashboardSocket(
+    const disconnect = connect(
       VALID,
       "org-1",
       handlersWith({

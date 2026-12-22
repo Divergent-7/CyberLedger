@@ -62,10 +62,11 @@ export function connectDashboardSocket(
   token: string,
   organizationId: string,
   handlers: DashboardSocketHandlers,
+  baseUrl: string = API_URL,
 ): () => void {
   handlers.onStatusChange("connecting");
 
-  const socket: Socket = io(`${API_URL}/dashboard`, {
+  const socket: Socket = io(`${baseUrl}/dashboard`, {
     auth: {
       token,
       organizationId,
