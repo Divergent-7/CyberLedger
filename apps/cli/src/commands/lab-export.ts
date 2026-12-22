@@ -321,7 +321,9 @@ async function exportTrainingTable(ctx: CommandContext, options: LabExportOption
             ? new CliError(`The training-rows stream broke: ${error.message}`, {
                 code: "stream_interrupted",
                 exitCode: ExitCode.UNAVAILABLE,
-                hint: "Retry the export; nothing was written to --out.",
+                hint: toStdout
+                  ? "Retry the export; the rows already printed to stdout are incomplete."
+                  : "Retry the export; nothing was written to --out.",
               })
             : error;
         }
