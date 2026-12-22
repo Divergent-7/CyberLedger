@@ -199,7 +199,8 @@ export function registerAuthCommands(program: Command, deps: CliDeps): void {
             }
           } catch (error: unknown) {
             // An already-invalid token needs no revocation; still clear it locally.
-            if (!(error instanceof CliError) || error.exitCode !== ExitCode.AUTH) throw error;
+            // A 403 (read-only token) means the token is still live, so keep it.
+            if (!(error instanceof CliError) || error.code !== "unauthenticated") throw error;
           }
         }
         await deleteCredentials(deps.configDir);
