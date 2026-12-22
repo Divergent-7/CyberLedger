@@ -59,19 +59,23 @@ export class IngestQueueService implements OnModuleDestroy {
   }
 
   /**
-   * `deduplicationId` must not contain ":" or be an integer (BullMQ id rules). With a TTL the
+   * `null` always enqueues. `deduplicationId` must not contain ":" or be an integer (BullMQ id rules). With a TTL the
    * key outlives job completion and retention trimming, so a late resend is still dropped.
    */
-  async enqueueBatch(data: IngestBatchJobData, deduplicationId: string): Promise<string> {
+  async enqueueBatch(data: IngestBatchJobData, deduplicationId: string | null): Promise<string> {
     const queue = this.getQueue();
     if (!queue) {
       throw new ServiceUnavailableException("Ingestion queue is unavailable");
     }
 
     try {
-      const job = await queue.add(INGEST_JOB_NAME, data, {
-        deduplication: { id: deduplicationId, ttl: INGEST_DEDUPLICATION_TTL_MS },
-      });
+      const job = await queue.add(
+        INGEST_JOB_NAME,
+        data,
+        deduplicationId === null
+          ? undefined
+          : { deduplication: { id: deduplicationId, ttl: INGEST_DEDUPLICATION_TTL_MS } },
+      );
       return job.id ?? "queued";
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

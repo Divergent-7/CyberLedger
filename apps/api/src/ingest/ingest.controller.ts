@@ -12,7 +12,25 @@ import {
   type IngestAcceptedResponse,
   type IngestBatchJobData,
   IngestBatchSchema,
+  type ParsedIngestBatch,
 } from "./ingest.schema.js";
+
+/**
+ * Fluent Bit resends a batch whose response it never received. The same org and body map to the
+ * job already queued instead of a second job that double-counts every event. Without a timestamp
+ * on every event, two real batches (repeated failed logins, say) can be identical, so those are
+ * never deduplicated.
+ */
+function resendDeduplicationId(
+  organizationId: string,
+  batch: ParsedIngestBatch,
+  body: unknown,
+): string | null {
+  if (batch.events.some((event) => event.timestamp === null)) {
+    return null;
+  }
+  return `${organizationId}-${createHash("sha256").update(JSON.stringify(body)).digest("hex")}`;
+}
 
 @Controller("api/v1/ingest")
 @UseGuards(ApiKeyGuard)
@@ -36,12 +54,9 @@ export class IngestController {
       receivedAt,
     };
 
-    // Fluent Bit resends a batch whose response it never received. The same org and body map
-    // to the job already queued instead of a second job that double-counts every event.
-    const bodyHash = createHash("sha256").update(JSON.stringify(body)).digest("hex");
     const jobId = await this.ingestQueue.enqueueBatch(
       jobData,
-      `${apiKey.organizationId}-${bodyHash}`,
+      resendDeduplicationId(apiKey.organizationId, parsed, body),
     );
 
     return {
