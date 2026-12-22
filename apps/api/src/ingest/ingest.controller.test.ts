@@ -21,9 +21,11 @@ const API_KEY_AUTH: VerifiedApiKeyAuth = {
 
 class RecordingIngestQueue {
   readonly jobs: IngestBatchJobData[] = [];
+  readonly deduplicationIds: string[] = [];
 
-  enqueueBatch(data: IngestBatchJobData): Promise<string> {
+  enqueueBatch(data: IngestBatchJobData, deduplicationId: string): Promise<string> {
     this.jobs.push(data);
+    this.deduplicationIds.push(deduplicationId);
     return Promise.resolve(`job-${this.jobs.length}`);
   }
 }
@@ -71,6 +73,28 @@ describe("IngestController & IngestBatchSchema", () => {
     expect(job?.events[1]?.serviceName).toBe("auth-api");
     expect(job?.events[1]?.message).toBe("Invalid login");
     expect(job?.events[1]?.timestamp).toBe(1_796_321_401_000);
+  });
+
+  it("gives a resent batch the same deduplication id, scoped to the org", async () => {
+    const queue = new RecordingIngestQueue();
+    const controller = new IngestController(queue as unknown as IngestQueueService);
+    const batch = { hostname: "edge-01", source_layer: "nginx", events: ["line one", "line two"] };
+    const otherOrg: VerifiedApiKeyAuth = {
+      ...API_KEY_AUTH,
+      organizationId: "99999999-9999-4999-8999-999999999999",
+    };
+
+    await controller.ingest(API_KEY_AUTH, batch);
+    await controller.ingest(API_KEY_AUTH, structuredClone(batch));
+    await controller.ingest(API_KEY_AUTH, { ...batch, events: ["line one", "line three"] });
+    await controller.ingest(otherOrg, batch);
+
+    const [first, resent, changed, otherOrgId] = queue.deduplicationIds;
+    expect(resent).toBe(first);
+    expect(changed).not.toBe(first);
+    expect(otherOrgId).not.toBe(first);
+    // BullMQ ids must not contain ":" or parse as an integer.
+    expect(first).toMatch(new RegExp(`^${API_KEY_AUTH.organizationId}-[0-9a-f]{64}$`));
   });
 
   it("supports mixed per-event source_layer without a batch-level source_layer", async () => {
