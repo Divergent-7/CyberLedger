@@ -2,7 +2,7 @@ import { Injectable, Logger, type OnModuleDestroy } from "@nestjs/common";
 import { Queue } from "bullmq";
 import type { Redis } from "ioredis";
 
-import { RedisService } from "../redis/redis.service.js";
+import { RedisService, waitForFirstConnect } from "../redis/redis.service.js";
 
 export const SOAR_QUEUE_NAME = "cyberledger-soar";
 export const AUTO_UNBLOCK_JOB_NAME = "auto-unblock";
@@ -23,12 +23,13 @@ export type SoarJobData = AutoUnblockJobData | Record<string, never>;
 export class SoarQueueService implements OnModuleDestroy {
   private readonly logger = new Logger(SoarQueueService.name);
   private connection: Redis | null = null;
+  private firstConnect: Promise<void> | null = null;
   private queue: Queue<SoarJobData> | null = null;
 
   constructor(private readonly redis: RedisService) {}
 
   async scheduleAutoUnblock(data: AutoUnblockJobData, expiresAt: Date): Promise<string | null> {
-    const queue = this.getQueue();
+    const queue = await this.getQueue();
     if (!queue) {
       this.logger.warn(
         `REDIS_URL is not configured; skipping delayed auto-unblock schedule for mitigation ${data.mitigationId}`,
@@ -65,7 +66,7 @@ export class SoarQueueService implements OnModuleDestroy {
    * worker instance can call this at boot and BullMQ still runs one sweep per interval.
    */
   async scheduleExpirySweep(): Promise<void> {
-    const queue = this.getQueue();
+    const queue = await this.getQueue();
     if (!queue) {
       throw new Error("REDIS_URL is required to schedule the block expiry sweep.");
     }
@@ -81,8 +82,9 @@ export class SoarQueueService implements OnModuleDestroy {
     );
   }
 
-  private getQueue(): Queue<SoarJobData> | null {
+  private async getQueue(): Promise<Queue<SoarJobData> | null> {
     if (this.queue) {
+      await this.firstConnect;
       return this.queue;
     }
 
@@ -92,6 +94,7 @@ export class SoarQueueService implements OnModuleDestroy {
     }
 
     this.connection = connection;
+    this.firstConnect = waitForFirstConnect(connection);
     this.queue = new Queue<SoarJobData>(SOAR_QUEUE_NAME, {
       connection,
       skipWaitingForReady: true,
@@ -100,6 +103,7 @@ export class SoarQueueService implements OnModuleDestroy {
     this.queue.on("error", (error: Error) => {
       this.logger.warn(`BullMQ SOAR queue error: ${error.message}`);
     });
+    await this.firstConnect;
     return this.queue;
   }
 

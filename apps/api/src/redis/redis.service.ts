@@ -24,6 +24,31 @@ export function validateRedisUrl(redisUrl: string): string {
   return redisUrl;
 }
 
+const PRODUCER_CONNECT_WAIT_MS = 2_000;
+
+/**
+ * Settles once a new producer client's first connect succeeds, fails, or takes too long. It never
+ * rejects: after a failed connect the next command throws, which is how callers see an outage.
+ */
+export function waitForFirstConnect(client: Redis): Promise<void> {
+  if (client.status === "ready") {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const settle = () => {
+      clearTimeout(timer);
+      client.off("ready", settle);
+      client.off("error", settle);
+      client.off("end", settle);
+      resolve();
+    };
+    const timer = setTimeout(settle, PRODUCER_CONNECT_WAIT_MS);
+    client.once("ready", settle);
+    client.once("error", settle);
+    client.once("end", settle);
+  });
+}
+
 @Injectable()
 export class RedisService implements OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
@@ -55,6 +80,7 @@ export class RedisService implements OnModuleDestroy {
     return client;
   }
 
+  /** Commands throw while disconnected, so await `waitForFirstConnect` before the first one. */
   createProducerClient(): Redis | null {
     if (!this.redisUrl) {
       return null;

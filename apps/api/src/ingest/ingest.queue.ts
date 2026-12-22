@@ -7,7 +7,7 @@ import {
 import { Queue } from "bullmq";
 import type { Redis } from "ioredis";
 
-import { RedisService } from "../redis/redis.service.js";
+import { RedisService, waitForFirstConnect } from "../redis/redis.service.js";
 import type { IngestBatchJobData } from "./ingest.schema.js";
 
 export const INGEST_QUEUE_NAME = "cyberledger-ingest";
@@ -33,12 +33,14 @@ export const INGEST_DEFAULT_JOB_OPTIONS = {
 export class IngestQueueService implements OnModuleDestroy {
   private readonly logger = new Logger(IngestQueueService.name);
   private connection: Redis | null = null;
+  private firstConnect: Promise<void> | null = null;
   private queue: Queue<IngestBatchJobData> | null = null;
 
   constructor(private readonly redis: RedisService) {}
 
-  private getQueue(): Queue<IngestBatchJobData> | null {
+  private async getQueue(): Promise<Queue<IngestBatchJobData> | null> {
     if (this.queue) {
+      await this.firstConnect;
       return this.queue;
     }
 
@@ -48,6 +50,7 @@ export class IngestQueueService implements OnModuleDestroy {
     }
 
     this.connection = connection;
+    this.firstConnect = waitForFirstConnect(connection);
     this.queue = new Queue<IngestBatchJobData>(INGEST_QUEUE_NAME, {
       connection,
       skipWaitingForReady: true,
@@ -57,6 +60,7 @@ export class IngestQueueService implements OnModuleDestroy {
     this.queue.on("error", (error: Error) => {
       this.logger.warn(`Ingest queue error: ${error.message}`);
     });
+    await this.firstConnect;
     return this.queue;
   }
 
@@ -65,7 +69,7 @@ export class IngestQueueService implements OnModuleDestroy {
    * key outlives job completion and retention trimming, so a late resend is still dropped.
    */
   async enqueueBatch(data: IngestBatchJobData, deduplicationId: string | null): Promise<string> {
-    const queue = this.getQueue();
+    const queue = await this.getQueue();
     if (!queue) {
       throw new ServiceUnavailableException("Ingestion queue is unavailable");
     }
