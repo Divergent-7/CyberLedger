@@ -202,7 +202,7 @@ describe("IngestController & IngestBatchSchema", () => {
 
   it("returns 503 ServiceUnavailableException when Redis queue is unconfigured", async () => {
     const unconfiguredRedis = {
-      createBlockingClient: () => null,
+      createProducerClient: () => null,
     } as unknown as RedisService;
     const queueService = new IngestQueueService(unconfiguredRedis);
     const controller = new IngestController(queueService);
