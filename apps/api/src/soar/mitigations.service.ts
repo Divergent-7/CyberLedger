@@ -341,6 +341,19 @@ export class MitigationsService {
     return rows;
   }
 
+  /**
+   * Gives a host a pending delivery for every block that is live in its org, such as a host
+   * enrolled after the block was issued. Existing deliveries, whatever their status, are kept.
+   */
+  async backfillActiveBlockDeliveries(organizationId: string, hostId: string): Promise<void> {
+    await this.database.db.execute(sql`
+      INSERT INTO ${mitigationDeliveries} ("mitigation_id", "host_id", "status")
+      SELECT active_blocks."id", ${hostId}, 'pending'
+      FROM (${this.activeBlocks(organizationId)}) AS active_blocks
+      ON CONFLICT ("mitigation_id", "host_id") DO NOTHING
+    `);
+  }
+
   async recordDeliveryOutcome(
     organizationId: string,
     hostId: string,
@@ -527,22 +540,31 @@ export class MitigationsService {
   }
 
   private async hasActiveBlock(organizationId: string, targetIp: string): Promise<boolean> {
-    const [latest] = await this.database.db
-      .select({
-        action: mitigations.action,
-        expiresAt: mitigations.expiresAt,
-      })
+    const [block] = await this.activeBlocks(organizationId, targetIp).limit(1);
+    return block !== undefined;
+  }
+
+  /** Blocks in force now: the IP's latest mitigation is a block that has not expired. */
+  private activeBlocks(organizationId: string, targetIp?: string) {
+    const latestPerIp = this.database.db
+      .selectDistinctOn([mitigations.targetIp])
       .from(mitigations)
       .where(
         and(
           eq(mitigations.organizationId, organizationId),
-          eq(mitigations.targetIp, targetIp),
-          or(isNull(mitigations.expiresAt), gt(mitigations.expiresAt, sql`NOW()`)),
+          targetIp === undefined ? undefined : eq(mitigations.targetIp, targetIp),
         ),
       )
-      .orderBy(desc(mitigations.createdAt))
-      .limit(1);
-
-    return latest?.action === "block";
+      .orderBy(mitigations.targetIp, desc(mitigations.createdAt))
+      .as("latest_per_ip");
+    return this.database.db
+      .select()
+      .from(latestPerIp)
+      .where(
+        and(
+          eq(latestPerIp.action, "block"),
+          or(isNull(latestPerIp.expiresAt), gt(latestPerIp.expiresAt, sql`NOW()`)),
+        ),
+      );
   }
 }
