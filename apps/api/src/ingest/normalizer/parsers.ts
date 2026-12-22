@@ -44,7 +44,9 @@ const SSH_ACCEPTED_RE =
 const SSH_INVALID_USER_RE = /Invalid user\s+(\S+)\s+from\s+(\S+)(?:\s+port\s+(\d+))?/i;
 const SSH_DISCONNECT_RE =
   /(?:Disconnected from|Connection closed by)\s+(?:(invalid|authenticating)\s+)?user\s+(\S+)\s+(\S+)\s+port\s+(\d+)/i;
-const SUDO_EXEC_RE = /^\s*(\S+)\s*:.*\bUSER=([^\s;]+).*\bCOMMAND=(.+)$/;
+// sudo logs a rejection reason ("3 incorrect password attempts", "user NOT in sudoers")
+// as the first segment, before the key=value fields.
+const SUDO_EXEC_RE = /^\s*(\S+)\s*:\s*([^;=]+;)?.*\bUSER=([^\s;]+).*\bCOMMAND=(.+)$/;
 const PAM_AUTH_FAIL_RE = /authentication failure;/i;
 const PAM_RHOST_RE = /\brhost=([^\s]+)/;
 const PAM_USER_RE = /\buser=([^\s]+)/;
@@ -529,9 +531,10 @@ function parseLinuxAuthEvent(
     severityInitial = severityInitial ?? (isPreauth ? "low" : "info");
   } else if (sudoMatch) {
     username = username ?? parseNonDashString(sudoMatch[1]);
-    const targetUser = parseNonDashString(sudoMatch[2]);
+    const rejected = sudoMatch[2] !== undefined;
+    const targetUser = parseNonDashString(sudoMatch[3]);
     action = action ?? "sudo_exec";
-    outcome = outcome ?? "success";
+    outcome = outcome ?? (rejected ? "failure" : "success");
     severityInitial = severityInitial ?? (targetUser === "root" ? "medium" : "info");
   } else if (PAM_AUTH_FAIL_RE.test(body)) {
     const rhostMatch = PAM_RHOST_RE.exec(body);
