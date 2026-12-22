@@ -87,7 +87,8 @@ export async function run(argv: readonly string[], deps: CliDeps): Promise<ExitC
         error.code === "commander.version" ||
         error.code === "commander.help"
       ) {
-        return ExitCode.OK;
+        // Commander shows help with exitCode 1 when a group command gets no subcommand.
+        return error.exitCode === 0 ? ExitCode.OK : ExitCode.USAGE;
       }
       if (error.code === "commander.executeSubCommandAsync") {
         return ExitCode.OK;
