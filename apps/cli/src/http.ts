@@ -117,13 +117,14 @@ export function errorForStatus(status: number, message: string, details?: unknow
 export class ApiClient {
   constructor(private readonly options: ApiClientOptions) {}
 
-  get apiUrl(): string {
-    return this.options.apiUrl;
-  }
-
   async request<T>(method: HttpMethod, path: string, init: RequestOptions<T>): Promise<T> {
     const response = await this.send(method, path, init, "application/json");
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error: unknown) {
+      throw this.networkError(error);
+    }
     let payload: unknown = null;
     if (text) {
       try {
@@ -197,12 +198,7 @@ export class ApiClient {
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
       });
     } catch (error: unknown) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new CliError(`Could not reach ${this.options.apiUrl}: ${reason}`, {
-        code: "network_error",
-        exitCode: ExitCode.UNAVAILABLE,
-        hint: "Check your network and --api-url / CYBERLEDGER_API_URL.",
-      });
+      throw this.networkError(error);
     }
 
     if (!response.ok) {
@@ -218,5 +214,14 @@ export class ApiClient {
       throw errorForStatus(response.status, message, body?.issues);
     }
     return response;
+  }
+
+  private networkError(error: unknown): CliError {
+    const reason = error instanceof Error ? error.message : String(error);
+    return new CliError(`Could not reach ${this.options.apiUrl}: ${reason}`, {
+      code: "network_error",
+      exitCode: ExitCode.UNAVAILABLE,
+      hint: "Check your network and --api-url / CYBERLEDGER_API_URL.",
+    });
   }
 }
