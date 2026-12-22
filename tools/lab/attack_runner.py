@@ -1266,7 +1266,12 @@ class LabScheduler:
             gap_seconds = float(sched.min_gap_seconds)
         start_at = last_end + timedelta(seconds=gap_seconds)
         if start_at < now:
-            start_at = now
+            # The gap already elapsed (a new day after midnight, or a resume):
+            # start like a fresh run, with jitter, so days never begin at 00:00:00.
+            slack = (latest_start - now).total_seconds()
+            start_at = now + timedelta(
+                seconds=self.rng.uniform(0, min(sched.start_jitter_seconds, slack))
+            )
         return NextSession(label=label, start_at=start_at, infeasible=False)
 
 
