@@ -165,59 +165,71 @@ function createMitigationsHarness(
     updatedDelivery?: unknown[] | null;
     mitigatedIncidentRow?: unknown[] | null;
     settingsRow?: unknown[] | null;
+    dueBlocks?: unknown[][];
+    failFanOut?: boolean;
   } = {},
 ) {
   const queries: RecordedQuery[] = [];
   const scheduledJobs: Array<{ data: AutoUnblockJobData; expiresAt: Date }> = [];
   const publishedEvents: RealtimeEvent[] = [];
 
-  const database = createTestDatabaseService((text, values) => {
-    queries.push({ text, values });
+  const database = createTestDatabaseService(
+    (text, values) => {
+      queries.push({ text, values });
 
-    if (text.includes('from "organization_settings"')) {
-      return options.settingsRow ? [options.settingsRow] : [];
-    }
+      if (text.includes("distinct on")) {
+        return options.dueBlocks ?? [];
+      }
 
-    if (text.startsWith('insert into "mitigations"')) {
-      return [options.insertedMitigation ?? makeMitigationTuple()];
-    }
+      if (text.includes('from "organization_settings"')) {
+        return options.settingsRow ? [options.settingsRow] : [];
+      }
 
-    if (text.includes('INSERT INTO "mitigation_deliveries"')) {
-      return [
-        {
-          id: DELIVERY_ID,
-          mitigation_id: MITIGATION_ID,
-          host_id: HOST_ID,
-          status: "pending",
-          error_message: null,
-          applied_at: null,
-          updated_at: "2026-12-03T18:10:00.000Z",
-        },
-      ];
-    }
+      if (text.startsWith('insert into "mitigations"')) {
+        return [options.insertedMitigation ?? makeMitigationTuple()];
+      }
 
-    if (text.startsWith('update "incidents"')) {
-      return options.mitigatedIncidentRow === null
-        ? []
-        : [options.mitigatedIncidentRow ?? makeIncidentTuple()];
-    }
+      if (text.includes('INSERT INTO "mitigation_deliveries"')) {
+        if (options.failFanOut) {
+          throw new Error("simulated fan-out failure");
+        }
+        return [
+          {
+            id: DELIVERY_ID,
+            mitigation_id: MITIGATION_ID,
+            host_id: HOST_ID,
+            status: "pending",
+            error_message: null,
+            applied_at: null,
+            updated_at: "2026-12-03T18:10:00.000Z",
+          },
+        ];
+      }
 
-    if (text.startsWith('select "action", "expires_at" from "mitigations"')) {
-      return options.activeBlockRow ? [options.activeBlockRow] : [];
-    }
+      if (text.startsWith('update "incidents"')) {
+        return options.mitigatedIncidentRow === null
+          ? []
+          : [options.mitigatedIncidentRow ?? makeIncidentTuple()];
+      }
 
-    if (text.includes('from "mitigations"')) {
-      return options.latestMitigation ? [options.latestMitigation] : [];
-    }
+      if (text.startsWith('select "action", "expires_at" from "mitigations"')) {
+        return options.activeBlockRow ? [options.activeBlockRow] : [];
+      }
 
-    if (text.startsWith('update "mitigation_deliveries"')) {
-      return options.updatedDelivery === null
-        ? []
-        : [options.updatedDelivery ?? makeDeliveryTuple()];
-    }
+      if (text.includes('from "mitigations"')) {
+        return options.latestMitigation ? [options.latestMitigation] : [];
+      }
 
-    return [];
-  });
+      if (text.startsWith('update "mitigation_deliveries"')) {
+        return options.updatedDelivery === null
+          ? []
+          : [options.updatedDelivery ?? makeDeliveryTuple()];
+      }
+
+      return [];
+    },
+    { recordTransactions: true },
+  );
   const allowlists = {
     findMatchingAllowlist: () => Promise.resolve(options.allowlistMatch ?? null),
   } as unknown as AllowlistsService;
@@ -437,6 +449,83 @@ describe("MitigationsService & MitigationsController", () => {
 
     expect(queries.some((q) => q.text.startsWith('update "incidents"'))).toBe(false);
     expect(publishedEvents.map((event) => event.type)).toEqual(["mitigation:created"]);
+  });
+
+  it("expireDueBlocks unblocks every IP whose latest row is a block past expiry plus grace", async () => {
+    const now = new Date("2026-12-03T20:00:00.000Z");
+    const { service, queries, publishedEvents } = createMitigationsHarness({
+      dueBlocks: [makeMitigationTuple({ expiresAt: new Date("2026-12-03T19:10:00.000Z") })],
+      insertedMitigation: makeMitigationTuple({
+        id: "019a4f30-7c1b-7000-8000-000000000502",
+        action: "unblock",
+        triggerSource: "auto_expiry",
+        durationMinutes: null,
+        expiresAt: null,
+      }),
+    });
+
+    expect(await service.expireDueBlocks(now)).toBe(1);
+
+    const sweep = queries.find((q) => q.text.includes("distinct on"));
+    // Five minutes of grace, so the per-block delayed job normally wins.
+    expect(sweep?.values).toContain("2026-12-03T19:55:00.000Z");
+    const unblock = queries.find((q) => q.text.startsWith('insert into "mitigations"'));
+    expect(unblock?.values).toEqual(
+      expect.arrayContaining([ORG_ID, "203.0.113.45", "unblock", "auto_expiry"]),
+    );
+    expect(publishedEvents.map((event) => event.type)).toContain("mitigation:created");
+  });
+
+  it("expireDueBlocks writes nothing when no block is due", async () => {
+    const { service, queries } = createMitigationsHarness({ dueBlocks: [] });
+
+    expect(await service.expireDueBlocks(new Date("2026-12-03T20:00:00.000Z"))).toBe(0);
+    expect(queries.some((q) => q.text.startsWith('insert into "mitigations"'))).toBe(false);
+  });
+
+  it("rolls back the block row when fan-out fails, so a retry is not skipped as already blocked", async () => {
+    const { controller, queries, scheduledJobs, publishedEvents } = createMitigationsHarness({
+      failFanOut: true,
+    });
+
+    await expect(
+      controller.block(analyst, { target_ip: "203.0.113.45", duration_minutes: 60 }),
+    ).rejects.toThrow();
+
+    const texts = queries.map((q) => q.text);
+    const insertAt = texts.findIndex((text) => text.startsWith('insert into "mitigations"'));
+    expect(texts.lastIndexOf("begin", insertAt)).toBeGreaterThanOrEqual(0);
+    expect(texts.at(-1)).toBe("rollback");
+    expect(scheduledJobs).toEqual([]);
+    expect(publishedEvents).toEqual([]);
+  });
+
+  it("auto-unblocks with the block row's incident, which a telemetry reset may have cleared", async () => {
+    const { service, queries } = createMitigationsHarness({
+      latestMitigation: makeMitigationTuple({
+        id: MITIGATION_ID,
+        action: "block",
+        incidentId: null,
+      }),
+      insertedMitigation: makeMitigationTuple({
+        id: "019a4f30-7c1b-7000-8000-000000000502",
+        action: "unblock",
+        triggerSource: "auto_expiry",
+        incidentId: null,
+        expiresAt: null,
+      }),
+    });
+
+    await service.processAutoUnblock({
+      organizationId: ORG_ID,
+      mitigationId: MITIGATION_ID,
+      targetIp: "203.0.113.45",
+      incidentId: INCIDENT_ID,
+    });
+
+    const unblock = queries.find((q) => q.text.startsWith('insert into "mitigations"'));
+    expect(unblock?.values).not.toContain(INCIDENT_ID);
+    expect(queries.some((q) => q.text.startsWith('update "incidents"'))).toBe(false);
   });
 
   it("records agent delivery outcomes with org scoping and enforces viewer RBAC and boundary validation", async () => {
