@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { Body, Controller, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
 
@@ -34,7 +36,13 @@ export class IngestController {
       receivedAt,
     };
 
-    const jobId = await this.ingestQueue.enqueueBatch(jobData);
+    // Fluent Bit resends a batch whose response it never received. The same org and body map
+    // to the job already queued instead of a second job that double-counts every event.
+    const bodyHash = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+    const jobId = await this.ingestQueue.enqueueBatch(
+      jobData,
+      `${apiKey.organizationId}-${bodyHash}`,
+    );
 
     return {
       status: "accepted",
