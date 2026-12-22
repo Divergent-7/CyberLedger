@@ -160,12 +160,11 @@ function createMitigationsHarness(
   options: {
     allowlistMatch?: schema.AllowlistRow | null;
     latestMitigation?: unknown[] | null;
-    activeBlockRow?: [schema.MitigationRow["action"], Date | null] | null;
     insertedMitigation?: unknown[];
     updatedDelivery?: unknown[] | null;
     mitigatedIncidentRow?: unknown[] | null;
     settingsRow?: unknown[] | null;
-    dueBlocks?: unknown[][];
+    latestPerIpRows?: unknown[][];
     failFanOut?: boolean;
   } = {},
 ) {
@@ -178,7 +177,7 @@ function createMitigationsHarness(
       queries.push({ text, values });
 
       if (text.includes("distinct on")) {
-        return options.dueBlocks ?? [];
+        return options.latestPerIpRows ?? [];
       }
 
       if (text.includes('from "organization_settings"')) {
@@ -210,10 +209,6 @@ function createMitigationsHarness(
         return options.mitigatedIncidentRow === null
           ? []
           : [options.mitigatedIncidentRow ?? makeIncidentTuple()];
-      }
-
-      if (text.startsWith('select "action", "expires_at" from "mitigations"')) {
-        return options.activeBlockRow ? [options.activeBlockRow] : [];
       }
 
       if (text.includes('from "mitigations"')) {
@@ -362,7 +357,7 @@ describe("MitigationsService & MitigationsController", () => {
 
   it("skips duplicate auto-SOAR blocks when an active block already exists", async () => {
     const { service, queries } = createMitigationsHarness({
-      activeBlockRow: ["block", new Date("2026-12-03T19:10:00.000Z")],
+      latestPerIpRows: [makeMitigationTuple({ expiresAt: new Date("2026-12-03T19:10:00.000Z") })],
     });
 
     const autoResult = await service.triggerAutoBlock({
@@ -374,6 +369,19 @@ describe("MitigationsService & MitigationsController", () => {
 
     expect(autoResult).toEqual({ blocked: false, reason: "already_blocked" });
     expect(queries).toHaveLength(1);
+    // Same predicate as the backfill: the IP's latest row is an unexpired block.
+    expect(queries[0]?.text).toContain('distinct on ("mitigations"."target_ip")');
+  });
+
+  it("backfills a host's deliveries for the org's live blocks and leaves existing ones alone", async () => {
+    const { service, queries } = createMitigationsHarness();
+
+    await service.backfillActiveBlockDeliveries(ORG_ID, HOST_ID);
+
+    const backfill = queries.find((q) => q.text.includes('INSERT INTO "mitigation_deliveries"'));
+    expect(backfill?.text).toContain('distinct on ("mitigations"."target_ip")');
+    expect(backfill?.text).toContain('ON CONFLICT ("mitigation_id", "host_id") DO NOTHING');
+    expect(backfill?.values).toEqual(expect.arrayContaining([HOST_ID, ORG_ID, "block"]));
   });
 
   it("processes delayed auto-unblock only when the timed block was not superseded", async () => {
@@ -454,7 +462,7 @@ describe("MitigationsService & MitigationsController", () => {
   it("expireDueBlocks unblocks every IP whose latest row is a block past expiry plus grace", async () => {
     const now = new Date("2026-12-03T20:00:00.000Z");
     const { service, queries, publishedEvents } = createMitigationsHarness({
-      dueBlocks: [makeMitigationTuple({ expiresAt: new Date("2026-12-03T19:10:00.000Z") })],
+      latestPerIpRows: [makeMitigationTuple({ expiresAt: new Date("2026-12-03T19:10:00.000Z") })],
       insertedMitigation: makeMitigationTuple({
         id: "019a4f30-7c1b-7000-8000-000000000502",
         action: "unblock",
@@ -477,7 +485,7 @@ describe("MitigationsService & MitigationsController", () => {
   });
 
   it("expireDueBlocks writes nothing when no block is due", async () => {
-    const { service, queries } = createMitigationsHarness({ dueBlocks: [] });
+    const { service, queries } = createMitigationsHarness({ latestPerIpRows: [] });
 
     expect(await service.expireDueBlocks(new Date("2026-12-03T20:00:00.000Z"))).toBe(0);
     expect(queries.some((q) => q.text.startsWith('insert into "mitigations"'))).toBe(false);
