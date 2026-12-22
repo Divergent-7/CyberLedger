@@ -281,6 +281,21 @@ describe("lab export", () => {
     expect(readdirSync(dir)).toEqual(["notes.csv"]);
   });
 
+  it("a broken --out - export does not claim nothing was written", async () => {
+    const { args } = setup();
+    const full = ndjson(STREAM);
+    const breakAt = full.indexOf(JSON.stringify(row("9.9.9.9", TS3, 2)));
+    const h = harness(route([() => streamed(full, breakAt), () => streamed(ndjson([meta]))]));
+    const stdoutArgs = args("unused", "--json");
+    stdoutArgs[stdoutArgs.indexOf("--out") + 1] = "-";
+
+    expect(await h.run(stdoutArgs)).toBe(ExitCode.UNAVAILABLE);
+    expect(h.out()).toContain(TS1);
+    const { error } = h.errJson();
+    expect(error.code).toBe("stream_interrupted");
+    expect(String(error.hint)).not.toContain("nothing was written");
+  });
+
   it("requires --tz for notes with times, before any request", async () => {
     const dir = newTempDir();
     writeFileSync(join(dir, "notes.csv"), NOTES);
