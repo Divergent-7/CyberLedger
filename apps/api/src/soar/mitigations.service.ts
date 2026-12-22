@@ -1,5 +1,18 @@
 import { ConflictException, ForbiddenException, Injectable, Logger } from "@nestjs/common";
-import { and, asc, desc, eq, gt, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lt,
+  notInArray,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 
 import { AllowlistsService } from "../allowlists/allowlists.service.js";
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
@@ -9,6 +22,7 @@ import {
   type MitigationDeliveryRow,
   type MitigationRow,
   mitigations,
+  type NewMitigationRow,
 } from "../database/schema.js";
 import { HostsService } from "../hosts/hosts.service.js";
 import { IncidentsService } from "../incidents/incidents.service.js";
@@ -17,6 +31,8 @@ import { SettingsService } from "../settings/settings.service.js";
 import { type AutoUnblockJobData, SoarQueueService } from "./soar.queue.js";
 
 const READ_ONLY_ROLES = new Set<string>(["viewer"]);
+/** The per-block delayed job fires at expiry; the sweep only picks up blocks it missed. */
+const EXPIRY_SWEEP_GRACE_MS = 5 * 60_000;
 
 export interface CreateBlockInput {
   readonly targetIp: string;
@@ -200,13 +216,56 @@ export class MitigationsService {
       return null;
     }
 
+    // The row, not the job, names the incident: a telemetry reset clears it to null.
     return this.executeUnblock({
       organizationId: job.organizationId,
       targetIp: job.targetIp,
-      incidentId: job.incidentId,
+      incidentId: latestForIp.incidentId,
       triggerSource: "auto_expiry",
       triggeredBy: null,
     });
+  }
+
+  /**
+   * Unblocks every IP whose latest mitigation is a block past its expiry plus a grace period.
+   * Postgres is the source of truth for expiry: this catches blocks whose delayed unblock job
+   * was never enqueued or whose job found no row after a telemetry reset.
+   */
+  async expireDueBlocks(now: Date): Promise<number> {
+    const latestPerIp = this.database.db
+      .selectDistinctOn([mitigations.organizationId, mitigations.targetIp])
+      .from(mitigations)
+      .orderBy(mitigations.organizationId, mitigations.targetIp, desc(mitigations.createdAt))
+      .as("latest_per_ip");
+    const dueBlocks = await this.database.db
+      .select()
+      .from(latestPerIp)
+      .where(
+        and(
+          eq(latestPerIp.action, "block"),
+          lt(latestPerIp.expiresAt, new Date(now.getTime() - EXPIRY_SWEEP_GRACE_MS)),
+        ),
+      );
+
+    let unblocked = 0;
+    for (const block of dueBlocks) {
+      // One failing IP must not starve the rest; the next sweep retries it.
+      try {
+        await this.executeUnblock({
+          organizationId: block.organizationId,
+          targetIp: block.targetIp,
+          incidentId: block.incidentId,
+          triggerSource: "auto_expiry",
+          triggeredBy: null,
+        });
+        unblocked += 1;
+      } catch (error) {
+        this.logger.error(
+          `Failed to expire block ${block.id} for ${block.targetIp}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return unblocked;
   }
 
   async list(
@@ -318,13 +377,33 @@ export class MitigationsService {
     return updated;
   }
 
-  async deleteAllForOrganization(
+  /**
+   * Deletes the org's mitigation history except each IP's latest row when it is a block. Hosts
+   * still apply that block, so its row stays for the delayed unblock or the expiry sweep to find.
+   */
+  async deleteAllExceptLiveBlocks(
     organizationId: string,
     db: DrizzleDbClient = this.database.db,
   ): Promise<number> {
+    const latestPerIp = db
+      .selectDistinctOn([mitigations.targetIp], { id: mitigations.id, action: mitigations.action })
+      .from(mitigations)
+      .where(eq(mitigations.organizationId, organizationId))
+      .orderBy(mitigations.targetIp, desc(mitigations.createdAt))
+      .as("latest_per_ip");
+    const liveBlockIds = db
+      .select({ id: latestPerIp.id })
+      .from(latestPerIp)
+      .where(eq(latestPerIp.action, "block"));
+
     const deleted = await db
       .delete(mitigations)
-      .where(eq(mitigations.organizationId, organizationId))
+      .where(
+        and(
+          eq(mitigations.organizationId, organizationId),
+          notInArray(mitigations.id, liveBlockIds),
+        ),
+      )
       .returning({ id: mitigations.id });
     return deleted.length;
   }
@@ -342,28 +421,16 @@ export class MitigationsService {
         ? new Date(Date.now() + params.durationMinutes * 60_000)
         : null;
 
-    const [mitigation] = await this.database.db
-      .insert(mitigations)
-      .values({
-        organizationId: params.organizationId,
-        incidentId: params.incidentId,
-        targetIp: params.targetIp,
-        action: "block",
-        triggerSource: params.triggerSource,
-        durationMinutes: params.durationMinutes,
-        expiresAt,
-        triggeredBy: params.triggeredBy,
-      })
-      .returning();
-
-    if (!mitigation) {
-      throw new Error(`Failed to insert block mitigation for ${params.targetIp}`);
-    }
-
-    const deliveries = await this.fanOutDeliveriesToAllOrgHosts(
-      params.organizationId,
-      mitigation.id,
-    );
+    const { mitigation, deliveries } = await this.insertWithDeliveries({
+      organizationId: params.organizationId,
+      incidentId: params.incidentId,
+      targetIp: params.targetIp,
+      action: "block",
+      triggerSource: params.triggerSource,
+      durationMinutes: params.durationMinutes,
+      expiresAt,
+      triggeredBy: params.triggeredBy,
+    });
 
     if (params.incidentId) {
       await this.incidents.markMitigatedIfOpen(params.organizationId, params.incidentId);
@@ -398,28 +465,16 @@ export class MitigationsService {
     triggerSource: "manual_operator" | "auto_expiry";
     triggeredBy: string | null;
   }): Promise<MitigationWithDeliveries> {
-    const [mitigation] = await this.database.db
-      .insert(mitigations)
-      .values({
-        organizationId: params.organizationId,
-        incidentId: params.incidentId,
-        targetIp: params.targetIp,
-        action: "unblock",
-        triggerSource: params.triggerSource,
-        durationMinutes: null,
-        expiresAt: null,
-        triggeredBy: params.triggeredBy,
-      })
-      .returning();
-
-    if (!mitigation) {
-      throw new Error(`Failed to insert unblock mitigation for ${params.targetIp}`);
-    }
-
-    const deliveries = await this.fanOutDeliveriesToAllOrgHosts(
-      params.organizationId,
-      mitigation.id,
-    );
+    const { mitigation, deliveries } = await this.insertWithDeliveries({
+      organizationId: params.organizationId,
+      incidentId: params.incidentId,
+      targetIp: params.targetIp,
+      action: "unblock",
+      triggerSource: params.triggerSource,
+      durationMinutes: null,
+      expiresAt: null,
+      triggeredBy: params.triggeredBy,
+    });
 
     if (params.triggerSource === "auto_expiry" && params.incidentId) {
       await this.incidents.reopenIfMitigated(params.organizationId, params.incidentId);
@@ -435,12 +490,32 @@ export class MitigationsService {
     return { mitigation, deliveries };
   }
 
+  /**
+   * Commits the mitigation row together with its per-host deliveries. A row without deliveries
+   * would make a retry see the IP as already blocked (or unblocked) while no host was told.
+   */
+  private async insertWithDeliveries(values: NewMitigationRow): Promise<MitigationWithDeliveries> {
+    return this.database.db.transaction(async (tx) => {
+      const [mitigation] = await tx.insert(mitigations).values(values).returning();
+      if (!mitigation) {
+        throw new Error(`Failed to insert ${values.action} mitigation for ${values.targetIp}`);
+      }
+      const deliveries = await this.fanOutDeliveriesToAllOrgHosts(
+        tx,
+        values.organizationId,
+        mitigation.id,
+      );
+      return { mitigation, deliveries };
+    });
+  }
+
   private async fanOutDeliveriesToAllOrgHosts(
+    db: DrizzleDbClient,
     organizationId: string,
     mitigationId: string,
   ): Promise<MitigationDeliveryRow[]> {
     const orgHostIds = this.hosts.orgHostIdsSubquery(organizationId);
-    const result = await this.database.db.execute(sql`
+    const result = await db.execute(sql`
       INSERT INTO ${mitigationDeliveries} ("mitigation_id", "host_id", "status")
       SELECT ${mitigationId}, org_hosts."id", 'pending'
       FROM (${orgHostIds}) AS org_hosts

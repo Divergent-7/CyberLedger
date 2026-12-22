@@ -6,6 +6,9 @@ import { RedisService } from "../redis/redis.service.js";
 
 export const SOAR_QUEUE_NAME = "cyberledger-soar";
 export const AUTO_UNBLOCK_JOB_NAME = "auto-unblock";
+export const EXPIRE_DUE_BLOCKS_JOB_NAME = "expire-due-blocks";
+const EXPIRE_DUE_BLOCKS_SCHEDULER_ID = "expire-due-blocks";
+const EXPIRE_DUE_BLOCKS_EVERY_MS = 60_000;
 
 export interface AutoUnblockJobData {
   readonly organizationId: string;
@@ -14,11 +17,13 @@ export interface AutoUnblockJobData {
   readonly incidentId: string | null;
 }
 
+export type SoarJobData = AutoUnblockJobData | Record<string, never>;
+
 @Injectable()
 export class SoarQueueService implements OnModuleDestroy {
   private readonly logger = new Logger(SoarQueueService.name);
   private connection: Redis | null = null;
-  private queue: Queue<AutoUnblockJobData> | null = null;
+  private queue: Queue<SoarJobData> | null = null;
 
   constructor(private readonly redis: RedisService) {}
 
@@ -55,7 +60,28 @@ export class SoarQueueService implements OnModuleDestroy {
     }
   }
 
-  private getQueue(): Queue<AutoUnblockJobData> | null {
+  /**
+   * Registers the periodic block-expiry sweep. Upserting one scheduler id is idempotent, so every
+   * worker instance can call this at boot and BullMQ still runs one sweep per interval.
+   */
+  async scheduleExpirySweep(): Promise<void> {
+    const queue = this.getQueue();
+    if (!queue) {
+      throw new Error("REDIS_URL is required to schedule the block expiry sweep.");
+    }
+
+    await queue.upsertJobScheduler(
+      EXPIRE_DUE_BLOCKS_SCHEDULER_ID,
+      { every: EXPIRE_DUE_BLOCKS_EVERY_MS },
+      {
+        name: EXPIRE_DUE_BLOCKS_JOB_NAME,
+        data: {},
+        opts: { removeOnComplete: { count: 100 }, removeOnFail: { count: 100 } },
+      },
+    );
+  }
+
+  private getQueue(): Queue<SoarJobData> | null {
     if (this.queue) {
       return this.queue;
     }
@@ -66,7 +92,7 @@ export class SoarQueueService implements OnModuleDestroy {
     }
 
     this.connection = connection;
-    this.queue = new Queue<AutoUnblockJobData>(SOAR_QUEUE_NAME, { connection });
+    this.queue = new Queue<SoarJobData>(SOAR_QUEUE_NAME, { connection });
     this.queue.on("error", (error: Error) => {
       this.logger.warn(`BullMQ SOAR queue error: ${error.message}`);
     });
