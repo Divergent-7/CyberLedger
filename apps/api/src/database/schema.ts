@@ -100,16 +100,35 @@ export const mitigationDeliveryStatusEnum = pgEnum("mitigation_delivery_status",
   "failed",
 ]);
 
+/**
+ * Column defaults of `organization_settings`, and what `SettingsService` returns for an org
+ * that has no row yet, so the two cannot drift apart.
+ */
+export const DEFAULT_ORGANIZATION_SETTINGS = {
+  autoBlockEnabled: true,
+  autoBlockThreshold: 90,
+  defaultBlockDurationMin: 60,
+  noiseFilterEnabled: true,
+} as const;
+
 export const organizationSettings = pgTable("organization_settings", {
   organizationId: uuid("organization_id").primaryKey(),
-  autoBlockEnabled: boolean("auto_block_enabled").notNull().default(true),
-  autoBlockThreshold: smallint("auto_block_threshold").notNull().default(90),
-  defaultBlockDurationMin: integer("default_block_duration_min").notNull().default(60),
+  autoBlockEnabled: boolean("auto_block_enabled")
+    .notNull()
+    .default(DEFAULT_ORGANIZATION_SETTINGS.autoBlockEnabled),
+  autoBlockThreshold: smallint("auto_block_threshold")
+    .notNull()
+    .default(DEFAULT_ORGANIZATION_SETTINGS.autoBlockThreshold),
+  defaultBlockDurationMin: integer("default_block_duration_min")
+    .notNull()
+    .default(DEFAULT_ORGANIZATION_SETTINGS.defaultBlockDurationMin),
   customFieldMappings: jsonb("custom_field_mappings")
     .$type<CustomFieldMappings>()
     .notNull()
     .default(sql`'{}'::jsonb`),
-  noiseFilterEnabled: boolean("noise_filter_enabled").notNull().default(true),
+  noiseFilterEnabled: boolean("noise_filter_enabled")
+    .notNull()
+    .default(DEFAULT_ORGANIZATION_SETTINGS.noiseFilterEnabled),
   noiseFilterRules: jsonb("noise_filter_rules")
     .$type<NoiseFilterRules>()
     .notNull()

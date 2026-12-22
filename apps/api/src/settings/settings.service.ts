@@ -5,6 +5,7 @@ import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { DatabaseService } from "../database/database.service.js";
 import {
   type CustomFieldMappings,
+  DEFAULT_ORGANIZATION_SETTINGS,
   type NewOrganizationSettingsRow,
   type NoiseFilterRules,
   organizationSettings,
@@ -12,15 +13,6 @@ import {
 } from "../database/schema.js";
 
 const SETTINGS_ADMIN_ROLES = new Set<string>(["owner", "admin"]);
-
-export const DEFAULT_ORGANIZATION_SETTINGS = {
-  autoBlockEnabled: true,
-  autoBlockThreshold: 90,
-  defaultBlockDurationMin: 60,
-  customFieldMappings: {} as CustomFieldMappings,
-  noiseFilterEnabled: true,
-  noiseFilterRules: {} as NoiseFilterRules,
-} as const;
 
 export type OrganizationSettingsResponse = Omit<
   OrganizationSettingsRow,
@@ -62,14 +54,12 @@ export class SettingsService {
       return row;
     }
 
+    // Empty maps match the '{}'::jsonb column defaults.
     return {
       organizationId,
-      autoBlockEnabled: DEFAULT_ORGANIZATION_SETTINGS.autoBlockEnabled,
-      autoBlockThreshold: DEFAULT_ORGANIZATION_SETTINGS.autoBlockThreshold,
-      defaultBlockDurationMin: DEFAULT_ORGANIZATION_SETTINGS.defaultBlockDurationMin,
-      customFieldMappings: { ...DEFAULT_ORGANIZATION_SETTINGS.customFieldMappings },
-      noiseFilterEnabled: DEFAULT_ORGANIZATION_SETTINGS.noiseFilterEnabled,
-      noiseFilterRules: { ...DEFAULT_ORGANIZATION_SETTINGS.noiseFilterRules },
+      ...DEFAULT_ORGANIZATION_SETTINGS,
+      customFieldMappings: {},
+      noiseFilterRules: {},
       createdAt: null,
       updatedAt: null,
     };

@@ -6,7 +6,7 @@ import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import type * as schema from "../database/schema.js";
 import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { SettingsController } from "./settings.controller.js";
-import { DEFAULT_ORGANIZATION_SETTINGS, SettingsService } from "./settings.service.js";
+import { SettingsService } from "./settings.service.js";
 
 const ORG_ID = "22222222-2222-4222-8222-222222222222";
 const USER_ID = "33333333-3333-4333-8333-333333333333";
@@ -71,7 +71,12 @@ describe("SettingsService & SettingsController", () => {
     const settings = await controller.get({ ...admin, role: "viewer" });
     expect(settings).toEqual({
       organizationId: ORG_ID,
-      ...DEFAULT_ORGANIZATION_SETTINGS,
+      autoBlockEnabled: true,
+      autoBlockThreshold: 90,
+      defaultBlockDurationMin: 60,
+      customFieldMappings: {},
+      noiseFilterEnabled: true,
+      noiseFilterRules: {},
       createdAt: null,
       updatedAt: null,
     });
