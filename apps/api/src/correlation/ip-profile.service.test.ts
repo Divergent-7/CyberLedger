@@ -241,6 +241,8 @@ describe("IpProfileService sliding window", () => {
         authFailures: 1,
         authSuccesses: 0,
         appErrors: 1,
+        // The "/.env" request.
+        sensitiveProbes: 1,
       },
       layersTouched: ["firewall", "nginx", "custom_app", "linux_auth"],
       targetedPorts: [22],

@@ -163,7 +163,8 @@ export function scoreProfileHeuristic(
     score += 15;
   }
 
-  const sensitiveProbe = hasSensitiveWebProbe(profile.targetedPaths);
+  const sensitiveProbe =
+    profile.counters.sensitiveProbes > 0 || hasSensitiveWebProbe(profile.targetedPaths);
   if (sensitiveProbe) {
     score += 20;
     tactics.add("TA0001");

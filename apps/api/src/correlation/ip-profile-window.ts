@@ -26,6 +26,7 @@
  */
 import type { LogSourceLayer, TimelineDigestEntry } from "../database/schema.js";
 import type { NormalizedEventFields } from "../ingest/normalizer/parsers.js";
+import { hasSensitiveWebProbe } from "./fallback-scorer.js";
 import type { IpProfile, IpProfileCounters } from "./ip-profile.types.js";
 
 export const IP_PROFILE_WINDOW_MS = 60 * 60_000;
@@ -89,6 +90,7 @@ export const EMPTY_COUNTERS: IpProfileCounters = {
   authFailures: 0,
   authSuccesses: 0,
   appErrors: 0,
+  sensitiveProbes: 0,
 };
 
 export function bucketStartMs(timeMs: number): number {
@@ -298,6 +300,9 @@ export function buildIpProfileBucketDeltas(
     if (isAppError(event)) {
       bucket.counters.appErrors += 1;
     }
+    if (event.endpoint && hasSensitiveWebProbe([event.endpoint])) {
+      bucket.counters.sensitiveProbes += 1;
+    }
 
     if (
       event.dstPort !== null &&
@@ -367,6 +372,7 @@ export function mergeIpProfileBucket(
       authFailures: stored.counters.authFailures + delta.counters.authFailures,
       authSuccesses: stored.counters.authSuccesses + delta.counters.authSuccesses,
       appErrors: stored.counters.appErrors + delta.counters.appErrors,
+      sensitiveProbes: stored.counters.sensitiveProbes + delta.counters.sensitiveProbes,
     },
     layers: union(stored.layers, delta.layers),
     ports: union(stored.ports, delta.ports),
@@ -419,6 +425,7 @@ export function buildIpProfileFromBuckets(
     counters.authFailures += bucket.counters.authFailures;
     counters.authSuccesses += bucket.counters.authSuccesses;
     counters.appErrors += bucket.counters.appErrors;
+    counters.sensitiveProbes += bucket.counters.sensitiveProbes;
     for (const layer of bucket.layers) layers.add(layer);
     for (const port of bucket.ports) ports.add(port);
     for (const path of bucket.paths) paths.add(path);

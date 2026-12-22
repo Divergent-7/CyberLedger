@@ -127,6 +127,7 @@ describe("profile features", () => {
         authFailures: 0,
         authSuccesses: 0,
         appErrors: 0,
+        sensitiveProbes: 0,
       },
       layersTouched: ["firewall"],
       targetedPorts: [22, 80, 443],

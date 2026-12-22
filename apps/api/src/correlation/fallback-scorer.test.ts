@@ -25,6 +25,7 @@ function makeProfile(
       authFailures: 0,
       authSuccesses: 0,
       appErrors: 0,
+      sensitiveProbes: 0,
       ...counters,
     },
     layersTouched: ["linux_auth"],
