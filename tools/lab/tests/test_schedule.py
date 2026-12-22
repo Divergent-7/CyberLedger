@@ -118,14 +118,16 @@ def test_resume_mid_day_keeps_counts_and_65_minute_gap(cfg, tmp_path):
     assert loaded["days"]["2026-12-20"] == {label: 2 for label in LABELS}
 
 
-def test_resume_after_long_pause_starts_now(cfg):
+def test_resume_after_long_pause_starts_within_jitter(cfg):
     state = make_state()
     state["last_end_epoch"] = datetime(2026, 12, 19, 22, 0).timestamp()
     scheduler = LabScheduler(cfg, state, random.Random(3))
     now = datetime(2026, 12, 20, 0, 10)
     nxt = scheduler.next_session(now)
     assert nxt is not None
-    assert nxt.start_at == now
+    assert now < nxt.start_at <= now + timedelta(
+        seconds=cfg.schedule.start_jitter_seconds
+    )
     assert nxt.start_at - datetime(2026, 12, 19, 22, 0) >= MIN_GAP
 
 
