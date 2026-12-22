@@ -2,6 +2,7 @@ import { Injectable } from "@nestjs/common";
 
 import { AiTriageService } from "../correlation/ai-triage.service.js";
 import { INCIDENT_CREATION_THRESHOLD } from "../correlation/fallback-scorer.js";
+import { groupEventsByIp } from "../correlation/ip-profile-window.js";
 import { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { NewNormalizedLogRow } from "../database/schema.js";
 import { HostsService } from "../hosts/hosts.service.js";
@@ -88,53 +89,14 @@ export class IngestProcessorService {
       const insertedLogs = await this.logs.insertBatch(rows);
 
       if (insertedLogs.length > 0) {
-        const now = new Date();
-        const streamLogs = insertedLogs.slice(0, 50).map((inserted, idx) => {
-          const row = rows[idx];
-          return {
-            id: inserted.id,
-            organizationId: jobData.organizationId,
-            hostId,
-            incidentId: null,
-            timestamp: row?.timestamp ?? now,
-            ingestedAt: now,
-            sourceLayer: row?.sourceLayer ?? "custom_app",
-            serviceName: row?.serviceName ?? null,
-            srcIp: inserted.srcIp ?? null,
-            srcPort: row?.srcPort ?? null,
-            dstIp: row?.dstIp ?? null,
-            dstPort: row?.dstPort ?? null,
-            username: row?.username ?? null,
-            httpMethod: row?.httpMethod ?? null,
-            endpoint: row?.endpoint ?? null,
-            statusCode: row?.statusCode ?? null,
-            action: row?.action ?? null,
-            outcome: row?.outcome ?? null,
-            severityInitial: row?.severityInitial ?? "info",
-            rawMessage: row?.rawMessage ?? null,
-            rawData: row?.rawData ?? null,
-          };
-        });
         await this.realtimeBus.publish({
           type: "logs:ingested",
           organizationId: jobData.organizationId,
-          logs: streamLogs,
+          logs: insertedLogs.slice(0, 50),
         });
       }
 
-      const eventsByIp = new Map<string, NormalizedEventFields[]>();
-      for (const event of survivingEvents) {
-        if (!event.srcIp) {
-          continue;
-        }
-        const list = eventsByIp.get(event.srcIp);
-        if (list) {
-          list.push(event);
-        } else {
-          eventsByIp.set(event.srcIp, [event]);
-        }
-      }
-
+      const eventsByIp = groupEventsByIp(survivingEvents);
       const logIdsByIp = new Map<string, string[]>();
       for (const inserted of insertedLogs) {
         if (!inserted.srcIp) {
