@@ -24,6 +24,7 @@ export const NORMAL_LABEL = "normal";
 export const ATTACK_TAIL_MS = 60 * 60_000;
 
 export const DROP_REASONS = [
+  "failed_session",
   "ip_not_in_notes",
   "outside_attack_window",
   "outside_normal_window",
@@ -39,6 +40,8 @@ export interface NotesRow {
   readonly ip: string;
   readonly label: string;
   readonly sessionId: string;
+  /** An attack row whose `notes` starts with `error:`: the runner's tool never ran. */
+  readonly failed: boolean;
 }
 
 /** RFC 4180 CSV: quoted fields may hold commas, doubled quotes and line breaks. */
@@ -196,6 +199,7 @@ export function parseNotes(text: string, tz: string | undefined): NotesRow[] {
       ip,
       label,
       sessionId: stableId(["attack", ...NOTES_COLUMNS.map(get)]),
+      failed: label !== NORMAL_LABEL && /^error:/i.test(get("notes")),
     };
   });
 }
@@ -224,6 +228,8 @@ export class Labeller {
   /**
    * - An attack row labels its IP's snapshots in `[start, end + 60 min]`; two such windows
    *   covering one snapshot drop it (`overlapping_attacks`).
+   * - Otherwise a failed attack row (notes `error: ...`) covering it in that window drops it
+   *   (`failed_session`); a failed row never labels or overlaps.
    * - Otherwise a `normal` row covering `[start, end]` labels it `normal`, one session per IP
    *   per local day.
    * - Otherwise it is dropped: `outside_attack_window` if the IP has attack rows,
@@ -239,9 +245,11 @@ export class Labeller {
     const covering = attacks.filter(
       (row) => tsMs >= row.startMs && tsMs <= row.endMs + ATTACK_TAIL_MS,
     );
-    if (covering.length > 1) return { kept: false, reason: "overlapping_attacks" };
-    const [attack] = covering;
+    const ran = covering.filter((row) => !row.failed);
+    if (ran.length > 1) return { kept: false, reason: "overlapping_attacks" };
+    const [attack] = ran;
     if (attack) return { kept: true, label: attack.label, sessionId: attack.sessionId };
+    if (covering.length > 0) return { kept: false, reason: "failed_session" };
     if (normals.some((row) => tsMs >= row.startMs && tsMs <= row.endMs)) {
       const day = localDay(tsMs, this.tz);
       return { kept: true, label: NORMAL_LABEL, sessionId: stableId(["normal", key, day]) };

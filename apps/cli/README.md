@@ -236,6 +236,7 @@ as `Africa/Cairo`) is required whenever the file has rows. Labelling happens on 
 | ---------------------------------------------------------------------------- | ------------------------------------------- |
 | From an attack row's `from_ip`, with `ts` in `[start, end + 60 min]`         | That row's `label`, `session_id` = row hash |
 | Inside two attack windows of the same IP at once                             | Dropped: `overlapping_attacks`              |
+| Only inside a failed attack row's window (its `notes` start with `error:`)   | Dropped: `failed_session`                   |
 | From an IP with a `normal` row covering `ts` (`[start, end]`)                | `normal`, one session per IP per day        |
 | From an IP with attack rows, outside every attack window (and no normal row) | Dropped: `outside_attack_window`            |
 | From an IP with only `normal` rows, outside all of them                      | Dropped: `outside_normal_window`            |

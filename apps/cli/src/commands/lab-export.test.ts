@@ -177,6 +177,7 @@ describe("lab export", () => {
         port_scan: { "2026-12-19": 1 },
       },
       dropped: {
+        failed_session: 0,
         ip_not_in_notes: 2,
         outside_attack_window: 1,
         outside_normal_window: 1,
