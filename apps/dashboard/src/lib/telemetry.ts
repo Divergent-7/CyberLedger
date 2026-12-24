@@ -273,6 +273,16 @@ export function upsertIncidentList(
   return next;
 }
 
+/** Mirrors the API's `markMitigatedIfOpen`: blocking an IP only moves an `open` incident to `mitigated`. */
+export function markIncidentMitigated(
+  list: readonly ApiIncident[],
+  incidentId: string,
+): ApiIncident[] {
+  return list.map((inc) =>
+    inc.id === incidentId && inc.status === "open" ? { ...inc, status: "mitigated" } : inc,
+  );
+}
+
 export function upsertMitigationList(
   list: readonly ApiMitigationWithDeliveries[],
   incoming: ApiMitigationWithDeliveries,

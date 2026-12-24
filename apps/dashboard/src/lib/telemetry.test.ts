@@ -7,6 +7,7 @@ import {
   buildTrafficSeries,
   isIpCurrentlyBlocked,
   logToFeedRow,
+  markIncidentMitigated,
   summarizeDeliveries,
   upsertIncidentList,
 } from "./telemetry";
@@ -134,6 +135,22 @@ describe("dashboard telemetry helpers", () => {
     );
     expect(updated.map((item) => item.id)).toEqual(["a", "b"]);
     expect(updated[0]?.riskScore).toBe(95);
+  });
+
+  it("marks only open incidents mitigated after an IP block", () => {
+    const list = [
+      makeIncident({ id: "open", status: "open" }),
+      makeIncident({ id: "resolved", status: "resolved" }),
+      makeIncident({ id: "fp", status: "false_positive" }),
+    ];
+
+    expect(markIncidentMitigated(list, "open").map((inc) => inc.status)).toEqual([
+      "mitigated",
+      "resolved",
+      "false_positive",
+    ]);
+    expect(markIncidentMitigated(list, "resolved")[1]?.status).toBe("resolved");
+    expect(markIncidentMitigated(list, "fp")[2]?.status).toBe("false_positive");
   });
 
   it("tracks active IP blocks and applies live mitigation delivery updates", () => {
