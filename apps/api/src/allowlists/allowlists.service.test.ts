@@ -92,7 +92,12 @@ describe("AllowlistsService & AllowlistsController", () => {
   });
 
   it("throws 409 Conflict on duplicate organization CIDR, 403 for non-admins, and 400 for invalid inputs", async () => {
-    const duplicateError = Object.assign(new Error("duplicate"), { code: "23505" });
+    // Bun SQL's PostgresError carries the SQLSTATE on `errno`; Drizzle wraps it as `cause`.
+    const duplicateError = Object.assign(new Error("duplicate key value"), {
+      name: "PostgresError",
+      code: "ERR_POSTGRES_SERVER_ERROR",
+      errno: "23505",
+    });
     const dup = createAllowlistsHarness({ insertError: duplicateError });
     await expect(
       dup.controller.create(admin, { cidr: "10.0.0.0/8", label: "VPN" }),
