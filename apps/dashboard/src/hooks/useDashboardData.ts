@@ -225,7 +225,6 @@ export function useWorkspaceQueries(
   orgId: string | null,
   enabled: boolean,
   logsFilter: LogsQueryFilter,
-  selectedIncidentId: string | null,
 ) {
   const ready = enabled && Boolean(orgId);
   const safeOrgId = orgId ?? "";
@@ -290,13 +289,6 @@ export function useWorkspaceQueries(
     placeholderData: (previousData) => previousData,
   });
 
-  const incidentDetailQuery = useQuery({
-    queryKey: dashboardKeys.incidentDetail(safeOrgId, selectedIncidentId ?? ""),
-    queryFn: ({ signal }) => apiClient.getIncidentDetail(selectedIncidentId as string, signal),
-    enabled: ready && Boolean(selectedIncidentId),
-    staleTime: 10_000,
-  });
-
   const workspaceQueries = [
     incidentsQuery,
     hostsQuery,
@@ -315,10 +307,23 @@ export function useWorkspaceQueries(
     apiKeysQuery,
     settingsQuery,
     logsQuery,
-    incidentDetailQuery,
     initialLoading: workspaceQueries.some((q) => q.isLoading),
     apiError: firstError ? formatError(firstError, "Unable to reach the CyberLedger API") : null,
   };
+}
+
+export function useIncidentDetailQuery(
+  apiClient: CyberLedgerApiClient,
+  orgId: string | null,
+  enabled: boolean,
+  incidentId: string | null,
+) {
+  return useQuery({
+    queryKey: dashboardKeys.incidentDetail(orgId ?? "", incidentId ?? ""),
+    queryFn: ({ signal }) => apiClient.getIncidentDetail(incidentId as string, signal),
+    enabled: enabled && Boolean(orgId) && Boolean(incidentId),
+    staleTime: 10_000,
+  });
 }
 
 export function useDashboardRealtimeSync(options: {
