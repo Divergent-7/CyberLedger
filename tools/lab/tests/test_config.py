@@ -31,7 +31,7 @@ def test_defaults_from_empty_config(write_config, tmp_path):
 def test_example_config_loads_and_covers_required_fields():
     example = Path(__file__).resolve().parents[1] / "config.example.json"
     cfg = load_config(example)
-    assert cfg.schedule.end_time == datetime(2026, 12, 23, 18, 0)
+    assert cfg.schedule.end_time is None  # a dated example goes stale and stops the run
     assert cfg.dvwa.base_path == "/DVWA"
     assert cfg.schedule.min_gap_seconds == 65 * 60
     assert set(cfg.timeouts_seconds) == set(attack_runner.LABELS)

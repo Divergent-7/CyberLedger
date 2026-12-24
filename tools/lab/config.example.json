@@ -1,5 +1,5 @@
 {
-  "end_time": "2026-12-23 18:00",
+  "end_time": null,
   "schedule": {
     "sessions_per_label_per_day": 2,
     "min_gap_minutes": 65,

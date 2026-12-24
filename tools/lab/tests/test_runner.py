@@ -244,6 +244,18 @@ def test_run_refuses_at_startup_when_safety_fails(cfg):
     assert not cfg.output.notes_csv.exists()
 
 
+def test_run_fails_loudly_when_end_time_is_already_past(cfg, capsys):
+    """An unattended start with a stale end_time must not look like a finished run."""
+    now = datetime(2026, 12, 26, 9, 0)
+    runner, _ = make_runner(
+        cfg, popen=lambda *a, **k: FakeProc(returncode=0), clock=lambda: now
+    )
+
+    assert runner.run(end_time=now - timedelta(days=3)) == 1
+    assert "end_time 2026-12-23 09:00 is already in the past" in capsys.readouterr().err
+    assert not cfg.output.notes_csv.exists()
+
+
 def test_main_refuses_once_when_safety_check_fails(
     config_path, monkeypatch, capsys
 ):
