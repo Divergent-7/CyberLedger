@@ -161,6 +161,7 @@ describe("RealtimeGatewayService (Socket.io /dashboard & /agent)", () => {
     } as unknown as RedisService);
 
     const mitigationsService = {
+      backfillActiveBlockDeliveries: () => Promise.resolve(),
       getPendingDeliveriesForHost: () => Promise.resolve(pendingReplay),
       recordDeliveryOutcome(
         organizationId: string,
@@ -343,6 +344,92 @@ describe("RealtimeGatewayService (Socket.io /dashboard & /agent)", () => {
       for (const socket of socketsToClose) {
         socket.disconnect();
       }
+      await gateway.onModuleDestroy();
+      await realtimeBus.onModuleDestroy();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
+
+  it("gives a host enrolled after a block was issued that still-live block on connect", async () => {
+    const httpServer: HttpServer = createServer();
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const port = (httpServer.address() as AddressInfo).port;
+
+    const database = createTestDatabaseService((text) =>
+      text.startsWith('insert into "hosts"') ? [[HOST_ID]] : [],
+    );
+    const apiKeyGuard = {
+      verifyRawKey: () =>
+        Promise.resolve({
+          keyId: "11111111-1111-4111-8111-111111111111",
+          organizationId: ORG_ID,
+          keyPrefix: "cl_live_12345678" as ApiKeyPrefix,
+        }),
+    } as unknown as ApiKeyGuard;
+    const realtimeBus = new RealtimeBusService({
+      getClient: () => null,
+      createBlockingClient: () => null,
+    } as unknown as RedisService);
+
+    // The block predates the host, so it only has a delivery for this host once backfilled.
+    const liveBlock: PendingHostDelivery = {
+      mitigation: makeMitigation(MITIGATION_REPLAY_ID, "198.51.100.10"),
+      delivery: makeDelivery(DELIVERY_REPLAY_ID, MITIGATION_REPLAY_ID),
+    };
+    const backfilledHosts: string[] = [];
+    let resolvePendingRead: ((pending: PendingHostDelivery[]) => void) | undefined;
+    const pendingRead = new Promise<PendingHostDelivery[]>((resolve) => {
+      resolvePendingRead = resolve;
+    });
+    let resolveRecorded: (() => void) | undefined;
+    const recorded = new Promise<void>((resolve) => {
+      resolveRecorded = resolve;
+    });
+    const mitigationsService = {
+      backfillActiveBlockDeliveries: (_organizationId: string, hostId: string) => {
+        backfilledHosts.push(hostId);
+        return Promise.resolve();
+      },
+      getPendingDeliveriesForHost: (_organizationId: string, hostId: string) => {
+        const pending = backfilledHosts.includes(hostId) ? [liveBlock] : [];
+        resolvePendingRead?.(pending);
+        return Promise.resolve(pending);
+      },
+      recordDeliveryOutcome: () => {
+        resolveRecorded?.();
+        return Promise.resolve(null);
+      },
+    } as unknown as MitigationsService;
+    const gateway = new RealtimeGatewayService(
+      {} as NeonAuthGuard,
+      apiKeyGuard,
+      new HostsService(database),
+      mitigationsService,
+      realtimeBus,
+    );
+    gateway.attachToHttpServer(httpServer);
+
+    const receivedTargets: string[] = [];
+    const agentClient = createClient(`http://127.0.0.1:${port}${AGENT_NAMESPACE}`, {
+      transports: ["websocket"],
+      reconnection: false,
+      auth: { apiKey: "cl_live_valid", hostname: "new-edge-02", hostKey: "new-edge-02" },
+    });
+    agentClient.on(
+      "mitigate",
+      (command: AgentMitigateCommand, ack: (res: { status: "applied" }) => void) => {
+        receivedTargets.push(command.target_ip);
+        ack({ status: "applied" });
+      },
+    );
+
+    try {
+      await waitForConnect(agentClient);
+      expect((await pendingRead).map((item) => item.mitigation.id)).toEqual([MITIGATION_REPLAY_ID]);
+      await recorded;
+      expect(receivedTargets).toEqual(["198.51.100.10"]);
+    } finally {
+      agentClient.disconnect();
       await gateway.onModuleDestroy();
       await realtimeBus.onModuleDestroy();
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));

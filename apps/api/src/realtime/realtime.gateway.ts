@@ -350,6 +350,7 @@ export class RealtimeGatewayService implements OnApplicationBootstrap, OnModuleD
     hostId: string,
   ): Promise<void> {
     try {
+      await this.mitigations.backfillActiveBlockDeliveries(organizationId, hostId);
       const pending = await this.mitigations.getPendingDeliveriesForHost(organizationId, hostId);
       for (const item of pending) {
         if (!socket.connected) {
