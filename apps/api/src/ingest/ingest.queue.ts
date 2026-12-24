@@ -12,6 +12,8 @@ import type { IngestBatchJobData } from "./ingest.schema.js";
 
 export const INGEST_QUEUE_NAME = "cyberledger-ingest";
 export const INGEST_JOB_NAME = "ingest-batch";
+/** How long an identical batch from the same org is treated as a resend. */
+export const INGEST_DEDUPLICATION_TTL_MS = 10 * 60_000;
 
 export const INGEST_DEFAULT_JOB_OPTIONS = {
   attempts: 5,
@@ -56,14 +58,24 @@ export class IngestQueueService implements OnModuleDestroy {
     return this.queue;
   }
 
-  async enqueueBatch(data: IngestBatchJobData): Promise<string> {
+  /**
+   * `null` always enqueues. `deduplicationId` must not contain ":" or be an integer (BullMQ id rules). With a TTL the
+   * key outlives job completion and retention trimming, so a late resend is still dropped.
+   */
+  async enqueueBatch(data: IngestBatchJobData, deduplicationId: string | null): Promise<string> {
     const queue = this.getQueue();
     if (!queue) {
       throw new ServiceUnavailableException("Ingestion queue is unavailable");
     }
 
     try {
-      const job = await queue.add(INGEST_JOB_NAME, data);
+      const job = await queue.add(
+        INGEST_JOB_NAME,
+        data,
+        deduplicationId === null
+          ? undefined
+          : { deduplication: { id: deduplicationId, ttl: INGEST_DEDUPLICATION_TTL_MS } },
+      );
       return job.id ?? "queued";
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

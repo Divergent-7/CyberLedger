@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { Body, Controller, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
 
@@ -10,7 +12,25 @@ import {
   type IngestAcceptedResponse,
   type IngestBatchJobData,
   IngestBatchSchema,
+  type ParsedIngestBatch,
 } from "./ingest.schema.js";
+
+/**
+ * Fluent Bit resends a batch whose response it never received. The same org and body map to the
+ * job already queued instead of a second job that double-counts every event. Without a timestamp
+ * on every event, two real batches (repeated failed logins, say) can be identical, so those are
+ * never deduplicated.
+ */
+function resendDeduplicationId(
+  organizationId: string,
+  batch: ParsedIngestBatch,
+  body: unknown,
+): string | null {
+  if (batch.events.some((event) => event.timestamp === null)) {
+    return null;
+  }
+  return `${organizationId}-${createHash("sha256").update(JSON.stringify(body)).digest("hex")}`;
+}
 
 @Controller("api/v1/ingest")
 @UseGuards(ApiKeyGuard)
@@ -34,7 +54,10 @@ export class IngestController {
       receivedAt,
     };
 
-    const jobId = await this.ingestQueue.enqueueBatch(jobData);
+    const jobId = await this.ingestQueue.enqueueBatch(
+      jobData,
+      resendDeduplicationId(apiKey.organizationId, parsed, body),
+    );
 
     return {
       status: "accepted",

@@ -1,5 +1,5 @@
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
-import { Worker } from "bullmq";
+import { type Job, Worker } from "bullmq";
 import type { Redis } from "ioredis";
 
 import { RedisService } from "../redis/redis.service.js";
@@ -57,9 +57,7 @@ export class IngestWorkerService implements OnModuleInit, OnModuleDestroy {
     });
 
     this.worker.on("failed", (job, error) => {
-      this.logger.error(
-        `Ingest job ${job?.id ?? "unknown"} failed (attempt ${job?.attemptsMade ?? 0}): ${error.message}`,
-      );
+      void this.handleFailedJob(job, error);
     });
 
     this.worker.on("error", (error) => {
@@ -69,6 +67,26 @@ export class IngestWorkerService implements OnModuleInit, OnModuleDestroy {
     this.logger.log(
       `CyberLedger ingest worker listening on queue "${INGEST_QUEUE_NAME}" (concurrency=${concurrency})`,
     );
+  }
+
+  /**
+   * A batch's deduplication key outlives a final failure, so a later resend of it would be
+   * dropped as a duplicate of a job that never stored anything. Free it after the last attempt.
+   */
+  async handleFailedJob(job: Job<IngestBatchJobData> | undefined, error: Error): Promise<void> {
+    this.logger.error(
+      `Ingest job ${job?.id ?? "unknown"} failed (attempt ${job?.attemptsMade ?? 0}): ${error.message}`,
+    );
+    if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) {
+      return;
+    }
+
+    try {
+      await job.removeDeduplicationKey();
+    } catch (releaseError) {
+      const message = releaseError instanceof Error ? releaseError.message : String(releaseError);
+      this.logger.warn(`Failed to release deduplication key of ingest job ${job.id}: ${message}`);
+    }
   }
 
   async onModuleDestroy(): Promise<void> {
