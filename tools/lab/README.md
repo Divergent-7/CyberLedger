@@ -49,8 +49,9 @@ nano config.json
 
 Set at least:
 
-- `end_time`: when the run must stop (VM local time, e.g.
-  `"2026-12-23 18:00"`). Use `null` to run until Ctrl+C.
+- `end_time`: when the run must stop, in VM local time as `"YYYY-MM-DD HH:MM"`.
+  `null` runs until Ctrl+C. If the time is already past, the runner exits with
+  an error and runs nothing.
 - `dvwa.base_path` (the real DVWA path, e.g. `/DVWA`), `dvwa.username`,
   `dvwa.password`.
 - `ssh.usernames`, `ssh.valid_password` (the known `testuser` lab password),

@@ -1623,7 +1623,12 @@ class LabRunner:
         if self.stop_event.is_set():
             return 130
         if end_time is not None and self.clock() >= end_time:
-            return 0
+            print(
+                f"error: end_time {format_csv_time(end_time)} is already in the past; "
+                "nothing was run. Set a later end_time in the config",
+                file=sys.stderr,
+            )
+            return 1
         try:
             self.safety_checker()
         except SafetyError as exc:
