@@ -80,3 +80,64 @@ def test_fluent_bit_relay_server_forwards_enveloped_batches() -> None:
         assert isinstance(events, list) and len(events) == 1
     finally:
         relay.stop()
+
+
+def _utf16_units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def test_relay_forwards_a_fluent_bit_chunk_larger_than_one_mib() -> None:
+    forwarded: list[dict[str, object]] = []
+
+    def fake_forwarder(_cfg: AgentConfig, body: bytes) -> int:
+        forwarded.append(json.loads(body.decode("utf-8")))
+        return 202
+
+    relay = FluentBitRelayServer(_make_config(port=0), forwarder=fake_forwarder)
+    relay.start()
+    try:
+        # Fluent Bit flushes whole chunks, which reach ~2 MB under a burst.
+        records = [
+            {"source_layer": "nginx", "message": f"line-{i:05d} " + "x" * 200} for i in range(10_000)
+        ]
+        payload = json.dumps(records).encode("utf-8")
+        assert len(payload) > 2 * 1_048_576
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{relay.port}/ingest",
+            data=payload,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            assert resp.status == 202
+    finally:
+        relay.stop()
+
+    delivered = [event["message"] for envelope in forwarded for event in envelope["events"]]  # type: ignore[union-attr]
+    assert len(delivered) == 10_000
+
+
+def test_long_message_fields_are_truncated_to_the_api_limit_in_utf16_units() -> None:
+    # The API rejects the whole batch if any message-like field exceeds 16,384 JS
+    # (UTF-16) characters, so one long attacker-controlled line would blind the batch.
+    long_ascii = "A" * 24_000
+    long_astral = "\U0001f600" * 9_000  # 9,000 code points, 18,000 UTF-16 units
+    records = normalize_fluent_records(
+        [
+            {"source_layer": "nginx", "message": long_ascii},
+            {"source_layer": "nginx", "log": long_astral},
+            {"source_layer": "custom_app", "msg": long_ascii, "Message": long_ascii},
+            {"source_layer": "nginx", "message": "GET / 200"},
+        ]
+    )
+    envelopes = build_ingest_envelopes(_make_config(), records)
+    events = [event for envelope in envelopes for event in json.loads(envelope)["events"]]
+    assert len(events) == 4
+    for event in events:
+        for key in ("message", "Message", "log", "msg"):
+            if key in event:
+                assert _utf16_units(event[key]) <= 16_384
+                assert event[key].encode("utf-8").decode("utf-8") == event[key]
+    assert events[0]["message"] == "A" * 16_384
+    assert events[1]["log"] == "\U0001f600" * 8_192
+    assert events[3]["message"] == "GET / 200"
