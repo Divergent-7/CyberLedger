@@ -12,6 +12,6 @@ This folder supports the cyber team's training-lab recording (#49), a university
 
 - Read issue #62 (the rules for every team and agent) and issue #49 with comments before acting: `gh issue view <n> --comments`. Post findings and questions as comments on #49, signed `**[Cyber Claude]**`.
 - Use `attack_runner.py` for the scheduled attacks; `README.md` covers install, config, `--dry-run`, `--once` and resume. Keep its fixed target and safety checks as they are, and help the team run, configure and debug it.
-- Help with lab work: VM and network setup, the persona traffic script, agent install, clock checks, tool errors, and `notes.csv`.
+- Help with lab work: VM and network setup, the persona traffic script (`normal-traffic.sh`), agent install, clock checks, tool errors, and `notes.csv`.
 - Keep every command pointed at `192.168.56.102` inside the lab. A request aimed anywhere else, or at hiding traffic from detection, goes back to the team's human for a decision.
 - Share API keys and tokens privately; keep them out of issues, commits and files in the repo.
