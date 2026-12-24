@@ -24,8 +24,10 @@ const PFIREWALL_RE =
 const WIN_SECURITY_TEXT_RE =
   /Windows Security EventID=(\d+):\s*Failed logon for\s+(\S+)\s+from\s+(\S+)(?:\s+port\s+(\d+))?/i;
 
+// The quoted request can be anything a client sent: TLS bytes, an empty string, raw spaces.
 const NGINX_COMBINED_RE =
-  /^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"([A-Z]+)\s+([^\s"]+)(?:\s+HTTP\/[^"]+)?"\s+(\d{3})\s+(?:\d+|-)/;
+  /^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"((?:[^"\\]|\\.)*)"\s+(\d{3})\s+(?:\d+|-)/;
+const NGINX_REQUEST_RE = /^([A-Z]+)\s+(\S.*?)(?:\s[A-Z]+\/[\d.]+)?$/;
 
 const NGINX_TIME_RE = /^(\d{2})\/([A-Za-z]{3})\/(\d{4}):(\d{2}):(\d{2}):(\d{2})\s+([+-]\d{4})$/;
 
@@ -309,9 +311,10 @@ function parseNginxEvent(
     if (event.timestamp === null && combinedMatch[3]) {
       timestamp = parseNginxCombinedTimestamp(combinedMatch[3], fallbackTimestamp);
     }
-    httpMethod = httpMethod ?? combinedMatch[4]?.toUpperCase() ?? null;
-    endpoint = endpoint ?? parseNonDashString(combinedMatch[5]);
-    statusCode = statusCode ?? parseStatusCode(combinedMatch[6]);
+    const requestMatch = NGINX_REQUEST_RE.exec(combinedMatch[4] ?? "");
+    httpMethod = httpMethod ?? requestMatch?.[1] ?? null;
+    endpoint = endpoint ?? parseNonDashString(requestMatch?.[2]);
+    statusCode = statusCode ?? parseStatusCode(combinedMatch[5]);
     action = action ?? "http_request";
   } else {
     const errorMatch = NGINX_ERROR_RE.exec(message);

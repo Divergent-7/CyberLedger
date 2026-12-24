@@ -271,6 +271,37 @@ describe("4-layer log normalizer", () => {
     expect(errorLog.timestamp.toISOString()).toBe("2026-12-03T18:12:00.000Z");
   });
 
+  it("keeps the client of nginx access lines whose request is not plain HTTP", () => {
+    // What nginx logs for nmap's service probes and for an unencoded injection payload.
+    const access = (request: string) =>
+      normalizeEvent(
+        {
+          sourceLayer: "nginx",
+          serviceName: null,
+          timestamp: null,
+          message: `192.168.56.101 - - [26/Dec/2026:10:00:00 +0000] "${request}" 400 157 "-" "-"`,
+          rawData: null,
+        },
+        FALLBACK_TS,
+      );
+
+    for (const [request, httpMethod, endpoint] of [
+      ["\\x16\\x03\\x01\\x00S\\x01\\x00\\x00O", null, null],
+      ["", null, null],
+      ["OPTIONS / RTSP/1.0", "OPTIONS", "/"],
+      ["GET /item?id=1 OR 1=1 HTTP/1.1", "GET", "/item?id=1 OR 1=1"],
+    ] as const) {
+      expect(access(request)).toMatchObject({
+        srcIp: "192.168.56.101",
+        statusCode: 400,
+        action: "http_request",
+        httpMethod,
+        endpoint,
+        timestamp: new Date("2026-12-26T10:00:00.000Z"),
+      });
+    }
+  });
+
   it("parses Linux auth logs (SSH failed/accepted/invalid user, sudo, PAM)", () => {
     const failedSsh = normalizeEvent(
       {
