@@ -407,6 +407,28 @@ def test_dry_run_respects_resume_counts_and_gap(cfg):
     assert not cfg.output.jsonl_log.exists()
 
 
+@pytest.mark.parametrize("seed", range(1, 6))
+def test_dry_run_jitters_each_new_days_first_start(cfg, seed):
+    # Days 2 and 3 finish by mid-afternoon, so last_end + gap lands before
+    # the next midnight; the first session must not snap to 00:00:00.
+    lines = []
+    dry_run(
+        cfg,
+        random.Random(seed),
+        now=datetime(2026, 12, 20, 9, 0),
+        print_fn=lines.append,
+    )
+    firsts = {}
+    for line in lines:
+        if re.match(r"^\d{4}-\d{2}-\d{2} ", line):
+            start = datetime.strptime(" ".join(line.split()[:2]), "%Y-%m-%d %H:%M:%S")
+            firsts.setdefault(start.date(), start)
+    assert len(firsts) == 4
+    max_gap = timedelta(seconds=cfg.schedule.max_gap_seconds)
+    for day, start in list(firsts.items())[1:]:
+        midnight = datetime.combine(day, datetime.min.time())
+        assert midnight < start <= midnight + max_gap
+
 
 class SimClock:
     """Fake wall clock plus a stop event whose wait() advances simulated time."""
