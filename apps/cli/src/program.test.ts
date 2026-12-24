@@ -462,6 +462,35 @@ describe("credentials and login", () => {
     expect(await readCredentials(h.deps.configDir)).toBeNull();
   });
 
+  it("logout --revoke still clears a token the API already rejects", async () => {
+    const h = harness({
+      "GET /api/v1/whoami": [
+        () => json(200, WHOAMI),
+        () => json(401, { message: "Token revoked" }),
+      ],
+    });
+    expect(await h.run(["login", "--token", TOKEN])).toBe(ExitCode.OK);
+    const before = h.out().length;
+    expect(await h.run(["logout", "--revoke", "--json"])).toBe(ExitCode.OK);
+    expect(JSON.parse(h.out().slice(before))).toEqual({ loggedOut: true, revoked: false });
+    expect(await readCredentials(h.deps.configDir)).toBeNull();
+  });
+
+  it("logout --revoke with a read-only token fails and keeps the credentials", async () => {
+    const h = harness({
+      "GET /api/v1/whoami": () =>
+        json(200, { ...WHOAMI, credential: { ...WHOAMI.credential, scope: "read" } }),
+      [`DELETE /api/v1/personal-tokens/${ID}`]: () =>
+        json(403, {
+          message: "This personal access token is read-only; use a token with write scope",
+        }),
+    });
+    expect(await h.run(["login", "--token", TOKEN])).toBe(ExitCode.OK);
+    expect(await h.run(["logout", "--revoke", "--json"])).toBe(ExitCode.AUTH);
+    expect(h.errJson().error.code).toBe("read_only_token");
+    expect((await readCredentials(h.deps.configDir))?.token).toBe(TOKEN);
+  });
+
   it("ignores a corrupt credentials file instead of crashing", async () => {
     const h = harness();
     const dir = h.deps.configDir;
