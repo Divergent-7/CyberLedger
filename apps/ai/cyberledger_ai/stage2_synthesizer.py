@@ -9,24 +9,24 @@ from typing import Any
 import httpx
 
 from .config import AiServiceConfig
+from .explainer import Explanation
 from .schemas import AnalyzeRequest, AnalyzeResponse
-from .stage1_scorer import Stage1Result
 
 logger = logging.getLogger(__name__)
 
 
-def build_rag_storyline(req: AnalyzeRequest, stage1: Stage1Result) -> str:
+def build_rag_storyline(req: AnalyzeRequest, explanation: Explanation) -> str:
     """Compose a concise, analyst-ready incident narrative grounded in retrieved MITRE ATT&CK entries."""
     profile = req.profile
     layers_label = ", ".join(profile.layersTouched) if profile.layersTouched else "monitored telemetry"
     findings_text = (
-        "; ".join(stage1.findings)
-        if stage1.findings
+        "; ".join(req.rules.findings)
+        if req.rules.findings
         else f"generated {profile.totalEvents} correlated events"
     )
 
     parts: list[str] = [
-        f"Source {req.attacker_ip} escalated to risk score {stage1.risk_score}/100 ({stage1.severity}) "
+        f"Source {req.attacker_ip} escalated to risk score {req.rules.risk_score}/100 ({req.rules.severity}) "
         f"across {layers_label} ({profile.totalEvents} correlated events in the rolling 1h window): {findings_text}."
     ]
 
@@ -43,10 +43,10 @@ def build_rag_storyline(req: AnalyzeRequest, stage1: Stage1Result) -> str:
     if details:
         parts.append("Observed indicators: " + "; ".join(details) + ".")
 
-    if stage1.mitre_entries:
+    if explanation.mitre_entries:
         mitre_summary = ", ".join(
             f"{entry.technique_id} ({entry.name} / {entry.tactic_name})"
-            for entry in stage1.mitre_entries[:4]
+            for entry in explanation.mitre_entries[:4]
         )
         parts.append(f"Mapped to MITRE ATT&CK v15: {mitre_summary}.")
 
@@ -56,7 +56,7 @@ def build_rag_storyline(req: AnalyzeRequest, stage1: Stage1Result) -> str:
 async def _call_openai_compatible_llm(
     config: AiServiceConfig,
     req: AnalyzeRequest,
-    stage1: Stage1Result,
+    explanation: Explanation,
     http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any] | None:
     if not config.llm_base_url or not config.llm_api_key:
@@ -70,19 +70,19 @@ async def _call_openai_compatible_llm(
             "summary": entry.summary,
             "remediation": entry.remediation,
         }
-        for entry in stage1.mitre_entries
+        for entry in explanation.mitre_entries
     ]
 
     prompt_payload = {
         "attacker_ip": req.attacker_ip,
-        "risk_score": stage1.risk_score,
-        "severity": stage1.severity,
+        "risk_score": req.rules.risk_score,
+        "severity": req.rules.severity,
         "layers_touched": req.profile.layersTouched,
         "counters": req.profile.counters.model_dump(),
         "targeted_ports": req.profile.targetedPorts[:10],
         "targeted_paths": req.profile.targetedPaths[:10],
         "targeted_usernames": req.profile.targetedUsernames[:10],
-        "findings": list(stage1.findings),
+        "findings": req.rules.findings,
         "mitre_rag_context": mitre_context,
         "recent_events": [ev.model_dump() for ev in req.events[-12:]],
     }
@@ -137,20 +137,20 @@ async def _call_openai_compatible_llm(
 async def synthesize_stage2(
     config: AiServiceConfig,
     req: AnalyzeRequest,
-    stage1: Stage1Result,
+    explanation: Explanation,
     *,
     http_client: httpx.AsyncClient | None = None,
 ) -> AnalyzeResponse:
     """Produce a Stage-2 MITRE RAG (+ optional LLM) ThreatAssessment."""
-    tactics = list(dict.fromkeys(entry.tactic_id for entry in stage1.mitre_entries))
-    techniques = list(dict.fromkeys(entry.technique_id for entry in stage1.mitre_entries))
-    title = stage1.title
-    storyline = build_rag_storyline(req, stage1)
-    remediation_steps = list(stage1.remediation_steps)
+    tactics = list(dict.fromkeys(entry.tactic_id for entry in explanation.mitre_entries))
+    techniques = list(dict.fromkeys(entry.technique_id for entry in explanation.mitre_entries))
+    title = req.rules.title
+    storyline = build_rag_storyline(req, explanation)
+    remediation_steps = list(explanation.remediation_steps)
     llm_wrote_storyline = False
 
     if config.llm_enabled:
-        llm_result = await _call_openai_compatible_llm(config, req, stage1, http_client=http_client)
+        llm_result = await _call_openai_compatible_llm(config, req, explanation, http_client=http_client)
         if llm_result is not None:
             raw_title = llm_result.get("title")
             if isinstance(raw_title, str) and 1 <= len(raw_title.strip()) <= 240:
@@ -172,8 +172,6 @@ async def synthesize_stage2(
                     remediation_steps = cleaned_steps[:10]
 
     return AnalyzeResponse(
-        risk_score=stage1.risk_score,
-        severity=stage1.severity,
         title=title,
         mitre_tactics=tactics,
         mitre_techniques=techniques,

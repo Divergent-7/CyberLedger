@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 LogSourceLayer = Literal["firewall", "nginx", "custom_app", "linux_auth"]
 IncidentSeverity = Literal["low", "medium", "high", "critical"]
-# "ai_stage2" means the LLM wrote the storyline; "ai_stage2_rag" means Stage-2 fell back to
+# "ai_stage1" is the short summary below the Stage-2 threshold. "ai_stage2" means the LLM wrote the storyline; "ai_stage2_rag" means Stage-2 fell back to
 # the MITRE RAG template because no LLM is configured or the LLM call failed.
 AnalysisSource = Literal["ai_stage1", "ai_stage2_rag", "ai_stage2", "heuristic_fallback"]
 
@@ -72,18 +72,30 @@ class AnalyzeEvent(BaseModel):
     raw_message: str | None = None
 
 
+class RuleAssessment(BaseModel):
+    """What the API's TypeScript rules decided. This service explains it and never rescores."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    risk_score: int = Field(ge=0, le=100)
+    severity: IncidentSeverity
+    title: str = Field(min_length=1, max_length=240)
+    signals: list[str] = Field(default_factory=list)
+    findings: list[str] = Field(default_factory=list)
+    mitre_techniques: list[str] = Field(default_factory=list)
+
+
 class AnalyzeRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     organization_id: str = Field(min_length=1)
     attacker_ip: str = Field(min_length=1, max_length=64)
     profile: IpProfileSnapshot
+    rules: RuleAssessment
     events: list[AnalyzeEvent] = Field(default_factory=list, max_length=200)
 
 
 class AnalyzeResponse(BaseModel):
-    risk_score: int = Field(ge=0, le=100)
-    severity: IncidentSeverity
     title: str = Field(min_length=1, max_length=240)
     mitre_tactics: list[str] = Field(default_factory=list, max_length=20)
     mitre_techniques: list[str] = Field(default_factory=list, max_length=30)
