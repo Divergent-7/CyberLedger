@@ -101,7 +101,9 @@ export const IncidentSeveritySchema = z.enum(["low", "medium", "high", "critical
 export type IncidentSeverity = z.infer<typeof IncidentSeveritySchema>;
 
 /**
- * Which scorer produced an incident's current title/storyline/remediation.
+ * Who wrote an incident's current title/storyline/remediation. The risk score always comes from
+ * the API's TypeScript rules, whatever the source. `heuristic_fallback` means the rules wrote the
+ * text too, because the AI service was off or failed; `ai_stage1` is the AI service's short summary.
  * `ai_stage2` means an LLM wrote the narrative; `ai_stage2_rag` means stage 2 ran but
  * fell back to the MITRE RAG template (LLM not configured or the call failed).
  */
@@ -607,7 +609,7 @@ export interface LabTrainingMetaLine {
   until: string;
   /** Where replay starts reading, so the first snapshots see a full 60-minute window. */
   warmupFrom: string;
-  /** Which scorer produced `ruleScore`. */
+  /** Which scorer produced `ruleScore`: the TypeScript rules, the same ones live triage uses. */
   ruleScorer: "typescript_fallback_heuristic";
 }
 

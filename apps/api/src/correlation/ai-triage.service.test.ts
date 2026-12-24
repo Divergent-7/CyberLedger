@@ -100,7 +100,7 @@ describe.serial("AiTriageService", () => {
     expect(() => validateAiServiceUrl("not-a-url")).toThrow("Invalid AI_SERVICE_URL");
   });
 
-  it("calls FastAPI /ai/v1/analyze with bearer token and parses structured response", async () => {
+  it("sends the rule score to /ai/v1/analyze and keeps it whatever the AI service answers", async () => {
     const prevUrl = process.env.AI_SERVICE_URL;
     const prevToken = process.env.AI_INTERNAL_TOKEN;
     const prevFetch = globalThis.fetch;
@@ -122,8 +122,9 @@ describe.serial("AiTriageService", () => {
       return Promise.resolve(
         new Response(
           JSON.stringify({
-            risk_score: 92,
-            severity: "critical",
+            // What an AI service from before the rules moved still sends.
+            risk_score: 3,
+            severity: "low",
             title: "Coordinated SSH brute force and .env probing",
             mitre_tactics: ["TA0006", "TA0001"],
             mitre_techniques: ["T1110", "T1190"],
@@ -140,15 +141,26 @@ describe.serial("AiTriageService", () => {
       const service = new AiTriageService();
       expect(service.isConfigured()).toBe(true);
 
-      const assessment = await service.analyzeIp(ORG_ID, "203.0.113.45", makeProfile(), []);
+      const profile = makeProfile({ targetedPaths: ["/api/export?file=a%3Bwhoami"] });
+      const rules = scoreProfileHeuristic(profile);
+      const assessment = await service.analyzeIp(ORG_ID, "203.0.113.45", profile, []);
 
       expect(capturedUrl).toBe("http://ai.internal:8000/ai/v1/analyze");
       expect(capturedAuth).toBe("Bearer secret-ai-token");
       expect(capturedBody.organization_id).toBe(ORG_ID);
       expect(capturedBody.attacker_ip).toBe("203.0.113.45");
+      expect(rules.riskScore).toBe(42);
+      expect(capturedBody.rules).toEqual({
+        risk_score: 42,
+        severity: "medium",
+        title: "Remote command injection attempt from 203.0.113.45",
+        signals: ["rce", "command_injection", "web_exploit"],
+        findings: ["attempted remote command injection"],
+        mitre_techniques: ["T1190"],
+      });
       expect(assessment).toEqual({
-        riskScore: 92,
-        severity: "critical",
+        riskScore: 42,
+        severity: "medium",
         title: "Coordinated SSH brute force and .env probing",
         mitreTactics: ["TA0006", "TA0001"],
         mitreTechniques: ["T1110", "T1190"],
@@ -171,7 +183,7 @@ describe.serial("AiTriageService", () => {
     }
   });
 
-  it("falls back to heuristic scoring on AI 503, invalid schema, or network failure", async () => {
+  it("keeps the same rule score when the AI service returns 503, bad data, or nothing", async () => {
     const prevUrl = process.env.AI_SERVICE_URL;
     const prevFetch = globalThis.fetch;
 
@@ -195,6 +207,8 @@ describe.serial("AiTriageService", () => {
 
     try {
       const service = new AiTriageService();
+      const { riskScore } = scoreProfileHeuristic(attackProfile);
+      expect(riskScore).toBeGreaterThanOrEqual(INCIDENT_CREATION_THRESHOLD);
 
       globalThis.fetch = (() =>
         Promise.resolve(
@@ -202,7 +216,7 @@ describe.serial("AiTriageService", () => {
         )) as unknown as typeof fetch;
       const from503 = await service.analyzeIp(ORG_ID, "203.0.113.45", attackProfile, []);
       expect(from503.analysisSource).toBe("heuristic_fallback");
-      expect(from503.riskScore).toBeGreaterThanOrEqual(INCIDENT_CREATION_THRESHOLD);
+      expect(from503.riskScore).toBe(riskScore);
 
       globalThis.fetch = (() =>
         Promise.resolve(
@@ -211,18 +225,17 @@ describe.serial("AiTriageService", () => {
           }),
         )) as unknown as typeof fetch;
       const fromInvalid = await service.analyzeIp(ORG_ID, "203.0.113.45", attackProfile, []);
-      expect(fromInvalid.analysisSource).toBe("heuristic_fallback");
+      expect(fromInvalid).toEqual(from503);
 
       globalThis.fetch = (() =>
         Promise.reject(new Error("network timeout"))) as unknown as typeof fetch;
       const fromTimeout = await service.analyzeIp(ORG_ID, "203.0.113.45", attackProfile, []);
-      expect(fromTimeout.analysisSource).toBe("heuristic_fallback");
+      expect(fromTimeout).toEqual(from503);
 
       globalThis.fetch = (() =>
         Promise.resolve(
           new Response(
             JSON.stringify({
-              risk_score: 70,
               title: "RAG-only narrative",
               analysis_source: "ai_stage2_rag",
             }),
@@ -231,6 +244,7 @@ describe.serial("AiTriageService", () => {
         )) as unknown as typeof fetch;
       const fromRagOnly = await service.analyzeIp(ORG_ID, "203.0.113.45", attackProfile, []);
       expect(fromRagOnly.analysisSource).toBe("ai_stage2_rag");
+      expect(fromRagOnly.riskScore).toBe(riskScore);
     } finally {
       globalThis.fetch = prevFetch;
       if (prevUrl === undefined) {

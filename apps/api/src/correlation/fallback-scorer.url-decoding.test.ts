@@ -20,8 +20,10 @@ describe("urlDecodedVariants", () => {
     expect(() => urlDecodedVariants("/%E0%A4%A")).not.toThrow();
     expect(urlDecodedVariants("/static/100%.png")).toEqual(["/static/100%.png"]);
     expect(urlDecodedVariants("/x?a=%ZZ&b=%27%20OR")).toContain("/x?a=%ZZ&b=' OR");
-    // %C0%AF is an invalid (overlong) UTF-8 sequence: left encoded, the rest still decodes.
-    expect(urlDecodedVariants("/%C0%AF?id=1%20UNION")).toContain("/%C0%AF?id=1 UNION");
+    // %C0%AF is an invalid (overlong) UTF-8 sequence: replaced, the rest still decodes.
+    expect(urlDecodedVariants("/%C0%AF?id=1%20UNION")).toContain("/\uFFFD\uFFFD?id=1 UNION");
+    // An invalid byte inside a run of escapes must not keep the rest of the run encoded.
+    expect(urlDecodedVariants("/x?id=%FF%27%20OR%20%27")).toContain("/x?id=\uFFFD' OR '");
   });
 });
 

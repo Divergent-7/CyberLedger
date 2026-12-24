@@ -67,8 +67,8 @@ function higherSeverity(a: IncidentSeverity, b: IncidentSeverity): IncidentSever
 
 /**
  * Decides whether a new assessment's title/storyline/remediation replaces the incident's
- * current narrative. `analysis_source` follows the narrative, so it always names the
- * scorer that wrote what the analyst sees.
+ * current narrative. `analysis_source` follows the narrative, so it always names who
+ * wrote what the analyst sees. It says nothing about the score, which the rules own.
  *
  * An LLM-written narrative (`ai_stage2`) is only displaced by another LLM narrative or by a
  * template narrative that reports a strictly higher risk score.
