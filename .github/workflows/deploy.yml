@@ -14,6 +14,11 @@ concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+# `shell: bash` turns on pipefail. Without it, `railway up | cat` hides a failed deploy and the deployed tag still moves.
+defaults:
+  run:
+    shell: bash
+
 env:
   RAILWAY_PROJECT_ID: dfa9e56f-0b16-421f-8b4c-b3cc3d91d629
   RAILWAY_ENVIRONMENT: production
