@@ -28,6 +28,8 @@ MESSAGE_FIELDS = ("message", "Message", "log", "msg")
 # whole chunk, duplicating envelopes already delivered, so a transient failure is
 # retried here first.
 FORWARD_RETRY_DELAYS_S = (0.5, 2.0)
+# The API will never accept this envelope, so asking Fluent Bit to resend it cannot help.
+PERMANENT_REJECTIONS = frozenset({400, 413, 422})
 
 
 def _truncate_utf16(text: str, max_units: int = MAX_MESSAGE_UTF16_UNITS) -> str:
@@ -213,7 +215,16 @@ class FluentBitRelayServer:
                 envelopes = build_ingest_envelopes(config, records)
                 try:
                     for envelope in envelopes:
-                        _forward_with_retry(forwarder, config, envelope)
+                        try:
+                            _forward_with_retry(forwarder, config, envelope)
+                        except httpx.HTTPStatusError as exc:
+                            if exc.response.status_code not in PERMANENT_REJECTIONS:
+                                raise
+                            logger.error(
+                                "Dropped a batch /api/v1/ingest rejected with HTTP %s: %s",
+                                exc.response.status_code,
+                                exc.response.text[:300],
+                            )
                 except httpx.HTTPStatusError as exc:
                     logger.warning(
                         "Upstream /api/v1/ingest returned HTTP %s", exc.response.status_code
