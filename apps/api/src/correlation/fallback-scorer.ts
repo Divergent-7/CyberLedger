@@ -38,7 +38,7 @@ const TEXT_DETECTIONS = [
   {
     kind: "commandInjection",
     pattern:
-      /;\s*(?:cat|id|whoami|curl|wget|bash|sh)\b|\$\((?:[^)$]|\$(?!\())+\)|`[^`]+`|\|\s*(?:sh|bash)\b/i,
+      /;\s*(?:cat|id|whoami|curl|wget|bash|sh)\b|\$\((?:[^)$]|\$(?!\()|\$\((?=\)))+\)|`[^`]+`|\|\s*(?:sh|bash)\b/i,
     points: 42,
     signals: ["rce", "command_injection", "web_exploit"],
     techniques: ["T1190"],
@@ -146,11 +146,16 @@ export function urlDecodedVariants(raw: string): string[] {
   return variants;
 }
 
+/** Separators (0x1C-0x1F, 0x85) that some parsers accept as a space but JavaScript's `\s` does not. */
+// eslint-disable-next-line no-control-regex -- matching these control characters is the point
+const EXTRA_WHITESPACE = /[\u001c-\u001f\u0085]/g;
+
 /** Every kind of attack text found in `texts`, raw or URL-encoded up to twice. */
 function detectAttackText(texts: Iterable<string>): Set<TextDetectionKind> {
   const found = new Set<TextDetectionKind>();
   for (const text of new Set(texts)) {
-    for (const variant of urlDecodedVariants(text)) {
+    for (const decoded of urlDecodedVariants(text)) {
+      const variant = decoded.replace(EXTRA_WHITESPACE, " ");
       for (const { kind, pattern } of TEXT_DETECTIONS) {
         if (!found.has(kind) && pattern.test(variant)) {
           found.add(kind);
