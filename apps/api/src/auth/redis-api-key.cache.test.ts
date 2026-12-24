@@ -10,7 +10,6 @@ import {
 
 function createFakeRedis() {
   const store = new Map<string, { value: unknown; ttlSeconds: number }>();
-  const locks = new Map<string, number>();
 
   const redis = {
     getJson: (key: string) => Promise.resolve(store.get(key)?.value ?? null),
@@ -18,52 +17,41 @@ function createFakeRedis() {
       store.set(key, { value, ttlSeconds });
       return Promise.resolve();
     },
-    del: (key: string) => {
-      store.delete(key);
-      return Promise.resolve();
-    },
-    setNxEx: (key: string, _value: string, ttlSeconds: number) => {
-      if (locks.has(key)) {
+    setNxEx: (key: string, value: string, ttlSeconds: number) => {
+      if (store.has(key)) {
         return Promise.resolve(false);
       }
-      locks.set(key, ttlSeconds);
+      // RedisService.getJson parses what setNxEx stored.
+      store.set(key, { value: JSON.parse(value) as unknown, ttlSeconds });
       return Promise.resolve(true);
     },
   } as unknown as RedisService;
 
-  return { redis, store, locks };
+  return { redis, store };
 }
 
 describe("RedisApiKeyCache", () => {
-  it("stores, reads, and evicts active and invalid entries under apikey:{hash}", async () => {
+  it("fills misses under apikey:{hash} and lets a revoke tombstone win over later fills", async () => {
     const { redis, store } = createFakeRedis();
     const cache = new RedisApiKeyCache(redis);
     const generated = generateApiKey();
-
-    await cache.set(
-      generated.keyHash,
-      {
-        status: "active",
-        keyId: "key-1",
-        organizationId: "org-1",
-        keyPrefix: generated.keyPrefix,
-      },
-      API_KEY_CACHE_TTL_SEC,
-    );
-
-    expect(store.has(`apikey:${generated.keyHash}`)).toBe(true);
-    expect(await cache.get(generated.keyHash)).toEqual({
+    const active = {
       status: "active",
       keyId: "key-1",
       organizationId: "org-1",
       keyPrefix: generated.keyPrefix,
-    });
+    } as const;
 
-    await cache.set(generated.keyHash, { status: "invalid" }, 15);
+    await cache.setIfAbsent(generated.keyHash, active, API_KEY_CACHE_TTL_SEC);
+    expect(store.get(`apikey:${generated.keyHash}`)?.ttlSeconds).toBe(API_KEY_CACHE_TTL_SEC);
+    expect(await cache.get(generated.keyHash)).toEqual(active);
+
+    await cache.markRevoked(generated.keyHash);
     expect(await cache.get(generated.keyHash)).toEqual({ status: "invalid" });
+    expect(store.get(`apikey:${generated.keyHash}`)?.ttlSeconds).toBe(API_KEY_CACHE_TTL_SEC);
 
-    await cache.del(generated.keyHash);
-    expect(await cache.get(generated.keyHash)).toBeNull();
+    await cache.setIfAbsent(generated.keyHash, active, API_KEY_CACHE_TTL_SEC);
+    expect(await cache.get(generated.keyHash)).toEqual({ status: "invalid" });
   });
 
   it("ignores corrupted or unknown cached JSON payloads", async () => {
@@ -88,11 +76,11 @@ describe("RedisApiKeyCache", () => {
   });
 
   it("acquires a single touch lock per keyId with the configured TTL", async () => {
-    const { redis, locks } = createFakeRedis();
+    const { redis, store } = createFakeRedis();
     const cache = new RedisApiKeyCache(redis);
 
     expect(await cache.acquireTouchLock("key-1")).toBe(true);
     expect(await cache.acquireTouchLock("key-1")).toBe(false);
-    expect(locks.get("apikey:touch:key-1")).toBe(API_KEY_TOUCH_TTL_SEC);
+    expect(store.get("apikey:touch:key-1")?.ttlSeconds).toBe(API_KEY_TOUCH_TTL_SEC);
   });
 });

@@ -4,18 +4,26 @@ import { type ExecutionContext, UnauthorizedException } from "@nestjs/common";
 
 import { ApiKeysService } from "../api-keys/api-keys.service.js";
 import { createTestDatabaseService } from "../database/test-bun-sql.js";
+import type { RedisService } from "../redis/redis.service.js";
 import { type ApiKeyHash, generateApiKey } from "./api-key.crypto.js";
 import { ApiKeyGuard } from "./api-key.guard.js";
-import type { AuthenticatedRequest } from "./auth.types.js";
+import type { AuthenticatedRequest, VerifiedUserAuth } from "./auth.types.js";
 import {
   API_KEY_CACHE_TTL_SEC,
   API_KEY_INVALID_TTL_SEC,
   type CachedApiKeyEntry,
-  type RedisApiKeyCache,
+  RedisApiKeyCache,
 } from "./redis-api-key.cache.js";
 
 const ORG_ID = "22222222-2222-4222-8222-222222222222";
 const KEY_ID = "55555555-5555-4555-8555-555555555555";
+
+const OWNER_AUTH: VerifiedUserAuth = {
+  userId: "11111111-1111-4111-8111-111111111111",
+  email: "owner@example.com",
+  organizationId: ORG_ID,
+  role: "owner",
+};
 
 function createHttpContext(request: AuthenticatedRequest): ExecutionContext {
   return {
@@ -35,13 +43,15 @@ class InMemoryApiKeyCache {
     return Promise.resolve(this.entries.get(keyHash)?.entry ?? null);
   }
 
-  set(keyHash: ApiKeyHash, entry: CachedApiKeyEntry, ttlSeconds: number): Promise<void> {
-    this.entries.set(keyHash, { entry, ttlSeconds });
+  setIfAbsent(keyHash: ApiKeyHash, entry: CachedApiKeyEntry, ttlSeconds: number): Promise<void> {
+    if (!this.entries.has(keyHash)) {
+      this.entries.set(keyHash, { entry, ttlSeconds });
+    }
     return Promise.resolve();
   }
 
-  del(keyHash: ApiKeyHash): Promise<void> {
-    this.entries.delete(keyHash);
+  markRevoked(keyHash: ApiKeyHash): Promise<void> {
+    this.entries.set(keyHash, { entry: { status: "invalid" }, ttlSeconds: API_KEY_CACHE_TTL_SEC });
     return Promise.resolve();
   }
 
@@ -187,5 +197,87 @@ describe("ApiKeyGuard", () => {
     ).rejects.toBeInstanceOf(UnauthorizedException);
 
     expect(queries).toHaveLength(1);
+  });
+
+  it("keeps rejecting a key revoked while a cold-cache lookup was in flight", async () => {
+    const generated = generateApiKey();
+    const store = new Map<string, string>();
+    // Same semantics as RedisService: values are JSON strings, NX writes skip existing keys.
+    const redis = {
+      getJson: (key: string) => {
+        const raw = store.get(key);
+        return Promise.resolve(raw === undefined ? null : (JSON.parse(raw) as unknown));
+      },
+      setJson: (key: string, value: unknown) => {
+        store.set(key, JSON.stringify(value));
+        return Promise.resolve();
+      },
+      setNxEx: (key: string, value: string) => {
+        if (store.has(key)) {
+          return Promise.resolve(false);
+        }
+        store.set(key, value);
+        return Promise.resolve(true);
+      },
+      del: (key: string) => {
+        store.delete(key);
+        return Promise.resolve();
+      },
+    } as unknown as RedisService;
+    const cache = new RedisApiKeyCache(redis);
+
+    let revoked = false;
+    let releaseLookup = () => {};
+    const lookupGate = new Promise<void>((resolve) => {
+      releaseLookup = resolve;
+    });
+    let lookupStarted = () => {};
+    const lookupIssued = new Promise<void>((resolve) => {
+      lookupStarted = resolve;
+    });
+    let heldLookup = true;
+    const database = createTestDatabaseService(async (text) => {
+      if (text.startsWith("select ")) {
+        // Read the row now, answer later: the revoke commits in between.
+        const rows = revoked ? [] : [[KEY_ID, ORG_ID, generated.keyPrefix]];
+        if (heldLookup) {
+          heldLookup = false;
+          lookupStarted();
+          await lookupGate;
+        }
+        return rows;
+      }
+      if (text.includes("COALESCE")) {
+        revoked = true;
+        const revokedAt = new Date();
+        return [
+          [
+            KEY_ID,
+            ORG_ID,
+            "edge",
+            generated.keyPrefix,
+            null,
+            revokedAt,
+            null,
+            revokedAt,
+            generated.keyHash,
+          ],
+        ];
+      }
+      return [];
+    });
+    const apiKeysService = new ApiKeysService(database, cache);
+    const guard = new ApiKeyGuard(cache, apiKeysService);
+
+    const inFlight = guard.verifyRawKey(generated.rawKey);
+    await lookupIssued;
+    await apiKeysService.revoke(OWNER_AUTH, KEY_ID);
+    releaseLookup();
+    // The in-flight request was authorized before the revoke committed.
+    expect((await inFlight).keyId).toBe(KEY_ID);
+
+    await expect(guard.verifyRawKey(generated.rawKey)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
   });
 });

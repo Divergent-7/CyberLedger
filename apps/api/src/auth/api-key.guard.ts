@@ -89,7 +89,7 @@ export class ApiKeyGuard implements CanActivate {
     entry: CachedApiKeyEntry,
     ttlSeconds: number,
   ): void {
-    void this.cache.set(keyHash, entry, ttlSeconds).catch((error: unknown) => {
+    void this.cache.setIfAbsent(keyHash, entry, ttlSeconds).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Failed to populate API key cache: ${message}`);
     });
