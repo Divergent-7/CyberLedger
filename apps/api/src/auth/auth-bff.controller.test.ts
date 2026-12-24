@@ -68,11 +68,16 @@ function createRequest(overrides: Partial<FastifyRequest> = {}): FastifyRequest 
   } as unknown as FastifyRequest;
 }
 
-function createAuth(session: FakeSession | null) {
+function createAuth(session: FakeSession | null, { tokenFails = false } = {}) {
   return {
     getSession: () => Promise.resolve({ data: session, error: null }),
     signOut: () => Promise.resolve({ data: null, error: null }),
-    token: () => Promise.resolve({ data: { token: "session-jwt" }, error: null }),
+    token: () =>
+      Promise.resolve(
+        tokenFails
+          ? { data: null, error: { message: "jwks unavailable" } }
+          : { data: { token: "session-jwt" }, error: null },
+      ),
     organization: {
       create: (input: { name: string; slug: string }) =>
         Promise.resolve({
@@ -84,7 +89,11 @@ function createAuth(session: FakeSession | null) {
   };
 }
 
-function createController(auth: ReturnType<typeof createAuth>, executed: unknown[] = []) {
+function createController(
+  auth: ReturnType<typeof createAuth>,
+  executed: unknown[] = [],
+  { databaseFails = false } = {},
+) {
   const proxy = {
     runWithContext: <T>(_req: FastifyRequest, _reply: FastifyReply, fn: () => Promise<T>) => fn(),
     getServer: () => auth,
@@ -95,6 +104,7 @@ function createController(auth: ReturnType<typeof createAuth>, executed: unknown
     db: {
       execute: (query: unknown) => {
         executed.push(query);
+        if (databaseFails) return Promise.reject(new Error("connection terminated"));
         return Promise.resolve([{ id: ORG_ID, name: "Acme", slug: "acme", role: "owner" }]);
       },
     },
@@ -145,6 +155,26 @@ describe("AuthBffController", () => {
         organizations: [{ id: ORG_ID, name: "Acme", slug: "acme", role: "owner" }],
         activeOrganizationId: ORG_ID,
       });
+    });
+
+    it("returns 503 instead of an empty workspace list when organizations can't be loaded", async () => {
+      const controller = createController(createAuth(SESSION), [], { databaseFails: true });
+      const reply = new FakeReply();
+
+      const result = await controller.getMe(createRequest(), reply as unknown as FastifyReply);
+
+      expect(reply.statusCode).toBe(503);
+      expect(result).not.toHaveProperty("organizations");
+    });
+
+    it("returns 503 instead of a null token when the session JWT can't be minted", async () => {
+      const controller = createController(createAuth(SESSION, { tokenFails: true }));
+      const reply = new FakeReply();
+
+      const result = await controller.getMe(createRequest(), reply as unknown as FastifyReply);
+
+      expect(reply.statusCode).toBe(503);
+      expect(result).not.toHaveProperty("token");
     });
   });
 

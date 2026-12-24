@@ -69,10 +69,25 @@ export class AuthBffController {
         return { error: "Unauthorized" };
       }
 
-      const [token, organizations] = await Promise.all([
-        this.fetchSessionJwt(),
-        this.listUserOrganizations(session.user.id),
-      ]);
+      // A failure here must not look like "no workspaces" or "no token": the dashboard would
+      // offer to create a duplicate workspace, or load with every query disabled.
+      let token: string | null;
+      let organizations: UserOrganization[];
+      try {
+        [token, organizations] = await Promise.all([
+          this.fetchSessionJwt(),
+          this.orgMembership.listUserOrganizations(session.user.id),
+        ]);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn(`Failed to load user organizations: ${message}`);
+        reply.status(503);
+        return { error: "Unable to load your workspaces" };
+      }
+      if (!token) {
+        reply.status(503);
+        return { error: "Unable to issue a session token" };
+      }
 
       const sessionActiveOrgId =
         "activeOrganizationId" in session.session &&
