@@ -145,3 +145,13 @@ def test_sql_real_run_requires_login_cookie(cfg, tmp_path):
         build_command_plan(
             "sql_injection", cfg, random.Random(1), tmp_path / "run"
         )
+
+
+def test_dvwa_at_the_site_root(write_config, tmp_path):
+    cfg = load_config(write_config({"dvwa": {"base_path": "/"}}))
+    argv = attack_runner.build_sql_injection_argv(
+        cfg, random.Random(1), "PHPSESSID=abc", tmp_path / "run"
+    )
+    assert argv[argv.index("-u") + 1] == (
+        "http://192.168.56.102/vulnerabilities/sqli/?id=1&Submit=Submit"
+    )

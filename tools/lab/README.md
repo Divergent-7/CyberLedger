@@ -52,7 +52,7 @@ Set at least:
 - `end_time`: when the run must stop, in VM local time as `"YYYY-MM-DD HH:MM"`.
   `null` runs until Ctrl+C. If the time is already past, the runner exits with
   an error and runs nothing.
-- `dvwa.base_path` (the real DVWA path, e.g. `/DVWA`), `dvwa.username`,
+- `dvwa.base_path` (the real DVWA path, e.g. `/DVWA`, or `/` for the site root), `dvwa.username`,
   `dvwa.password`.
 - `ssh.usernames`, `ssh.valid_password` (the known `testuser` lab password),
   `ssh.wordlist`.
