@@ -36,6 +36,7 @@ function profileFor(counters: { authFailures: number; authSuccesses: number }): 
       http4xx: 0,
       http5xx: 0,
       appErrors: 0,
+      sensitiveProbes: 0,
       ...counters,
     },
     layersTouched: ["linux_auth"],

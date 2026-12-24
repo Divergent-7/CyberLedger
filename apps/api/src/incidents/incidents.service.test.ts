@@ -90,6 +90,7 @@ function makeProfile(): IpProfile {
       authFailures: 6,
       authSuccesses: 0,
       appErrors: 0,
+      sensitiveProbes: 0,
     },
     layersTouched: ["firewall", "linux_auth"],
     targetedPorts: [22, 80, 443],

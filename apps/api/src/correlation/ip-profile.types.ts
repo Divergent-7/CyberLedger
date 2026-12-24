@@ -10,6 +10,11 @@ export interface IpProfileCounters {
   /** Successful logins (SSH `ssh_login`, Windows `win_logon`, app login/auth actions). */
   readonly authSuccesses: number;
   readonly appErrors: number;
+  /**
+   * Requests to sensitive paths, counted per event. `targetedPaths` is capped at 50, so a
+   * probe that arrives after a scan of other paths can be missing from it.
+   */
+  readonly sensitiveProbes: number;
 }
 
 export interface IpProfile {

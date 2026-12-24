@@ -58,6 +58,7 @@ const COUNTER_FIELDS: ReadonlyArray<readonly [keyof IpProfileCounters, string]> 
   ["authFailures", "auth_failures"],
   ["authSuccesses", "auth_successes"],
   ["appErrors", "app_errors"],
+  ["sensitiveProbes", "sensitive_probes"],
 ];
 
 /** Redis commands that apply one delta (see `mergeIpProfileBucket` for the pure mirror). */

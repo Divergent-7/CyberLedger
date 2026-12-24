@@ -4,6 +4,7 @@ import type { Redis } from "ioredis";
 
 import type { NormalizedEventFields } from "../ingest/normalizer/parsers.js";
 import type { RedisService } from "../redis/redis.service.js";
+import { scoreProfileHeuristic } from "./fallback-scorer.js";
 import {
   bucketExpiresAtMs,
   bucketStartMs,
@@ -240,6 +241,8 @@ describe("IpProfileService sliding window", () => {
         authFailures: 1,
         authSuccesses: 0,
         appErrors: 1,
+        // The "/.env" request.
+        sensitiveProbes: 1,
       },
       layersTouched: ["firewall", "nginx", "custom_app", "linux_auth"],
       targetedPorts: [22],
@@ -377,6 +380,35 @@ describe("IpProfileService sliding window", () => {
     );
 
     expect(profiles.get(IP)?.counters).toMatchObject({ authFailures: 1, authSuccesses: 2 });
+  });
+
+  it("counts a sensitive probe that the 50-path cap hides, in Redis and in replay", async () => {
+    const { record, read } = createService();
+    const replay = new IpProfileReplayStore();
+    const scan = Array.from({ length: 50 }, (_, index) =>
+      makeEvent({ endpoint: `/a/${String(index).padStart(2, "0")}`, statusCode: 404 }),
+    );
+    const probe = [makeEvent({ endpoint: "/wp-login.php", statusCode: 404 })];
+    const batches: Array<[NormalizedEventFields[], number]> = [
+      [scan, T0 + 11 * MINUTE],
+      [probe, T0 + 12 * MINUTE],
+    ];
+    for (const [events, nowMs] of batches) {
+      await record(events, nowMs);
+      replay.recordBatch(ORG_ID, HOST_ID, events, nowMs);
+    }
+
+    const readAt = T0 + 12 * MINUTE;
+    for (const profile of [await read(readAt), replay.getProfile(ORG_ID, IP, readAt)]) {
+      // "/wp-login.php" sorts after the 50 scanned paths, so the path list drops it ...
+      expect(profile?.targetedPaths).not.toContain("/wp-login.php");
+      // ... but the per-event counter still sees it.
+      expect(profile?.counters.sensitiveProbes).toBe(1);
+      if (!profile) throw new Error("expected a profile");
+      expect(scoreProfileHeuristic(profile).remediationSteps).toContain(
+        "Verify reverse-proxy rules deny access to sensitive paths and dotfiles",
+      );
+    }
   });
 
   it("matches the pure replay store exactly for the same batches", async () => {
