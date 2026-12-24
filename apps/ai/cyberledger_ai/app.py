@@ -9,9 +9,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, status
 
 from . import __version__
 from .config import AiServiceConfig
+from .explainer import explain_rules
 from .mitre_kb import MitreRagRetriever
 from .schemas import AnalyzeRequest, AnalyzeResponse, HealthResponse
-from .stage1_scorer import evaluate_stage1
 from .stage2_synthesizer import synthesize_stage2
 
 logger = logging.getLogger(__name__)
@@ -65,21 +65,19 @@ def create_app(config: AiServiceConfig | None = None) -> FastAPI:
         dependencies=[Depends(verify_internal_token)],
     )
     async def analyze(payload: AnalyzeRequest) -> AnalyzeResponse:
-        stage1 = evaluate_stage1(payload, retriever=retriever)
+        explanation = explain_rules(payload, retriever)
 
-        if stage1.risk_score >= resolved_config.stage2_threshold:
-            return await synthesize_stage2(resolved_config, payload, stage1)
+        if payload.rules.risk_score >= resolved_config.stage2_threshold:
+            return await synthesize_stage2(resolved_config, payload, explanation)
 
-        tactics = list(dict.fromkeys(entry.tactic_id for entry in stage1.mitre_entries))
-        techniques = list(dict.fromkeys(entry.technique_id for entry in stage1.mitre_entries))
+        tactics = list(dict.fromkeys(entry.tactic_id for entry in explanation.mitre_entries))
+        techniques = list(dict.fromkeys(entry.technique_id for entry in explanation.mitre_entries))
         return AnalyzeResponse(
-            risk_score=stage1.risk_score,
-            severity=stage1.severity,
-            title=stage1.title,
+            title=payload.rules.title,
             mitre_tactics=tactics,
             mitre_techniques=techniques,
-            ai_storyline=stage1.summary if stage1.risk_score >= 40 else None,
-            remediation_steps=list(stage1.remediation_steps),
+            ai_storyline=explanation.summary,
+            remediation_steps=list(explanation.remediation_steps),
             analysis_source="ai_stage1",
         )
 

@@ -6,8 +6,14 @@ import json
 import httpx
 
 from cyberledger_ai.config import AiServiceConfig
-from cyberledger_ai.schemas import AnalyzeRequest, IpProfileCounters, IpProfileSnapshot
-from cyberledger_ai.stage1_scorer import evaluate_stage1
+from cyberledger_ai.explainer import Explanation, explain_rules
+from cyberledger_ai.mitre_kb import MitreRagRetriever
+from cyberledger_ai.schemas import (
+    AnalyzeRequest,
+    IpProfileCounters,
+    IpProfileSnapshot,
+    RuleAssessment,
+)
 from cyberledger_ai.stage2_synthesizer import synthesize_stage2
 
 
@@ -29,18 +35,29 @@ def _make_high_risk_request() -> AnalyzeRequest:
             targetedHosts=["host-1"],
             timeline=[],
         ),
+        rules=RuleAssessment(
+            risk_score=100,
+            severity="critical",
+            title="Multi-layer attack progression from 203.0.113.45",
+            signals=["firewall_blocks", "port_scan", "auth_failures", "dotfile_probe"],
+            findings=["triggered 12 firewall blocks", "generated 6 authentication failures"],
+            mitre_techniques=["T1595", "T1110"],
+        ),
         events=[],
     )
 
 
+def _explain(req: AnalyzeRequest) -> Explanation:
+    return explain_rules(req, MitreRagRetriever())
+
+
 def test_stage2_synthesizes_rag_storyline_without_llm_key() -> None:
     req = _make_high_risk_request()
-    stage1 = evaluate_stage1(req)
+    explanation = _explain(req)
     config = AiServiceConfig(llm_base_url=None, llm_api_key=None)
 
-    result = asyncio.run(synthesize_stage2(config, req, stage1))
+    result = asyncio.run(synthesize_stage2(config, req, explanation))
     assert result.analysis_source == "ai_stage2_rag"
-    assert result.risk_score >= 75
     assert result.ai_storyline is not None
     assert "203.0.113.45" in result.ai_storyline
     assert "MITRE ATT&CK v15" in result.ai_storyline
@@ -49,7 +66,7 @@ def test_stage2_synthesizes_rag_storyline_without_llm_key() -> None:
 
 def test_stage2_uses_openai_compatible_llm_when_configured() -> None:
     req = _make_high_risk_request()
-    stage1 = evaluate_stage1(req)
+    explanation = _explain(req)
     config = AiServiceConfig(
         llm_base_url="https://llm.example.test/v1",
         llm_api_key="test-llm-key",
@@ -83,7 +100,7 @@ def test_stage2_uses_openai_compatible_llm_when_configured() -> None:
 
     async def _run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            result = await synthesize_stage2(config, req, stage1, http_client=client)
+            result = await synthesize_stage2(config, req, explanation, http_client=client)
             assert result.analysis_source == "ai_stage2"
             assert result.title == "Coordinated Recon & SSH Brute Force from 203.0.113.45"
             assert result.ai_storyline == "LLM-synthesized kill-chain narrative for 203.0.113.45."
@@ -94,7 +111,7 @@ def test_stage2_uses_openai_compatible_llm_when_configured() -> None:
 
 def test_stage2_falls_back_to_rag_narrative_when_llm_fails() -> None:
     req = _make_high_risk_request()
-    stage1 = evaluate_stage1(req)
+    explanation = _explain(req)
     config = AiServiceConfig(
         llm_base_url="https://llm.example.test/v1",
         llm_api_key="test-llm-key",
@@ -105,7 +122,7 @@ def test_stage2_falls_back_to_rag_narrative_when_llm_fails() -> None:
 
     async def _run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(failing_handler)) as client:
-            result = await synthesize_stage2(config, req, stage1, http_client=client)
+            result = await synthesize_stage2(config, req, explanation, http_client=client)
             assert result.analysis_source == "ai_stage2_rag"
             assert result.ai_storyline is not None
             assert "MITRE ATT&CK v15" in result.ai_storyline
@@ -115,7 +132,7 @@ def test_stage2_falls_back_to_rag_narrative_when_llm_fails() -> None:
 
 def test_stage2_reports_rag_when_llm_omits_storyline() -> None:
     req = _make_high_risk_request()
-    stage1 = evaluate_stage1(req)
+    explanation = _explain(req)
     config = AiServiceConfig(
         llm_base_url="https://llm.example.test/v1",
         llm_api_key="test-llm-key",
@@ -127,7 +144,7 @@ def test_stage2_reports_rag_when_llm_omits_storyline() -> None:
 
     async def _run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            result = await synthesize_stage2(config, req, stage1, http_client=client)
+            result = await synthesize_stage2(config, req, explanation, http_client=client)
             assert result.analysis_source == "ai_stage2_rag"
             assert result.ai_storyline is not None
             assert "MITRE ATT&CK v15" in result.ai_storyline
