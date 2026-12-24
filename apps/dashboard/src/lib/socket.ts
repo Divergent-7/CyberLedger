@@ -35,6 +35,8 @@ export interface LogsIngestedPayload {
 
 export interface DashboardSocketHandlers {
   onStatusChange: (status: SocketConnectionState) => void;
+  /** The server refused the handshake because the token expired; socket.io will not retry on its own. */
+  onTokenExpired: () => void;
   onIncidentUpserted: (payload: IncidentUpsertedPayload) => void;
   onMitigationCreated: (payload: MitigationCreatedPayload) => void;
   onMitigationDeliveryUpdated: (delivery: ApiMitigationDelivery) => void;
@@ -42,14 +44,29 @@ export interface DashboardSocketHandlers {
   onLogsIngested: (payload: LogsIngestedPayload) => void;
 }
 
+const EXPIRY_SKEW_MS = 30_000;
+
+function isJwtExpired(token: string): boolean {
+  try {
+    const payload = token.split(".")[1] ?? "";
+    const { exp } = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))) as {
+      exp?: unknown;
+    };
+    return typeof exp === "number" && exp * 1000 <= Date.now() + EXPIRY_SKEW_MS;
+  } catch {
+    return false;
+  }
+}
+
 export function connectDashboardSocket(
   token: string,
   organizationId: string,
   handlers: DashboardSocketHandlers,
+  baseUrl: string = API_URL,
 ): () => void {
   handlers.onStatusChange("connecting");
 
-  const socket: Socket = io(`${API_URL}/dashboard`, {
+  const socket: Socket = io(`${baseUrl}/dashboard`, {
     auth: {
       token,
       organizationId,
@@ -70,6 +87,11 @@ export function connectDashboardSocket(
 
   socket.on("connect_error", () => {
     handlers.onStatusChange("disconnected");
+    // Refresh only an expired token: other rejections (revoked membership, JWKS outage)
+    // would reject a fresh token too and turn this into a refresh loop.
+    if (!socket.active && isJwtExpired(token)) {
+      handlers.onTokenExpired();
+    }
   });
 
   socket.on("incident:upserted", (payload: IncidentUpsertedPayload) => {
