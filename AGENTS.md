@@ -1,6 +1,6 @@
 # CyberLedger agent rules
 
-Run `bun run verify` before opening or updating a PR. CI runs the same command in `.github/workflows/ci.yml`.
+Run `bun run verify` before opening or updating a PR. CI runs the same command in `.github/workflows/ci.yml`. `verify` covers only TypeScript: for changes under `apps/agent`, `apps/ai`, or `tools/lab`, also run `bun run test:py` (needs `uv`), which mirrors CI's pytest jobs.
 
 ## Rule table
 

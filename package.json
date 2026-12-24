@@ -25,7 +25,8 @@
     "fmt:check": "bun fmt --check",
     "test": "bun test --concurrent",
     "verify": "bun run --parallel fmt:check lint check test build:api build:cli",
-    "build:cli": "bun run --filter @cyberledger/cli build"
+    "build:cli": "bun run --filter @cyberledger/cli build",
+    "test:py": "uv --directory apps/agent run --with pytest pytest -q && uv --directory apps/ai run --with pytest pytest -q && uv --directory tools/lab run --with pytest pytest -q"
   },
   "dependencies": {
     "@neon/config": "^1.14.8",
