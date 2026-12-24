@@ -122,30 +122,43 @@ function createIncidentsHarness(
     ipProfile?: IpProfile | null;
   } = {},
 ) {
+  // Every statement in order (transaction control, the advisory lock, publishes) ...
+  const statements: RecordedQuery[] = [];
+  // ... and only the data queries, which most tests index into.
   const queries: RecordedQuery[] = [];
 
-  const database = createTestDatabaseService((text, values) => {
-    queries.push({ text, values });
-
-    if (text.includes('from "incidents"')) {
-      if (options.listRows !== undefined) {
-        return options.listRows;
+  const database = createTestDatabaseService(
+    (text, values) => {
+      statements.push({ text, values });
+      if (
+        ["begin", "commit", "rollback"].includes(text) ||
+        text.includes("pg_advisory_xact_lock")
+      ) {
+        return [];
       }
-      return options.existingIncident ? [options.existingIncident] : [];
-    }
+      queries.push({ text, values });
 
-    if (text.startsWith('insert into "incidents"')) {
-      return [makeIncidentTuple({ riskScore: 88, severity: "critical" })];
-    }
+      if (text.includes('from "incidents"')) {
+        if (options.listRows !== undefined) {
+          return options.listRows;
+        }
+        return options.existingIncident ? [options.existingIncident] : [];
+      }
 
-    if (text.startsWith('update "incidents"')) {
-      return options.updatedRow === null
-        ? []
-        : [options.updatedRow ?? makeIncidentTuple({ riskScore: 88, severity: "critical" })];
-    }
+      if (text.startsWith('insert into "incidents"')) {
+        return [makeIncidentTuple({ riskScore: 88, severity: "critical" })];
+      }
 
-    return [];
-  });
+      if (text.startsWith('update "incidents"')) {
+        return options.updatedRow === null
+          ? []
+          : [options.updatedRow ?? makeIncidentTuple({ riskScore: 88, severity: "critical" })];
+      }
+
+      return [];
+    },
+    { recordTransactions: true },
+  );
   const logs = new LogsService(database);
   const ipProfiles = {
     getProfile: () => Promise.resolve(options.ipProfile ?? null),
@@ -155,6 +168,7 @@ function createIncidentsHarness(
   const realtimeBus = {
     publish: (event: RealtimeEvent) => {
       publishedEvents.push(event);
+      statements.push({ text: `publish ${event.type}`, values: [] });
       return Promise.resolve();
     },
   } as unknown as RealtimeBusService;
@@ -162,7 +176,7 @@ function createIncidentsHarness(
   const service = new IncidentsService(database, logs, ipProfiles, realtimeBus);
   const controller = new IncidentsController(service);
 
-  return { service, controller, queries, publishedEvents };
+  return { service, controller, queries, statements, publishedEvents };
 }
 
 describe("IncidentsService & IncidentsController", () => {
@@ -216,6 +230,52 @@ describe("IncidentsService & IncidentsController", () => {
     expect(queries[1]?.text).toContain('GREATEST("incidents"."last_seen_at"');
     expect(queries[1]?.values).toContain('{"linux_auth","firewall"}');
     expect(queries[1]?.values).toContain('{"TA0006","TA0043"}');
+  });
+
+  it("serializes upserts per attacker IP: lock, select and write commit together, then link and publish", async () => {
+    const { service, statements } = createIncidentsHarness({ existingIncident: null });
+
+    await service.correlateAndUpsertIncident({
+      organizationId: ORG_ID,
+      attackerIp: "203.0.113.45",
+      profile: makeProfile(),
+      assessment: makeAssessment(),
+      logIds: [LOG_ID_1],
+      batchEventCount: 1,
+    });
+
+    expect(statements.map((statement) => statement.text.split(" from ")[0])).toEqual([
+      "begin",
+      "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
+      expect.stringMatching(/^select /),
+      expect.stringMatching(/^insert into "incidents"/),
+      "commit",
+      expect.stringMatching(/^update "normalized_logs"/),
+      "publish incident:upserted",
+    ]);
+    expect(statements[1]?.values).toEqual([ORG_ID, "203.0.113.45"]);
+  });
+
+  it("opens a new incident when the active one was resolved between the select and the update", async () => {
+    const { service, queries } = createIncidentsHarness({
+      existingIncident: makeIncidentTuple(),
+      updatedRow: null,
+    });
+
+    const result = await service.correlateAndUpsertIncident({
+      organizationId: ORG_ID,
+      attackerIp: "203.0.113.45",
+      profile: makeProfile(),
+      assessment: makeAssessment(),
+      logIds: [],
+      batchEventCount: 1,
+    });
+
+    const update = queries.find((q) => q.text.startsWith('update "incidents"'));
+    expect(update?.text).toContain('"incidents"."status" in ($');
+    expect(update?.values).toEqual(expect.arrayContaining(["open", "mitigated"]));
+    expect(result.created).toBe(true);
+    expect(queries.some((q) => q.text.startsWith('insert into "incidents"'))).toBe(true);
   });
 
   it("persists analysis_source on insert", async () => {

@@ -248,8 +248,9 @@ describe("IngestProcessorService", () => {
     expect(queries[1]?.text).toContain('insert into "hosts"');
     expect(queries[1]?.values[1]).toBe("prod-edge-01");
     expect(queries[2]?.text).toContain('insert into "normalized_logs"');
-    expect(queries[4]?.text).toContain('insert into "incidents"');
-    expect(queries[5]?.text).toContain('update "normalized_logs" set "incident_id"');
+    expect(queries[3]?.text).toContain("pg_advisory_xact_lock");
+    expect(queries[5]?.text).toContain('insert into "incidents"');
+    expect(queries[6]?.text).toContain('update "normalized_logs" set "incident_id"');
 
     expect(publishedEvents).toHaveLength(2);
     expect(publishedEvents[0]?.type).toBe("logs:ingested");

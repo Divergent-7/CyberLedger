@@ -108,70 +108,81 @@ export class IncidentsService {
     const firstSeenAt = parseIsoOrNow(input.profile.firstSeenAt);
     const lastSeenAt = parseIsoOrNow(input.profile.lastSeenAt);
 
-    const [existing] = await this.database.db
-      .select()
-      .from(incidents)
-      .where(
-        and(
-          eq(incidents.organizationId, input.organizationId),
-          eq(incidents.attackerIp, input.attackerIp),
-          inArray(incidents.status, [...ACTIVE_INCIDENT_STATUSES]),
-        ),
-      )
-      .orderBy(desc(incidents.lastSeenAt))
-      .limit(1);
-
-    let incident: IncidentRow;
-    let created: boolean;
-
-    if (existing) {
-      const mergedRiskScore = Math.max(existing.riskScore, input.assessment.riskScore);
-      const mergedSeverity = higherSeverity(
-        higherSeverity(existing.severity, input.assessment.severity),
-        severityFromRiskScore(mergedRiskScore),
+    // Ingest jobs run concurrently and several can carry the same attacker IP. The lock
+    // serializes select-then-write per (org, IP), so they merge into one incident and each
+    // merge reads the previous one's risk score and MITRE arrays.
+    const { incident, created } = await this.database.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${input.organizationId}), hashtext(${input.attackerIp}))`,
       );
-      const shouldReplaceNarrative = shouldReplaceIncidentNarrative(existing, input.assessment);
 
-      const [updated] = await this.database.db
-        .update(incidents)
-        .set({
-          riskScore: mergedRiskScore,
-          severity: mergedSeverity,
-          layersTouched: unionStrings(existing.layersTouched, input.profile.layersTouched),
-          mitreTactics: unionStrings(existing.mitreTactics, input.assessment.mitreTactics),
-          mitreTechniques: unionStrings(existing.mitreTechniques, input.assessment.mitreTechniques),
-          title: shouldReplaceNarrative ? input.assessment.title : existing.title,
-          aiStoryline:
-            shouldReplaceNarrative && input.assessment.aiStoryline
-              ? input.assessment.aiStoryline
-              : existing.aiStoryline,
-          remediationSteps:
-            shouldReplaceNarrative && input.assessment.remediationSteps.length > 0
-              ? input.assessment.remediationSteps
-              : existing.remediationSteps,
-          analysisSource: shouldReplaceNarrative
-            ? input.assessment.analysisSource
-            : existing.analysisSource,
-          timelineDigest:
-            input.profile.timeline.length > 0 ? input.profile.timeline : existing.timelineDigest,
-          eventCount: sql`${incidents.eventCount} + ${input.batchEventCount}`,
-          firstSeenAt: sql`LEAST(${incidents.firstSeenAt}, ${firstSeenAt})`,
-          lastSeenAt: sql`GREATEST(${incidents.lastSeenAt}, ${lastSeenAt})`,
-          updatedAt: sql`NOW()`,
-        })
+      const [existing] = await tx
+        .select()
+        .from(incidents)
         .where(
-          and(eq(incidents.id, existing.id), eq(incidents.organizationId, input.organizationId)),
+          and(
+            eq(incidents.organizationId, input.organizationId),
+            eq(incidents.attackerIp, input.attackerIp),
+            inArray(incidents.status, [...ACTIVE_INCIDENT_STATUSES]),
+          ),
         )
-        .returning();
+        .orderBy(desc(incidents.lastSeenAt))
+        .limit(1);
 
-      if (!updated) {
-        throw new Error(`Failed to update incident "${existing.id}"`);
+      if (existing) {
+        const mergedRiskScore = Math.max(existing.riskScore, input.assessment.riskScore);
+        const mergedSeverity = higherSeverity(
+          higherSeverity(existing.severity, input.assessment.severity),
+          severityFromRiskScore(mergedRiskScore),
+        );
+        const shouldReplaceNarrative = shouldReplaceIncidentNarrative(existing, input.assessment);
+
+        const [updated] = await tx
+          .update(incidents)
+          .set({
+            riskScore: mergedRiskScore,
+            severity: mergedSeverity,
+            layersTouched: unionStrings(existing.layersTouched, input.profile.layersTouched),
+            mitreTactics: unionStrings(existing.mitreTactics, input.assessment.mitreTactics),
+            mitreTechniques: unionStrings(
+              existing.mitreTechniques,
+              input.assessment.mitreTechniques,
+            ),
+            title: shouldReplaceNarrative ? input.assessment.title : existing.title,
+            aiStoryline:
+              shouldReplaceNarrative && input.assessment.aiStoryline
+                ? input.assessment.aiStoryline
+                : existing.aiStoryline,
+            remediationSteps:
+              shouldReplaceNarrative && input.assessment.remediationSteps.length > 0
+                ? input.assessment.remediationSteps
+                : existing.remediationSteps,
+            analysisSource: shouldReplaceNarrative
+              ? input.assessment.analysisSource
+              : existing.analysisSource,
+            timelineDigest:
+              input.profile.timeline.length > 0 ? input.profile.timeline : existing.timelineDigest,
+            eventCount: sql`${incidents.eventCount} + ${input.batchEventCount}`,
+            firstSeenAt: sql`LEAST(${incidents.firstSeenAt}, ${firstSeenAt})`,
+            lastSeenAt: sql`GREATEST(${incidents.lastSeenAt}, ${lastSeenAt})`,
+            updatedAt: sql`NOW()`,
+          })
+          .where(
+            and(
+              eq(incidents.id, existing.id),
+              eq(incidents.organizationId, input.organizationId),
+              inArray(incidents.status, [...ACTIVE_INCIDENT_STATUSES]),
+            ),
+          )
+          .returning();
+
+        if (updated) {
+          return { incident: updated, created: false };
+        }
+        // An analyst resolved it after the select (status changes don't take the lock).
       }
 
-      incident = updated;
-      created = false;
-    } else {
-      const [inserted] = await this.database.db
+      const [inserted] = await tx
         .insert(incidents)
         .values({
           organizationId: input.organizationId,
@@ -196,10 +207,8 @@ export class IncidentsService {
       if (!inserted) {
         throw new Error(`Failed to insert incident for "${input.attackerIp}"`);
       }
-
-      incident = inserted;
-      created = true;
-    }
+      return { incident: inserted, created: true };
+    });
 
     await this.logs.linkToIncident(input.organizationId, incident.id, input.logIds);
 
