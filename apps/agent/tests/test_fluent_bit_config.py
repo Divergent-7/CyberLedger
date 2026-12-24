@@ -30,3 +30,12 @@ def test_linux_auth_keeps_the_syslog_program_as_service_name() -> None:
     for block in auth_filters:
         settings = block.get("Set", []) + block.get("Add", [])
         assert not any(value.startswith("service_name") for value in settings)
+
+
+def test_fluent_bit_keeps_retrying_through_a_long_outage() -> None:
+    # With a retry limit Fluent Bit deletes a chunk after a few minutes offline, and the tail
+    # position has already moved past those lines.
+    for name in ("fluent-bit.conf", "fluent-bit-windows.conf"):
+        settings = [line.split() for line in (ASSETS / name).read_text().splitlines()]
+        assert ["Retry_Limit", "no_limits"] in settings, name
+        assert ["Scheduler.Cap", "60"] in settings, name

@@ -195,22 +195,45 @@ def test_relay_retries_a_failed_envelope_instead_of_resending_delivered_ones(
     assert len(set(delivered)) == 1200
 
 
-def test_relay_does_not_retry_an_envelope_the_api_rejects(
+def _forwarder_answering(statuses: list[int], calls: list[int]):
+    def forwarder(_cfg: AgentConfig, _body: bytes) -> int:
+        status = statuses[min(len(calls), len(statuses) - 1)]
+        calls.append(status)
+        if status >= 400:
+            request = httpx.Request("POST", "https://api.cyberledger.dev/api/v1/ingest")
+            response = httpx.Response(status, request=request)
+            raise httpx.HTTPStatusError(str(status), request=request, response=response)
+        return status
+
+    return forwarder
+
+
+def test_relay_drops_only_the_envelope_the_api_can_never_accept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(shipper, "FORWARD_RETRY_DELAYS_S", (0.0, 0.0), raising=False)
-    calls = {"n": 0}
+    calls: list[int] = []
+    relay = FluentBitRelayServer(
+        _make_config(port=0), forwarder=_forwarder_answering([202, 400, 202], calls)
+    )
+    relay.start()
+    try:
+        # Fluent Bit resends a chunk until it gets 2xx, so a 502 here would resend it forever.
+        assert _post_records(relay, 1200) == 202
+    finally:
+        relay.stop()
+    assert calls == [202, 400, 202]
 
-    def rejecting_forwarder(_cfg: AgentConfig, _body: bytes) -> int:
-        calls["n"] += 1
-        request = httpx.Request("POST", "https://api.cyberledger.dev/api/v1/ingest")
-        response = httpx.Response(400, request=request)
-        raise httpx.HTTPStatusError("400", request=request, response=response)
 
-    relay = FluentBitRelayServer(_make_config(port=0), forwarder=rejecting_forwarder)
+def test_relay_asks_for_a_resend_while_the_api_key_is_rejected() -> None:
+    # The operator can fix the key with `cyberledger auth`, so these logs must be kept.
+    calls: list[int] = []
+    relay = FluentBitRelayServer(
+        _make_config(port=0), forwarder=_forwarder_answering([401], calls)
+    )
     relay.start()
     try:
         assert _post_records(relay, 3) == 502
     finally:
         relay.stop()
-    assert calls["n"] == 1
+    assert calls == [401]
