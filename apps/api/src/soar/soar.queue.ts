@@ -2,7 +2,7 @@ import { Injectable, Logger, type OnModuleDestroy } from "@nestjs/common";
 import { Queue } from "bullmq";
 import type { Redis } from "ioredis";
 
-import { RedisService } from "../redis/redis.service.js";
+import { RedisService, waitForFirstConnect } from "../redis/redis.service.js";
 
 export const SOAR_QUEUE_NAME = "cyberledger-soar";
 export const AUTO_UNBLOCK_JOB_NAME = "auto-unblock";
@@ -23,12 +23,13 @@ export type SoarJobData = AutoUnblockJobData | Record<string, never>;
 export class SoarQueueService implements OnModuleDestroy {
   private readonly logger = new Logger(SoarQueueService.name);
   private connection: Redis | null = null;
+  private firstConnect: Promise<void> | null = null;
   private queue: Queue<SoarJobData> | null = null;
 
   constructor(private readonly redis: RedisService) {}
 
   async scheduleAutoUnblock(data: AutoUnblockJobData, expiresAt: Date): Promise<string | null> {
-    const queue = this.getQueue();
+    const queue = await this.getQueue();
     if (!queue) {
       this.logger.warn(
         `REDIS_URL is not configured; skipping delayed auto-unblock schedule for mitigation ${data.mitigationId}`,
@@ -62,40 +63,52 @@ export class SoarQueueService implements OnModuleDestroy {
 
   /**
    * Registers the periodic block-expiry sweep. Upserting one scheduler id is idempotent, so every
-   * worker instance can call this at boot and BullMQ still runs one sweep per interval.
+   * worker instance can call this at boot and BullMQ still runs one sweep per interval. It uses the
+   * worker's connection, which waits for Redis. The producer connection would throw during an
+   * outage and end the worker process, ingestion included.
    */
-  async scheduleExpirySweep(): Promise<void> {
-    const queue = this.getQueue();
-    if (!queue) {
-      throw new Error("REDIS_URL is required to schedule the block expiry sweep.");
+  async scheduleExpirySweep(connection: Redis): Promise<void> {
+    const queue = new Queue<SoarJobData>(SOAR_QUEUE_NAME, { connection, skipVersionCheck: true });
+    queue.on("error", (error: Error) => {
+      this.logger.warn(`BullMQ SOAR queue error: ${error.message}`);
+    });
+    try {
+      await queue.upsertJobScheduler(
+        EXPIRE_DUE_BLOCKS_SCHEDULER_ID,
+        { every: EXPIRE_DUE_BLOCKS_EVERY_MS },
+        {
+          name: EXPIRE_DUE_BLOCKS_JOB_NAME,
+          data: {},
+          opts: { removeOnComplete: { count: 100 }, removeOnFail: { count: 100 } },
+        },
+      );
+    } finally {
+      await queue.close();
     }
-
-    await queue.upsertJobScheduler(
-      EXPIRE_DUE_BLOCKS_SCHEDULER_ID,
-      { every: EXPIRE_DUE_BLOCKS_EVERY_MS },
-      {
-        name: EXPIRE_DUE_BLOCKS_JOB_NAME,
-        data: {},
-        opts: { removeOnComplete: { count: 100 }, removeOnFail: { count: 100 } },
-      },
-    );
   }
 
-  private getQueue(): Queue<SoarJobData> | null {
+  private async getQueue(): Promise<Queue<SoarJobData> | null> {
     if (this.queue) {
+      await this.firstConnect;
       return this.queue;
     }
 
-    const connection = this.redis.createBlockingClient();
+    const connection = this.redis.createProducerClient();
     if (!connection) {
       return null;
     }
 
     this.connection = connection;
-    this.queue = new Queue<SoarJobData>(SOAR_QUEUE_NAME, { connection });
+    this.firstConnect = waitForFirstConnect(connection);
+    this.queue = new Queue<SoarJobData>(SOAR_QUEUE_NAME, {
+      connection,
+      skipWaitingForReady: true,
+      skipVersionCheck: true,
+    });
     this.queue.on("error", (error: Error) => {
       this.logger.warn(`BullMQ SOAR queue error: ${error.message}`);
     });
+    await this.firstConnect;
     return this.queue;
   }
 
