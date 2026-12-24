@@ -329,6 +329,45 @@ describe("4-layer log normalizer", () => {
     expect(sudoExec.severityInitial).toBe("medium");
   });
 
+  it("marks sudo attempts that sudo itself rejected as failures", () => {
+    const sudo = (reason: string) =>
+      normalizeEvent(
+        {
+          sourceLayer: "linux_auth",
+          serviceName: null,
+          timestamp: null,
+          message: `Dec  3 18:10:09 prod-edge-01 sudo:   intern : ${reason} ; TTY=pts/1 ; PWD=/home/intern ; USER=root ; COMMAND=/bin/bash`,
+          rawData: null,
+        },
+        FALLBACK_TS,
+      );
+
+    for (const reason of [
+      "3 incorrect password attempts",
+      "1 incorrect password attempt",
+      "user NOT in sudoers",
+      "command not allowed",
+    ]) {
+      const denied = sudo(reason);
+      expect(denied.username).toBe("intern");
+      expect(denied.action).toBe("sudo_exec");
+      expect(denied.outcome).toBe("failure");
+    }
+
+    const noTty = normalizeEvent(
+      {
+        sourceLayer: "linux_auth",
+        serviceName: null,
+        timestamp: null,
+        message:
+          "Dec  3 18:10:10 prod-edge-01 sudo:   deploy : PWD=/srv/app ; USER=root ; COMMAND=/usr/bin/systemctl restart app",
+        rawData: null,
+      },
+      FALLBACK_TS,
+    );
+    expect(noTty.outcome).toBe("success");
+  });
+
   it("parses syslog lines with BSD and RFC 3339 timestamp prefixes", () => {
     const auth = (message: string) =>
       normalizeEvent(
