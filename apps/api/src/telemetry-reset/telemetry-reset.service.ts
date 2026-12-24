@@ -39,7 +39,7 @@ export class TelemetryResetService {
     const { logsDeleted, mitigationsDeleted, incidentsDeleted } =
       await this.database.db.transaction(async (tx) => {
         const deletedLogs = await this.logs.deleteAllForOrganization(orgId, tx);
-        const deletedMitigations = await this.mitigations.deleteAllForOrganization(orgId, tx);
+        const deletedMitigations = await this.mitigations.deleteAllExceptLiveBlocks(orgId, tx);
         const deletedIncidents = await this.incidents.deleteAllForOrganization(orgId, tx);
         return {
           logsDeleted: deletedLogs,

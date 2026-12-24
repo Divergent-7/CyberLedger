@@ -102,7 +102,7 @@ describe("TelemetryResetService & TelemetryResetController", () => {
     role: "admin",
   };
 
-  it("deletes org logs, mitigations, and incidents inside a single transaction and clears org IP profiles", async () => {
+  it("deletes org logs, incidents, and mitigations (except each IP's live block) in one transaction and clears org IP profiles", async () => {
     const { controller, queries, redisKeys } = createResetHarness();
 
     const result = await controller.resetTelemetry(admin);
@@ -117,13 +117,19 @@ describe("TelemetryResetService & TelemetryResetController", () => {
     expect(queries.map((q) => q.text)).toEqual([
       "begin",
       'delete from "normalized_logs" where "normalized_logs"."organization_id" = $1 returning "id"',
-      'delete from "mitigations" where "mitigations"."organization_id" = $1 returning "id"',
+      expect.stringMatching(/^delete from "mitigations" where /),
       'delete from "incidents" where "incidents"."organization_id" = $1 returning "id"',
       "commit",
     ]);
     expect(queries[1]?.values).toEqual([ORG_ID]);
-    expect(queries[2]?.values).toEqual([ORG_ID]);
     expect(queries[3]?.values).toEqual([ORG_ID]);
+
+    // Hosts still apply each IP's latest block, so its row stays for the unblock to find.
+    const deleteMitigations = queries[2];
+    expect(deleteMitigations?.text).toContain("not in");
+    expect(deleteMitigations?.text).toContain('distinct on ("mitigations"."target_ip")');
+    expect(deleteMitigations?.values).toContain("block");
+    expect(deleteMitigations?.values.filter((value) => value === ORG_ID)).toHaveLength(2);
 
     expect([...redisKeys]).toEqual([`ip_profile:${OTHER_ORG_ID}:198.51.100.10`]);
   });
