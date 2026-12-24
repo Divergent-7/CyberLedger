@@ -42,6 +42,18 @@ export type Route = (call: RecordedCall) => Response;
 export const json = (status: number, body: unknown): Response =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
+/** A 200 whose body breaks after a few bytes, like a connection reset mid-response. */
+export const resetMidBody = (): Response =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"logs":['));
+        controller.error(new Error("ECONNRESET"));
+      },
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+
 export function harness(
   routes: Record<string, Route | Route[]> = {},
   overrides: Partial<CliDeps> = {},

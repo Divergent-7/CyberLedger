@@ -11,6 +11,7 @@ import {
   json,
   ORG_ID,
   OTHER_TOKEN,
+  resetMidBody,
   type Route,
   TOKEN,
   USER_ID,
@@ -307,6 +308,7 @@ describe("exit codes for API failures", () => {
       "rate_limited",
     ],
     ["503", () => json(503, { message: "down" }), ExitCode.UNAVAILABLE, "server_error"],
+    ["a reset mid-body", resetMidBody, ExitCode.UNAVAILABLE, "network_error"],
     ["bad shape", () => json(200, { incident: { id: 1 } }), ExitCode.ERROR, "unexpected_response"],
   ];
 

@@ -5,7 +5,15 @@ import { join } from "node:path";
 import type { ApiNormalizedLog } from "@cyberledger/contracts";
 
 import { ExitCode } from "../errors.js";
-import { harness, json, newTempDir, ORG_ID, type RecordedCall, TOKEN } from "../test-harness.js";
+import {
+  harness,
+  json,
+  newTempDir,
+  ORG_ID,
+  type RecordedCall,
+  resetMidBody,
+  TOKEN,
+} from "../test-harness.js";
 import { csvField, LOG_EXPORT_COLUMNS, parseTimeFlag } from "./logs-export.js";
 
 const NOW = "2026-12-17T00:00:00.000Z";
@@ -254,6 +262,26 @@ describe("logs export", () => {
       "cursor-1",
       "cursor-2",
     ]);
+    expect(readFileSync(out, "utf8").trimEnd().split("\n")).toHaveLength(5);
+  });
+
+  it("retries a page whose body broke mid-read", async () => {
+    const dir = newTempDir();
+    const out = join(dir, "lab.jsonl");
+    const pages = pagedLogs(PAGES);
+    let resets = 1;
+    const h = harness({
+      "GET /api/v1/logs": (call) => {
+        if (call.url.searchParams.get("cursor") === "cursor-1" && resets > 0) {
+          resets -= 1;
+          return resetMidBody();
+        }
+        return pages(call);
+      },
+    });
+
+    expect(await h.run(exportArgs(out))).toBe(ExitCode.OK);
+    expect(h.sleeps).toEqual([1000]);
     expect(readFileSync(out, "utf8").trimEnd().split("\n")).toHaveLength(5);
   });
 
