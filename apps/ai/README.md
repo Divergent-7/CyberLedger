@@ -1,14 +1,15 @@
 # CyberLedger AI Triage & MITRE ATT&CK Service (`apps/ai`)
 
-Private Python FastAPI microservice called by `@cyberledger/api`'s BullMQ worker (`POST /ai/v1/analyze`) to score rolling attacker IP profiles and synthesize MITRE ATT&CK v15 incident storylines.
+Private Python FastAPI microservice called by `@cyberledger/api`'s BullMQ worker (`POST /ai/v1/analyze`) to explain what the detection rules found and map it to MITRE ATT&CK v15.
+
+**This service does not score.** The rules live only in TypeScript (`apps/api/src/correlation/fallback-scorer.ts`). The API sends their result as `rules` (`risk_score`, `severity`, `title`, `signals`, `findings`, `mitre_techniques`), and a request without it gets a `422`. The response holds text only, so the risk score is the same when this service is down.
 
 ## Two-Stage Pipeline
 
-1. **Stage-1 Fast Triage (`ai_stage1`, `<5ms`):**
-   - Extracts behavioral features (firewall block velocity, port fan-out, SSH/login brute force, username spraying, HTTP 4xx/5xx bursts, sudo failures, cross-layer kill-chain correlation) and payload exploit signatures (SQLi, RCE, path traversal, XSS, dotfile probing).
-   - Scores `risk_score` (`0–100`) and maps matching MITRE ATT&CK tactics/techniques.
-   - Scores below `AI_STAGE2_THRESHOLD` (default `75`) return immediately without invoking Stage-2.
-2. **Stage-2 MITRE RAG & LLM Synthesis (when `risk_score >= 75`):**
+1. **Stage-1 summary (`ai_stage1`):**
+   - Looks up the MITRE ATT&CK techniques and remediation steps for the rules' signals and writes a one-sentence summary.
+   - Scores below `AI_STAGE2_THRESHOLD` (default `75`) return here without invoking Stage-2.
+2. **Stage-2 MITRE RAG & LLM Synthesis (when `rules.risk_score >= 75`):**
    - Retrieves relevant MITRE ATT&CK v15 techniques and remediation playbooks from `mitre_kb.py`.
    - When `AI_LLM_BASE_URL` and `AI_LLM_API_KEY` are configured (compatible with OpenAI, Neon AI Gateway, or local Ollama), calls `/chat/completions` within a strict `3s` timeout (staying inside the worker's `5s` budget) for enriched storyline synthesis.
    - Cleanly falls back to deterministic MITRE-RAG storyline synthesis if no LLM key is set or if the upstream LLM times out.
