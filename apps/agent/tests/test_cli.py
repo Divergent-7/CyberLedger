@@ -593,3 +593,59 @@ def test_run_loads_default_agent_env_written_by_auth(tmp_path: Path) -> None:
     assert exit_code == 0
     config = agent_client.call_args.args[0]
     assert config.api_key == "cl_live_from_auth"
+
+
+def _start_response(expires_in: int = 600) -> httpx.Response:
+    return _json_response(
+        200,
+        {
+            "device_code": "dev_retry",
+            "user_code": "RTRY-0001",
+            "verification_uri_complete": "https://console.cyberledger.dev/pair?code=RTRY-0001",
+            "interval": 1,
+            "expires_in": expires_in,
+        },
+    )
+
+
+def test_auth_device_code_flow_retries_transient_poll_errors(tmp_path: Path, capsys) -> None:
+    env_file = tmp_path / "agent.env"
+    responses = iter(
+        [
+            _start_response(),
+            _json_response(503, {"message": "deploying"}),
+            _json_response(200, {"status": "approved", "api_key": "cl_live_after_blip"}),
+        ]
+    )
+
+    with patch("cyberledger_agent.cli.httpx.post", side_effect=lambda *_a, **_kw: next(responses)):
+        rc = main_cli(
+            ["auth", "--env-file", str(env_file), "--no-restart"],
+            sleep_fn=lambda _s: None,
+        )
+
+    assert rc == 0
+    assert "retrying" in capsys.readouterr().err
+    assert load_env_file(env_file)["CYBERLEDGER_API_KEY"] == "cl_live_after_blip"
+
+
+def test_auth_device_code_flow_gives_up_when_code_expires_during_outage(tmp_path: Path, capsys) -> None:
+    env_file = tmp_path / "agent.env"
+    calls = {"poll": 0}
+
+    def fake_post(url: str, *_a: object, **_kw: object) -> httpx.Response:
+        if url.endswith("/start"):
+            return _start_response(expires_in=3)
+        calls["poll"] += 1
+        return _json_response(503, {"message": "down"})
+
+    with patch("cyberledger_agent.cli.httpx.post", side_effect=fake_post):
+        rc = main_cli(
+            ["auth", "--env-file", str(env_file), "--no-restart"],
+            sleep_fn=lambda _s: None,
+        )
+
+    assert rc == 1
+    assert calls["poll"] == 3
+    assert "Pairing poll failed" in capsys.readouterr().err
+    assert not env_file.exists()

@@ -8,6 +8,7 @@ import csv
 import ctypes
 import ipaddress
 import logging
+import math
 import os
 from pathlib import Path
 import platform
@@ -561,6 +562,11 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
         ).strip()
         raw_interval = start_resp.get("interval", 5)
         interval = float(raw_interval) if isinstance(raw_interval, (int, float)) else 5.0
+        raw_expires_in = start_resp.get("expires_in", 600)
+        expires_in = float(raw_expires_in) if isinstance(raw_expires_in, (int, float)) else 600.0
+        # A deploy or network blip must not throw away a code the user may be approving right now,
+        # so transient poll errors are retried until the code would have expired anyway.
+        transient_retries_left = max(1, math.ceil(expires_in / max(interval, 1.0)))
 
         if not device_code or not user_code or not verification_uri:
             err.print("Failed to start pairing: incomplete server response.")
@@ -578,22 +584,21 @@ def _create_cli_app(*, sleep_fn: Callable[[float], None] = time.sleep) -> typer.
                         f"{resolved_api_url}/api/v1/device-auth/poll",
                         {"device_code": device_code},
                     )
-                except httpx.HTTPStatusError as exc:
-                    try:
-                        err_payload = exc.response.json()
-                    except ValueError:
-                        err_payload = {}
-                    err_status = err_payload.get("status") if isinstance(err_payload, dict) else None
-                    if err_status == "denied":
-                        err.print("Pairing request was denied.")
+                except (httpx.HTTPStatusError, httpx.TransportError) as exc:
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        code = exc.response.status_code
+                        reason = f"HTTP {code} {exc.response.text}"
+                        transient = code == 429 or code >= 500
+                    else:
+                        reason = str(exc) or type(exc).__name__
+                        transient = True
+                    transient_retries_left -= 1
+                    if not transient or transient_retries_left <= 0:
+                        err.print(f"Pairing poll failed: {reason}")
                         raise typer.Exit(code=1)
-                    if err_status == "expired":
-                        err.print("Pairing code expired. Run 'cyberledger auth' to try again.")
-                        raise typer.Exit(code=1)
-                    err.print(
-                        f"Pairing poll failed: HTTP {exc.response.status_code} {exc.response.text}"
-                    )
-                    raise typer.Exit(code=1)
+                    err.print(f"Pairing poll failed ({reason}); retrying...")
+                    sleep_fn(interval)
+                    continue
                 except (httpx.HTTPError, ValueError) as exc:
                     err.print(f"Pairing poll failed: {exc}")
                     raise typer.Exit(code=1)
