@@ -242,6 +242,8 @@ def _normalize_base_path(value: Any) -> str:
     base = value.strip()
     while len(base) > 1 and base.endswith("/"):
         base = base[:-1]
+    if base == "/":
+        return ""  # DVWA at the site root; dvwa_base_url() adds the fixed host.
     if (
         not DVWA_BASE_PATH_RE.fullmatch(base)
         or ".." in base.split("/")

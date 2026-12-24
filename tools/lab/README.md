@@ -52,7 +52,7 @@ Set at least:
 - `end_time`: when the run must stop, in VM local time as `"YYYY-MM-DD HH:MM"`.
   `null` runs until Ctrl+C. If the time is already past, the runner exits with
   an error and runs nothing.
-- `dvwa.base_path` (the real DVWA path, e.g. `/DVWA`), `dvwa.username`,
+- `dvwa.base_path` (the real DVWA path, e.g. `/DVWA`, or `/` for the site root), `dvwa.username`,
   `dvwa.password`.
 - `ssh.usernames`, `ssh.valid_password` (the known `testuser` lab password),
   `ssh.wordlist`.
@@ -143,3 +143,51 @@ the 3-day recording.
 
 If the safety guard fails, nothing is run and the exit code is non-zero; fix
 the host-only network or start the victim VM and try again.
+
+## Normal traffic (normal-users VM)
+
+`normal-traffic.sh` plays four normal users against the victim, each from its
+own address. Run it on the normal-users VM (Ubuntu), never on the attacker.
+
+| Address          | Person                                                      |
+| ---------------- | ----------------------------------------------------------- |
+| `192.168.56.111` | reads a few pages, then takes a long break                  |
+| `192.168.56.112` | admin who logs in over SSH, sometimes with a wrong password |
+| `192.168.56.113` | monitoring check every 30 seconds                           |
+| `192.168.56.114` | busy user who clicks through many pages quickly             |
+
+Prepare the VM once. It needs internet for this (a NAT adapter next to the Host-only one):
+
+```bash
+sudo apt update && sudo apt install -y sshpass curl
+ssh-keygen -t ed25519 -N ""              # skip if you already have a key
+ssh-copy-id testuser@192.168.56.102      # asks for the victim's password once
+curl -fsSLO https://raw.githubusercontent.com/Divergent-7/CyberLedger/main/tools/lab/normal-traffic.sh
+```
+
+Add the four addresses. **Run this again after every reboot.** Replace `enp0s8`
+with the lab card, which is the one with a `192.168.56.x` address in
+`ip -br addr`:
+
+```bash
+for a in 111 112 113 114; do sudo ip addr add 192.168.56.$a/24 dev enp0s8; done
+```
+
+Start it without `sudo`, because it uses your own SSH key:
+
+```bash
+nohup bash normal-traffic.sh >> normal-traffic.log 2>&1 &
+echo $! > normal-traffic.pid
+cat normal-traffic.log                   # "Started", or the reason it did not start
+```
+
+If DVWA is not at `/DVWA`, set its path: `BASE=/dvwa nohup bash ...`, or
+`BASE= nohup bash ...` for the site root.
+
+Within a few minutes the victim's `/var/log/nginx/access.log` must show `.111`,
+`.113` and `.114`, and `/var/log/auth.log` must show `.112`. The log also lists
+every page or login that failed. Keep the VM from sleeping.
+
+Stop it with `kill "$(cat normal-traffic.pid)"`. The log then has the start and
+end times for the four `normal` rows in `notes.csv`. While it runs, use the
+upload time as their end (#49 has an example).

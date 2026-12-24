@@ -1,0 +1,2 @@
+# A Windows checkout must not turn these into CRLF: bash on the lab VMs can't run that.
+*.sh text eol=lf
