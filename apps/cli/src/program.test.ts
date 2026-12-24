@@ -190,6 +190,25 @@ describe("argument parsing and request building", () => {
     expect(h.out()).toContain("--attacker-ip");
     expect(await harness().run([])).toBe(ExitCode.USAGE);
   });
+
+  it("a group command without a subcommand prints help to stderr and exits 2", async () => {
+    const h = harness();
+    expect(await h.run(["incidents"])).toBe(ExitCode.USAGE);
+    expect(h.err()).toContain("list");
+    expect(h.out()).toBe("");
+  });
+
+  it("a group command without a subcommand exits 2 under --json", async () => {
+    const h = harness();
+    expect(await h.run(["tokens", "--json"])).toBe(ExitCode.USAGE);
+    expect(h.out()).toBe("");
+  });
+
+  it("the help command for a group exits 0", async () => {
+    const h = harness();
+    expect(await h.run(["help", "incidents"])).toBe(ExitCode.OK);
+    expect(h.out()).toContain("list");
+  });
 });
 
 describe("--json output", () => {
