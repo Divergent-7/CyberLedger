@@ -220,11 +220,10 @@ logs:
 `buildFeatureRow` in `apps/api/src/correlation/profile-features.ts`, the module live model
 scoring (#53) will use. **`ip`, `ts`, `session_id` and `rule_score` are not model inputs.**
 
-**`rule_score` is not the production stage-1 score.** It comes from the API's TypeScript
-fallback heuristic (`scoreProfileHeuristic`), which live triage uses only when the AI service is
-down. Production scores with the Python stage 1 in `apps/ai`, whose thresholds and weights
-differ. Calling it once per row would be too heavy, so use `rule_score` as a close proxy for
-"what the rules alone would flag". A batch stage-1 scoring option may come later.
+**`rule_score` is the production rule score.** The export and live triage call the same TypeScript
+rules (`scoreProfileHeuristic` in `apps/api/src/correlation/fallback-scorer.ts`), so the same
+events get the same score in both. The rules changed when they became the only copy: do not mix
+`rule_score` values from tables exported before and after that change. Export again instead.
 
 ### Labels from notes.csv
 
