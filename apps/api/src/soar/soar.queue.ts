@@ -63,23 +63,28 @@ export class SoarQueueService implements OnModuleDestroy {
 
   /**
    * Registers the periodic block-expiry sweep. Upserting one scheduler id is idempotent, so every
-   * worker instance can call this at boot and BullMQ still runs one sweep per interval.
+   * worker instance can call this at boot and BullMQ still runs one sweep per interval. It uses the
+   * worker's connection, which waits for Redis. The producer connection would throw during an
+   * outage and end the worker process, ingestion included.
    */
-  async scheduleExpirySweep(): Promise<void> {
-    const queue = await this.getQueue();
-    if (!queue) {
-      throw new Error("REDIS_URL is required to schedule the block expiry sweep.");
+  async scheduleExpirySweep(connection: Redis): Promise<void> {
+    const queue = new Queue<SoarJobData>(SOAR_QUEUE_NAME, { connection, skipVersionCheck: true });
+    queue.on("error", (error: Error) => {
+      this.logger.warn(`BullMQ SOAR queue error: ${error.message}`);
+    });
+    try {
+      await queue.upsertJobScheduler(
+        EXPIRE_DUE_BLOCKS_SCHEDULER_ID,
+        { every: EXPIRE_DUE_BLOCKS_EVERY_MS },
+        {
+          name: EXPIRE_DUE_BLOCKS_JOB_NAME,
+          data: {},
+          opts: { removeOnComplete: { count: 100 }, removeOnFail: { count: 100 } },
+        },
+      );
+    } finally {
+      await queue.close();
     }
-
-    await queue.upsertJobScheduler(
-      EXPIRE_DUE_BLOCKS_SCHEDULER_ID,
-      { every: EXPIRE_DUE_BLOCKS_EVERY_MS },
-      {
-        name: EXPIRE_DUE_BLOCKS_JOB_NAME,
-        data: {},
-        opts: { removeOnComplete: { count: 100 }, removeOnFail: { count: 100 } },
-      },
-    );
   }
 
   private async getQueue(): Promise<Queue<SoarJobData> | null> {

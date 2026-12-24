@@ -74,7 +74,7 @@ export class SoarWorkerService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`SOAR worker error: ${error.message}`);
     });
 
-    await this.soarQueue.scheduleExpirySweep();
+    await this.soarQueue.scheduleExpirySweep(connection);
     this.logger.log(`CyberLedger SOAR worker listening on queue "${SOAR_QUEUE_NAME}"`);
   }
 

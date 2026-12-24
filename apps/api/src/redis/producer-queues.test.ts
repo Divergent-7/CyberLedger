@@ -84,3 +84,42 @@ describe.serial("first job on a new producer queue", () => {
     }
   });
 });
+
+// The worker process awaits the sweep at boot, and it also runs ingestion, so an outage must delay
+// that boot instead of ending the process.
+describe.serial("block expiry sweep at worker boot", () => {
+  const originalRedisUrl = process.env.REDIS_URL;
+
+  afterAll(() => {
+    if (originalRedisUrl === undefined) {
+      delete process.env.REDIS_URL;
+    } else {
+      process.env.REDIS_URL = originalRedisUrl;
+    }
+  });
+
+  it("waits for Redis to come up", async () => {
+    const server = createStandInRedis();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    process.env.REDIS_URL = `redis://127.0.0.1:${port}`;
+
+    const redis = new RedisService();
+    const connection = redis.createBlockingClient();
+    if (!connection) throw new Error("expected a client");
+    const firstFailure = new Promise<void>((resolve) => connection.once("error", () => resolve()));
+    const queue = new SoarQueueService(redis);
+    try {
+      const scheduled = queue.scheduleExpirySweep(connection);
+      await Promise.race([scheduled, firstFailure]);
+      await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+
+      await scheduled;
+    } finally {
+      await queue.onModuleDestroy();
+      connection.disconnect();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
