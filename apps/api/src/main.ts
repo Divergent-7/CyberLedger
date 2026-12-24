@@ -9,13 +9,13 @@ import { Logger } from "nestjs-pino";
 
 import { AppModule } from "./app.module.js";
 import { loadMonorepoEnv } from "./database/env.js";
-import { INGEST_BODY_LIMIT_BYTES } from "./ingest/ingest.schema.js";
+import { fastifyOptions } from "./fastify-options.js";
 
 async function bootstrap() {
   loadMonorepoEnv();
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter({ bodyLimit: INGEST_BODY_LIMIT_BYTES }),
+    new FastifyAdapter(fastifyOptions),
     { bufferLogs: true },
   );
   const logger = app.get(Logger);
