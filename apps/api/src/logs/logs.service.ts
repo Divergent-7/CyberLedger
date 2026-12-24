@@ -23,11 +23,6 @@ import {
   normalizedLogs,
 } from "../database/schema.js";
 
-export interface InsertedLogSummary {
-  readonly id: string;
-  readonly srcIp: string | null;
-}
-
 export interface ListLogsFilter {
   readonly sourceLayer?: LogSourceLayer;
   readonly srcIp?: string;
@@ -211,7 +206,7 @@ export class LogsService {
     }
   }
 
-  async insertBatch(rows: readonly NewNormalizedLogRow[]): Promise<InsertedLogSummary[]> {
+  async insertBatch(rows: readonly NewNormalizedLogRow[]): Promise<NormalizedLogRow[]> {
     if (rows.length === 0) {
       return [];
     }
@@ -219,7 +214,7 @@ export class LogsService {
     return this.database.db
       .insert(normalizedLogs)
       .values([...rows])
-      .returning({ id: normalizedLogs.id, srcIp: normalizedLogs.srcIp });
+      .returning();
   }
 
   async linkToIncident(

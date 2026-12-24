@@ -1,8 +1,10 @@
 import { describe, expect, it } from "bun:test";
 
+import { getTableColumns } from "drizzle-orm";
+
 import { AiTriageService } from "../correlation/ai-triage.service.js";
 import { IpProfileService } from "../correlation/ip-profile.service.js";
-import type * as schema from "../database/schema.js";
+import * as schema from "../database/schema.js";
 import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { HostsService } from "../hosts/hosts.service.js";
 import { IncidentsService } from "../incidents/incidents.service.js";
@@ -50,6 +52,39 @@ function makeIncidentTuple(attackerIp: string, riskScore = 92): unknown[] {
   ];
 }
 
+function makeStoredLog(id: string, srcIp: string | null): schema.NormalizedLogRow {
+  return {
+    id,
+    organizationId: ORG_ID,
+    hostId: HOST_ID,
+    incidentId: null,
+    timestamp: new Date("2026-12-03T18:10:02.000Z"),
+    ingestedAt: new Date("2026-12-03T18:10:06.123Z"),
+    sourceLayer: "firewall",
+    serviceName: "ufw",
+    srcIp,
+    srcPort: 51422,
+    dstIp: "10.0.1.12",
+    dstPort: 22,
+    username: null,
+    httpMethod: null,
+    endpoint: null,
+    statusCode: null,
+    action: "block",
+    outcome: "blocked",
+    severityInitial: "medium",
+    rawMessage: "[UFW BLOCK] IN=eth0",
+    rawData: { kernel: true },
+  };
+}
+
+/** `insert … returning` row as the bun-sql driver hands it to Drizzle: values in column order. */
+function toNormalizedLogTuple(row: schema.NormalizedLogRow): unknown[] {
+  return Object.keys(getTableColumns(schema.normalizedLogs)).map(
+    (key) => row[key as keyof schema.NormalizedLogRow],
+  );
+}
+
 function createProcessorHarness(
   options: {
     settingsRow?: {
@@ -60,7 +95,7 @@ function createProcessorHarness(
       autoBlockThreshold: number;
       defaultBlockDurationMin: number;
     };
-    insertedLogRows?: Array<[string, string | null]>;
+    insertedLogs?: schema.NormalizedLogRow[];
     incidentRiskScore?: number;
   } = {},
 ) {
@@ -96,7 +131,7 @@ function createProcessorHarness(
     }
 
     if (text.startsWith('insert into "normalized_logs"')) {
-      return options.insertedLogRows ?? [];
+      return (options.insertedLogs ?? []).map(toNormalizedLogTuple);
     }
 
     if (text.startsWith('insert into "incidents"')) {
@@ -147,6 +182,13 @@ function createProcessorHarness(
 
 describe("IngestProcessorService", () => {
   it("loads org settings, filters noise, upserts host, correlates incidents, publishes realtime update, and triggers auto-SOAR at threshold", async () => {
+    const insertedLogs = [
+      makeStoredLog("019a4f30-7c1b-7000-8000-000000000201", "203.0.113.45"),
+      makeStoredLog("019a4f30-7c1b-7000-8000-000000000202", "203.0.113.45"),
+      makeStoredLog("019a4f30-7c1b-7000-8000-000000000203", "203.0.113.45"),
+      makeStoredLog("019a4f30-7c1b-7000-8000-000000000204", "203.0.113.45"),
+      makeStoredLog("019a4f30-7c1b-7000-8000-000000000205", "198.51.100.22"),
+    ];
     const { processor, queries, autoBlocks, publishedEvents } = createProcessorHarness({
       settingsRow: {
         customFieldMappings: { src_ip: ["meta.edgeIp"] },
@@ -156,13 +198,7 @@ describe("IngestProcessorService", () => {
         autoBlockThreshold: 90,
         defaultBlockDurationMin: 60,
       },
-      insertedLogRows: [
-        ["019a4f30-7c1b-7000-8000-000000000201", "203.0.113.45"],
-        ["019a4f30-7c1b-7000-8000-000000000202", "203.0.113.45"],
-        ["019a4f30-7c1b-7000-8000-000000000203", "203.0.113.45"],
-        ["019a4f30-7c1b-7000-8000-000000000204", "203.0.113.45"],
-        ["019a4f30-7c1b-7000-8000-000000000205", "198.51.100.22"],
-      ],
+      insertedLogs,
       incidentRiskScore: 92,
     });
 
@@ -251,9 +287,15 @@ describe("IngestProcessorService", () => {
     expect(queries[3]?.text).toContain("pg_advisory_xact_lock");
     expect(queries[5]?.text).toContain('insert into "incidents"');
     expect(queries[6]?.text).toContain('update "normalized_logs" set "incident_id"');
+    expect(queries[6]?.values).toContain("019a4f30-7c1b-7000-8000-000000000204");
+    expect(queries[6]?.values).not.toContain("019a4f30-7c1b-7000-8000-000000000205");
 
     expect(publishedEvents).toHaveLength(2);
-    expect(publishedEvents[0]?.type).toBe("logs:ingested");
+    expect(publishedEvents[0]).toEqual({
+      type: "logs:ingested",
+      organizationId: ORG_ID,
+      logs: insertedLogs,
+    });
     expect(publishedEvents[1]?.type).toBe("incident:upserted");
     expect(autoBlocks).toEqual([
       {
@@ -262,6 +304,35 @@ describe("IngestProcessorService", () => {
         targetIp: "203.0.113.45",
         durationMinutes: 60,
       },
+    ]);
+  });
+
+  it("streams the first 50 stored rows of a large batch", async () => {
+    const insertedLogs = Array.from({ length: 51 }, (_, index) =>
+      makeStoredLog(`019a4f30-7c1b-7000-8000-${String(index).padStart(12, "0")}`, null),
+    );
+    const { processor, publishedEvents } = createProcessorHarness({ insertedLogs });
+
+    await processor.processBatch({
+      organizationId: ORG_ID,
+      apiKeyId: "11111111-1111-4111-8111-111111111111",
+      receivedAt: "2026-12-03T18:10:00.000Z",
+      hostKey: "prod-edge-03",
+      hostname: "prod-edge-03",
+      hostIp: null,
+      osInfo: null,
+      agentVersion: null,
+      events: Array.from({ length: 51 }, () => ({
+        sourceLayer: "custom_app" as const,
+        serviceName: "billing-api",
+        timestamp: "2026-12-03T18:10:01.000Z",
+        message: "Card verification retry",
+        rawData: null,
+      })),
+    });
+
+    expect(publishedEvents).toEqual([
+      { type: "logs:ingested", organizationId: ORG_ID, logs: insertedLogs.slice(0, 50) },
     ]);
   });
 
