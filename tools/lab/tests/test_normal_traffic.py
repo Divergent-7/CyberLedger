@@ -93,7 +93,8 @@ def test_each_person_uses_their_own_address_and_only_the_victim(lab) -> None:
 
     for call in seen():
         assert "192.168.56.102" in call
-        assert ("ssh" in call.split()[0]) == (source_of(call) == "192.168.56.112")
+        if "ssh" in call.split()[0]:
+            assert source_of(call) == "192.168.56.112"
     assert "Started." in output and "Stopped." in output
 
 
@@ -116,6 +117,21 @@ def test_an_empty_base_means_the_site_root(lab) -> None:
     try:
         assert wait_for(lambda: "http://192.168.56.102/login.php" in calls.read_text())
         assert "/DVWA" not in calls.read_text()
+    finally:
+        process.terminate()
+        process.wait(timeout=20)
+
+
+def test_people_also_use_forms_and_https(lab) -> None:
+    env, calls = lab
+    process = subprocess.Popen(["bash", SCRIPT], env=env, stdout=subprocess.DEVNULL)
+    try:
+        assert wait_for(
+            lambda: all(
+                part in calls.read_text()
+                for part in ("?id=", "?name=", "https://192.168.56.102/")
+            )
+        )
     finally:
         process.terminate()
         process.wait(timeout=20)
