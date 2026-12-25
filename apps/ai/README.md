@@ -33,3 +33,13 @@ cd apps/ai
 uv run --with pytest pytest -v
 uv run uvicorn cyberledger_ai.app:app --host 0.0.0.0 --port 8000
 ```
+
+## Anomaly model files
+
+`model/` holds the anomaly model in the format agreed in #50: `model.joblib`, `features.json` (the 13 input names, in order) and `metadata.json`. The current files are a **dummy** trained on made-up rows (`"dummy": true`), so loading and scoring can be built (#53) before the lab recording exists. Retrain it with:
+
+```bash
+uv run --no-project --with scikit-learn==1.9.1 --with numpy==2.4.6 python apps/ai/model/train_dummy.py
+```
+
+Nothing in the service loads these files yet. The real model replaces all three with no code changes.
