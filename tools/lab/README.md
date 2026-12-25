@@ -117,6 +117,8 @@ marked `stopped early`, then exits.
 
 - `slow_brute_force` is hydra `-t 1 -W 60` with 30 passwords (about 30
   minutes).
+- About half the `brute_force` runs try several of `ssh.usernames` instead of
+  one, with fewer passwords each, so the run makes about as many attempts.
 - Some `brute_force` runs append the configured known password at the end of
   the password list so the run ends with a success (`notes` says
   `password found: <user>`).
@@ -168,12 +170,16 @@ the host-only network or start the victim VM and try again.
 `normal-traffic.sh` plays four normal users against the victim, each from its
 own address. Run it on the normal-users VM (Ubuntu), never on the attacker.
 
-| Address          | Person                                                      |
-| ---------------- | ----------------------------------------------------------- |
-| `192.168.56.111` | reads a few pages, then takes a long break                  |
-| `192.168.56.112` | admin who logs in over SSH, sometimes with a wrong password |
-| `192.168.56.113` | monitoring check every 30 seconds                           |
-| `192.168.56.114` | busy user who clicks through many pages quickly             |
+| Address          | Person                                                                                             |
+| ---------------- | -------------------------------------------------------------------------------------------------- |
+| `192.168.56.111` | reads 3 to 15 pages, sometimes fills in a form, then takes a long break                            |
+| `192.168.56.112` | admin who logs in over SSH, sometimes mistyping the password or user name, then checks the website |
+| `192.168.56.113` | monitoring check every 30 seconds, plus the login page and HTTPS every 5 minutes                   |
+| `192.168.56.114` | busy user who clicks through 10 to 50 pages quickly                                                |
+
+The users also do what real people do now and then: open an old link that no longer exists (404),
+send a form with its own query string, and try HTTPS first. The victim has no HTTPS, so ufw blocks
+that and logs a few `[UFW BLOCK]` lines from `.111`, `.113` or `.114`.
 
 Prepare the VM once. It needs internet for this (a NAT adapter next to the Host-only one):
 
@@ -204,7 +210,8 @@ If DVWA is not at `/DVWA`, set its path: `BASE=/dvwa nohup bash ...`, or
 `BASE= nohup bash ...` for the site root.
 
 Within a few minutes the victim's `/var/log/nginx/access.log` must show `.111`,
-`.113` and `.114`, and `/var/log/auth.log` must show `.112`. The log also lists
+`.113` and `.114`, and `/var/log/auth.log` must show `.112`. Within 5 minutes,
+`/var/log/ufw.log` shows `.113`, unless ufw allows port 443. The log also lists
 every page or login that failed. Keep the VM from sleeping.
 
 Stop it with `kill "$(cat normal-traffic.pid)"`. The log then has the start and

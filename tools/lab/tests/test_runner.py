@@ -178,7 +178,7 @@ def test_completed_session_records_exit_code_and_password_found(cfg):
     assert "password found: testuser" in record["notes"]
     assert "exit code 0" in record["notes"]
     assert len(record["argv"]) > 1
-    assert record["extra"]["username"] in cfg.ssh.usernames
+    assert set(record["extra"]["usernames"]) <= set(cfg.ssh.usernames)
     day = next(iter(state["days"]))
     assert state["days"][day] == {"brute_force": 1}
 

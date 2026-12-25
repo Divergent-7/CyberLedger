@@ -933,8 +933,10 @@ def _hydra_argv(
     threads: int,
     wait_seconds: int = 0,
     stop_on_success: bool = True,
+    username_file: str | None = None,
 ) -> list[str]:
-    argv = ["hydra", "-I", "-l", username, "-P", password_file, "-t", str(threads)]
+    login = ["-L", username_file] if username_file else ["-l", username]
+    argv = ["hydra", "-I", *login, "-P", password_file, "-t", str(threads)]
     if wait_seconds:
         argv.extend(["-W", str(wait_seconds)])
     if stop_on_success:
@@ -949,6 +951,13 @@ def _slow_brute_force_pacing(rng: random.Random) -> tuple[int, int]:
     return wait, -(-rng.randint(300, 360) // wait)
 
 
+def _brute_force_usernames(cfg: SshConfig, rng: random.Random) -> list[str]:
+    """One username, or in about half the runs several, as real attackers try."""
+    if len(cfg.usernames) < 2 or rng.random() < 0.5:
+        return [rng.choice(cfg.usernames)]
+    return rng.sample(cfg.usernames, rng.randint(2, len(cfg.usernames)))
+
+
 def build_brute_force_plan(
     cfg: Config,
     rng: random.Random,
@@ -957,24 +966,30 @@ def build_brute_force_plan(
     dry_run: bool = False,
     pace: Pace = "fast",
 ) -> CommandPlan:
-    username = rng.choice(cfg.ssh.usernames)
+    usernames = _brute_force_usernames(cfg.ssh, rng)
     threads = rng.choice(cfg.ssh.threads)
     include_valid_roll = rng.random() < 0.5
     wait, slow_count = 0, 0
     if pace == "slow":
         threads = 1
         wait, slow_count = _slow_brute_force_pacing(rng)
+    password_file = work_dir / "brute_force_passwords.txt"
+    username_file = work_dir / "brute_force_usernames.txt"
+    several = len(usernames) > 1
+    argv = _hydra_argv(
+        usernames[0],
+        str(password_file),
+        threads=threads,
+        wait_seconds=wait,
+        username_file=str(username_file) if several else None,
+    )
     if dry_run:
-        password_file = work_dir / "brute_force_passwords.txt"
-        argv = _hydra_argv(
-            username, str(password_file), threads=threads, wait_seconds=wait
-        )
         return CommandPlan(
             label="brute_force",
             argv=argv,
             files={},
             extra={
-                "username": username,
+                "usernames": usernames,
                 "threads": threads,
                 "include_valid_password": bool(
                     include_valid_roll and cfg.ssh.valid_password is not None
@@ -982,22 +997,25 @@ def build_brute_force_plan(
                 "dry_run": True,
             },
         )
-    count = slow_count or rng.randint(
+    attempts = slow_count or rng.randint(
         cfg.ssh.brute_password_min, cfg.ssh.brute_password_max
     )
+    # Hydra tries every password for every username, so split the attempts.
     words, included_valid = _hydra_password_list(
-        cfg.ssh, rng, count=count, append_valid=include_valid_roll
+        cfg.ssh,
+        rng,
+        count=-(-attempts // len(usernames)),
+        append_valid=include_valid_roll,
     )
-    password_file = work_dir / "brute_force_passwords.txt"
-    argv = _hydra_argv(
-        username, str(password_file), threads=threads, wait_seconds=wait
-    )
+    files = {password_file: "\n".join(words) + "\n"}
+    if several:
+        files[username_file] = "\n".join(usernames) + "\n"
     return CommandPlan(
         label="brute_force",
         argv=argv,
-        files={password_file: "\n".join(words) + "\n"},
+        files=files,
         extra={
-            "username": username,
+            "usernames": usernames,
             "threads": threads,
             "include_valid_password": included_valid,
             "password_count": len(words),

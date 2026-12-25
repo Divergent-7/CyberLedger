@@ -51,16 +51,15 @@ def test_brute_force_argv_and_valid_password_appended_last(cfg, tmp_path):
         assert argv[0] == "hydra"
         assert argv[-1] == f"ssh://{TARGET_IP}"
         assert "-f" in argv
-        assert "-l" in argv
-        username = argv[argv.index("-l") + 1]
-        assert username in cfg.ssh.usernames
+        usernames = plan.extra["usernames"]
+        assert set(usernames) <= set(cfg.ssh.usernames)
         assert "-t" in argv
         assert int(argv[argv.index("-t") + 1]) in cfg.ssh.threads
         password_file = work_dir / "brute_force_passwords.txt"
         assert argv[argv.index("-P") + 1] == str(password_file)
         lines = plan.files[password_file].splitlines()
         assert lines
-        assert len(lines) <= cfg.ssh.brute_password_max + 1
+        assert len(lines) * len(usernames) <= cfg.ssh.brute_password_max + 2 * len(usernames)
         if plan.extra["include_valid_password"]:
             included_seen = True
             assert lines[-1] == "validpass"
@@ -69,6 +68,25 @@ def test_brute_force_argv_and_valid_password_appended_last(cfg, tmp_path):
             excluded_seen = True
             assert "validpass" not in lines
     assert included_seen and excluded_seen
+
+
+def test_brute_force_sometimes_tries_several_usernames(cfg, tmp_path):
+    counts = set()
+    for seed in range(40):
+        work_dir = tmp_path / f"run-{seed}"
+        plan = build_brute_force_plan(cfg, random.Random(seed), work_dir)
+        argv, usernames = plan.argv, plan.extra["usernames"]
+        counts.add(len(usernames))
+        assert len(set(usernames)) == len(usernames)
+        if len(usernames) == 1:
+            assert argv[argv.index("-l") + 1] == usernames[0]
+            assert "-L" not in argv
+        else:
+            username_file = work_dir / "brute_force_usernames.txt"
+            assert argv[argv.index("-L") + 1] == str(username_file)
+            assert "-l" not in argv
+            assert plan.files[username_file].splitlines() == usernames
+    assert 1 in counts and max(counts) > 1
 
 
 def test_brute_force_without_valid_password_never_appends_one(cfg, tmp_path):
