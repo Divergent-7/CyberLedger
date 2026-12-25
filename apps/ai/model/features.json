@@ -1,0 +1,15 @@
+[
+  "total_events",
+  "minutes_active",
+  "events_per_min",
+  "firewall_blocks",
+  "http_responses",
+  "http_4xx",
+  "auth_failures",
+  "auth_successes",
+  "error_ratio",
+  "distinct_layers",
+  "distinct_ports",
+  "distinct_paths",
+  "distinct_usernames"
+]
