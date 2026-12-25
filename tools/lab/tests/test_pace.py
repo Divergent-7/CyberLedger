@@ -76,11 +76,12 @@ def test_slow_brute_force_spaces_attempts_and_fits_the_timeout(cfg, tmp_path, se
     assert value(argv, "-t") == "1"
     assert "-f" in argv
     wait = int(value(argv, "-W"))
-    count = len(
+    passwords = len(
         result.files[
             tmp_path / f"brute_force-slow-{seed}" / "brute_force_passwords.txt"
         ].splitlines()
     )
+    count = passwords * len(result.extra["usernames"])
     assert count * wait >= SLOW_MIN_SECONDS
     # sshd adds a few seconds to every failed attempt.
     assert count * (wait + 3) < cfg.timeouts_seconds["brute_force"]
