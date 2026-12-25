@@ -1804,14 +1804,23 @@ class LabRunner:
         return record
 
     def _run_session(
-        self, label: str, report: SafetyReport, pace: Pace = "fast"
+        self,
+        label: str,
+        report: SafetyReport,
+        pace: Pace = "fast",
+        *,
+        netns: str | None = None,
+        start: datetime | None = None,
     ) -> dict[str, Any]:
-        start = self.clock()
+        start = start or self.clock()
         work_dir = self.cfg.output.session_log_dir / (
             f"{start:%Y%m%d-%H%M%S}-{label}"
+            + (f"-{report.attacker_ip}" if netns else "")
         )
         plan: CommandPlan | None = None
         try:
+            # The DVWA login stays in the root namespace: its cookie is not tied to
+            # an address.
             cookie = (
                 dvwa_login(self.cfg.dvwa) if label == "sql_injection" else None
             )
@@ -1846,7 +1855,12 @@ class LabRunner:
                 from_ip=report.attacker_ip,
             )
 
-        result, output_text = self._execute_plan(plan, work_dir)
+        run_plan = (
+            replace(plan, argv=["ip", "netns", "exec", netns, *plan.argv])
+            if netns
+            else plan
+        )
+        result, output_text = self._execute_plan(run_plan, work_dir)
         notes = build_notes(
             label,
             status=result.status,
@@ -2128,6 +2142,450 @@ def plan_block(
             PlannedSession(NORMAL_LABEL, "slow", addresses.pop(), 0, habits)
         )
     return sessions
+
+
+
+def netns_names(address: str) -> tuple[str, str]:
+    """(namespace, ipvlan link) for 192.168.56.N: ("cl-N", "clvN")."""
+    octet = address.rsplit(".", 1)[1]
+    return f"cl-{octet}", f"clv{octet}"
+
+
+def check_netns_safety(
+    netns: str,
+    address: str,
+    *,
+    ip_runner: Callable[[Sequence[str]], str] = _run_ip,
+) -> SafetyReport:
+    """check_safety inside netns, plus no default route and the planned address."""
+
+    def run(argv: Sequence[str]) -> str:
+        return ip_runner(["ip", "netns", "exec", netns, *argv])
+
+    def probe(_source_ip: str, port: int) -> bool:
+        code = f"import socket; socket.create_connection(({TARGET_IP!r}, {port}), 3)"
+        try:
+            run([sys.executable, "-c", code])
+        except SafetyError:
+            return False
+        return True
+
+    default_route = run(["ip", "-4", "route", "show", "default"]).strip()
+    if default_route:
+        raise SafetyError(
+            f"namespace {netns} has a default route ({default_route!r}); "
+            f"it must reach only {LAB_SUBNET}"
+        )
+    report = check_safety(ip_runner=run, probe=probe)
+    if report.attacker_ip != address:
+        raise SafetyError(
+            f"namespace {netns} sends from {report.attacker_ip}, not its planned "
+            f"address {address}"
+        )
+    return report
+
+
+def click_argv(url: str, *, max_time: int = 20) -> list[str]:
+    return ["curl", "-s", "-o", "/dev/null", "--max-time", str(max_time), url]
+
+
+def ssh_login_argv(user: str, password: str) -> list[str]:
+    return [
+        "sshpass",
+        "-p",
+        password,
+        "ssh",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-o",
+        "PubkeyAuthentication=no",
+        "-o",
+        "PreferredAuthentications=password",
+        "-o",
+        "NumberOfPasswordPrompts=1",
+        "-o",
+        "ConnectTimeout=20",
+        f"{user}@{TARGET_IP}",
+        "true",
+    ]
+
+
+class BlockRunner(LabRunner):
+    """Runs a planned block. Every session gets its own namespace and address.
+
+    Each attack session is a thread that takes a "ready" slot of its label (create
+    the namespace, browse) and then an "attack" slot, so at most LANE_WIDTHS of a
+    label attack at once. Normal users are threads that run until the attacks are
+    done plus block.tail_seconds. One lock serializes every write to notes.csv,
+    sessions.jsonl and state.json.
+    """
+
+    def __init__(
+        self,
+        cfg: Config,
+        state: dict[str, Any],
+        rng: random.Random,
+        *,
+        ip_runner: Callable[[Sequence[str]], str] = _run_ip,
+        **kwargs: Any,
+    ):
+        super().__init__(cfg, state, rng, **kwargs)
+        self.ip_runner = ip_runner
+        self._write_lock = threading.Lock()
+        self._lanes = {
+            label: (threading.Semaphore(width), threading.Semaphore(width))
+            for label, width in LANE_WIDTHS.items()
+        }
+        self._lab_interface = ""
+        self._problems = 0
+
+    def run_block(self, sessions: Sequence[PlannedSession]) -> int:
+        try:
+            self._lab_interface = self.safety_checker().interface
+            self._remove_leftover_namespaces()
+        except SafetyError as exc:
+            print(f"error: safety check failed: {exc}", file=sys.stderr)
+            return 1
+        users_stop = threading.Event()
+        attacks = [
+            self._thread(self._attack_session, session)
+            for session in sessions
+            if session.label != NORMAL_LABEL
+        ]
+        users = [
+            self._thread(self._normal_user, session, users_stop)
+            for session in sessions
+            if session.label == NORMAL_LABEL
+        ]
+        for thread in attacks + users:
+            thread.start()
+        for thread in attacks:
+            thread.join()
+        self.stop_event.wait(self.cfg.block.tail_seconds)
+        users_stop.set()
+        for thread in users:
+            thread.join()
+        if self._problems:
+            self.log(
+                f"warning: {self._problems} of {len(sessions)} sessions did not "
+                "finish; see the warnings above"
+            )
+        if self.stop_event.is_set():
+            return 130
+        return 1 if self._problems else 0
+
+    def _thread(
+        self, target: Callable[..., None], session: PlannedSession, *args: Any
+    ) -> threading.Thread:
+        def run() -> None:
+            try:
+                target(session, *args)
+            except Exception as exc:
+                self._problem(f"{session.label} from {session.address} failed: {exc}")
+
+        return threading.Thread(target=run, daemon=True)
+
+    def _problem(self, message: str) -> None:
+        self.log(f"warning: {message}")
+        with self._write_lock:
+            self._problems += 1
+
+    def _acquire(self, slot: threading.Semaphore) -> bool:
+        while not self.stop_event.is_set():
+            if slot.acquire(timeout=0.5):
+                return True
+        return False
+
+    def _attack_session(self, session: PlannedSession) -> None:
+        ready, attack = self._lanes[session.label]
+        if not self._acquire(ready):
+            return
+        holding_ready, holding_attack = True, False
+        try:
+            report = self._open_namespace(session)
+            if report is None:
+                return
+            netns, _ = netns_names(session.address)
+            browse_start = self.clock()
+            finish_browsing = (
+                self._start_browsing(netns, session.habits)
+                if session.browse_seconds and session.habits
+                else None
+            )
+            browsed = not self.stop_event.wait(session.browse_seconds)
+            holding_attack = browsed and self._acquire(attack)
+            attack_start = self.clock()
+            if finish_browsing is not None:
+                self._write_normal_row(
+                    session,
+                    browse_start,
+                    attack_start,
+                    f"browsing before {session.label}",
+                    finish_browsing(),
+                )
+            ready.release()
+            holding_ready = False
+            if holding_attack:
+                self._run_session(
+                    session.label,
+                    report,
+                    session.pace,
+                    netns=netns,
+                    start=attack_start,
+                )
+        finally:
+            if holding_ready:
+                ready.release()
+            try:
+                self._close_namespace(session.address)
+            finally:
+                if holding_attack:
+                    pause = self.cfg.block.port_scan_pause_seconds
+                    # ufw's log limit (about 10 lines, then 3 a minute) is shared
+                    # by every address, so the next scan waits for it to refill.
+                    self.stop_event.wait(
+                        self.rng.uniform(*self.cfg.block.gap_seconds)
+                        + (pause if session.label == "port_scan" else 0)
+                    )
+                    attack.release()
+
+    def _normal_user(
+        self, session: PlannedSession, users_stop: threading.Event
+    ) -> None:
+        habits = session.habits
+        assert habits is not None
+        try:
+            if self._open_namespace(session) is None:
+                return
+            netns, _ = netns_names(session.address)
+            start = self.clock()
+            tally: Counter[str] = Counter()
+            while not users_stop.is_set():
+                stretch_end = (
+                    math.inf
+                    if habits.stay_seconds is None
+                    else self.monotonic() + habits.stay_seconds
+                )
+                while not users_stop.is_set() and self.monotonic() < stretch_end:
+                    self._visit(netns, habits, users_stop, tally)
+                    users_stop.wait(self.rng.uniform(*BREAK_SECONDS))
+                users_stop.wait(self.rng.uniform(*AWAY_SECONDS))
+            self._write_normal_row(session, start, self.clock(), "normal user", tally)
+        finally:
+            self._close_namespace(session.address)
+
+    def _start_browsing(
+        self, netns: str, habits: UserHabits
+    ) -> Callable[[], Counter[str]]:
+        stop = threading.Event()
+        tally: Counter[str] = Counter()
+        thread = threading.Thread(
+            target=self._browse,
+            args=(netns, habits, stop, tally, math.inf),
+            daemon=True,
+        )
+        thread.start()
+
+        def finish() -> Counter[str]:
+            stop.set()
+            thread.join()
+            return tally
+
+        return finish
+
+    def _visit(
+        self,
+        netns: str,
+        habits: UserHabits,
+        stop: threading.Event,
+        tally: Counter[str],
+    ) -> None:
+        if habits.tries_https and self.rng.random() < HTTPS_VISIT_SHARE:
+            https = click_argv(f"https://{TARGET_IP}/", max_time=5)
+            for _ in range(self.rng.randint(1, 2)):
+                self._run_quietly(netns, https, stop)
+                tally["https tries"] += 1
+        if habits.ssh_admin and self.rng.random() < ADMIN_VISIT_SHARE:
+            self._admin_login(netns, habits, stop, tally)
+        visit_end = self.monotonic() + self.rng.uniform(*VISIT_SECONDS)
+        self._browse(netns, habits, stop, tally, visit_end)
+
+    def _browse(
+        self,
+        netns: str,
+        habits: UserHabits,
+        stop: threading.Event,
+        tally: Counter[str],
+        until: float,
+    ) -> None:
+        while not stop.is_set() and self.monotonic() < until:
+            if self.rng.random() < habits.miss_rate:
+                path = self.cfg.dvwa.base_path + self.rng.choice(OLD_LINKS)
+            else:
+                path = self.rng.choice(habits.page_pool)
+            tally["requests"] += 1
+            url = f"http://{TARGET_IP}{path}"
+            if not self._run_quietly(netns, click_argv(url), stop):
+                tally["failed requests"] += 1
+            stop.wait(habits.think_seconds * self.rng.uniform(0.3, 2))
+
+    def _admin_login(
+        self,
+        netns: str,
+        habits: UserHabits,
+        stop: threading.Event,
+        tally: Counter[str],
+    ) -> None:
+        password = self.cfg.ssh.valid_password or ""
+        if self.rng.random() < habits.typo_rate:
+            for _ in range(self.rng.randint(1, 5)):
+                if stop.is_set():
+                    return
+                user = self.rng.choice(WRONG_NAMES[: habits.wrong_names])
+                wrong = password + str(self.rng.randint(0, 9))
+                self._run_quietly(netns, ssh_login_argv(user, wrong), stop)
+                tally["wrong passwords"] += 1
+                stop.wait(self.rng.uniform(*WRONG_PASSWORD_GAP_SECONDS))
+        if stop.is_set():
+            return
+        tally["ssh logins"] += 1
+        if not self._run_quietly(netns, ssh_login_argv(LAB_USER, password), stop):
+            tally["failed ssh logins"] += 1
+
+    def _run_quietly(self, netns: str, argv: list[str], stop: threading.Event) -> bool:
+        """Run argv inside netns without output; True if it exits 0."""
+        try:
+            proc = self.popen(
+                ["ip", "netns", "exec", netns, *argv],
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            return False
+        deadline = self.monotonic() + 60
+        while True:
+            try:
+                return proc.wait(timeout=0.2) == 0
+            except subprocess.TimeoutExpired:
+                if stop.is_set() or self.monotonic() >= deadline:
+                    terminate_process(proc)
+                    return False
+
+    def _write_normal_row(
+        self,
+        session: PlannedSession,
+        start: datetime,
+        end: datetime,
+        what: str,
+        tally: Counter[str],
+    ) -> None:
+        stopped = self.stop_event.is_set()
+        notes = [what, *(f"{key} {count}" for key, count in sorted(tally.items()))]
+        extra: dict[str, Any] = {"tally": dict(tally)}
+        if session.habits:
+            extra["habits"] = {
+                **asdict(session.habits),
+                "page_pool": len(session.habits.page_pool),
+            }
+        self._finalize(
+            label=NORMAL_LABEL,
+            start=start,
+            end=end,
+            argv=click_argv(f"{dvwa_base_url(self.cfg.dvwa)}/"),
+            exit_code=None,
+            status="stopped" if stopped else "completed",
+            notes="; ".join(notes + (["stopped early"] if stopped else [])),
+            log_path=None,
+            extra=extra,
+            from_ip=session.address,
+        )
+
+    def _finalize(self, **kwargs: Any) -> dict[str, Any]:
+        with self._write_lock:
+            return super()._finalize(**kwargs)
+
+    def _mark_address(self, address: str) -> None:
+        with self._write_lock:
+            used = self.state.setdefault(ADDRESS_STATE_KEY, {})
+            used[address] = round(self.clock().timestamp(), 3)
+            save_state(self.cfg.output.state_file, self.state)
+
+    def _open_namespace(self, session: PlannedSession) -> SafetyReport | None:
+        """Create the session's namespace and check it; None if it is not safe."""
+        netns, link = netns_names(session.address)
+        self._mark_address(session.address)
+        try:
+            self._remove_namespace(session.address)
+            for argv in (
+                ["ip", "netns", "add", netns],
+                [
+                    "ip",
+                    "link",
+                    "add",
+                    "link",
+                    self._lab_interface,
+                    "name",
+                    link,
+                    "type",
+                    "ipvlan",
+                    "mode",
+                    "l2",
+                ],
+                ["ip", "link", "set", link, "netns", netns],
+                [
+                    "ip",
+                    "-n",
+                    netns,
+                    "addr",
+                    "add",
+                    f"{session.address}/24",
+                    "dev",
+                    link,
+                ],
+                ["ip", "-n", netns, "link", "set", "lo", "up"],
+                ["ip", "-n", netns, "link", "set", link, "up"],
+            ):
+                self.ip_runner(argv)
+            return check_netns_safety(netns, session.address, ip_runner=self.ip_runner)
+        except SafetyError as exc:
+            self._problem(
+                f"{session.label} from {session.address}: safety check failed, "
+                f"nothing was run: {exc}"
+            )
+            return None
+
+    def _close_namespace(self, address: str) -> None:
+        try:
+            self._remove_namespace(address)
+        except SafetyError as exc:
+            self.log(f"warning: could not delete the namespace of {address}: {exc}")
+        self._mark_address(address)
+
+    def _namespaces(self) -> set[str]:
+        output = self.ip_runner(["ip", "netns", "list"])
+        return {line.split()[0] for line in output.splitlines() if line.strip()}
+
+    def _root_links(self) -> set[str]:
+        output = self.ip_runner(["ip", "-o", "link", "show"])
+        return set(re.findall(r"^\d+:\s+([^\s:@]+)", output, re.MULTILINE))
+
+    def _remove_namespace(self, address: str) -> None:
+        netns, link = netns_names(address)
+        if netns in self._namespaces():
+            self.ip_runner(["ip", "netns", "del", netns])
+        if link in self._root_links():
+            self.ip_runner(["ip", "link", "del", link])
+
+    def _remove_leftover_namespaces(self) -> None:
+        for netns in sorted(filter(NETNS_RE.fullmatch, self._namespaces())):
+            self.ip_runner(["ip", "netns", "del", netns])
+        for link in sorted(filter(LINK_RE.fullmatch, self._root_links())):
+            self.ip_runner(["ip", "link", "del", link])
 
 
 # ---------------------------------------------------------------------------
