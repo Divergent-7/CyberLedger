@@ -38,6 +38,15 @@
     "sql_injection": 5,
     "web_scan": 5
   },
+  "block": {
+    "train": { "attacks_per_label": 12, "normal_users": 16 },
+    "test": { "attacks_per_label": 8, "normal_users": 12 },
+    "address_pool": { "first": "192.168.56.115", "last": "192.168.56.254" },
+    "gap_seconds": [20, 60],
+    "port_scan_pause_seconds": 200,
+    "browse_seconds": [600, 3600],
+    "tail_seconds": 600
+  },
   "output": {
     "notes_csv": "notes.csv",
     "jsonl_log": "sessions.jsonl",

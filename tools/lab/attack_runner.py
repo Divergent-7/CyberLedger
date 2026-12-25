@@ -5,6 +5,9 @@ Runs a fixed set of attack templates against the team's own victim VM on an
 isolated VirtualBox host-only network (192.168.56.0/24) and writes an honest
 notes.csv row after every session finishes.
 
+Block mode (--block train|test) runs many sessions in parallel instead, each
+from its own lab address in its own network namespace, plus normal users.
+
 Standard library only. The target address is a constant in this file and is
 never read from CLI arguments, environment variables or the config file.
 """
@@ -18,6 +21,7 @@ import html
 import http.cookiejar
 import ipaddress
 import json
+import math
 import os
 import random
 import re
@@ -31,12 +35,14 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field, replace
+from collections import Counter
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time as dt_time, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal, Sequence
 
 TARGET_IP = "192.168.56.102"
+ATTACKER_IP = "192.168.56.101"
 SAFETY_RETRY_SECONDS = 300
 LAB_SUBNET = ipaddress.IPv4Network("192.168.56.0/24")
 LABELS = ("port_scan", "brute_force", "slow_brute_force", "sql_injection", "web_scan")
@@ -154,6 +160,42 @@ class OutputConfig:
 
 
 @dataclass(frozen=True)
+class BlockSize:
+    attacks_per_label: int
+    normal_users: int
+
+
+DEFAULT_BLOCK_SIZES = {"train": BlockSize(12, 16), "test": BlockSize(8, 12)}
+
+
+def lab_addresses(first: int, last: int) -> tuple[str, ...]:
+    """192.168.56.<first> to 192.168.56.<last>."""
+    return tuple(str(LAB_SUBNET[n]) for n in range(first, last + 1))
+
+
+@dataclass(frozen=True)
+class BlockConfig:
+    sizes: dict[str, BlockSize] = field(
+        default_factory=lambda: dict(DEFAULT_BLOCK_SIZES)
+    )
+    address_pool: tuple[str, ...] = lab_addresses(115, 254)
+    gap_seconds: tuple[float, float] = (20, 60)
+    port_scan_pause_seconds: float = 200
+    browse_seconds: tuple[int, int] = (10 * 60, 60 * 60)
+    tail_seconds: float = 10 * 60
+
+    def __post_init__(self) -> None:
+        allowed = {str(host) for host in LAB_SUBNET.hosts()} - {ATTACKER_IP, TARGET_IP}
+        for address in self.address_pool:
+            if address not in allowed:
+                raise ConfigError(
+                    f"block.address_pool address {address} is not allowed: use "
+                    f"{LAB_SUBNET} host addresses other than {ATTACKER_IP} "
+                    f"(the attacker) and {TARGET_IP} (the target)"
+                )
+
+
+@dataclass(frozen=True)
 class Config:
     schedule: ScheduleConfig
     dvwa: DvwaConfig
@@ -163,6 +205,7 @@ class Config:
     timeouts_seconds: dict[str, int]
     estimated_durations_seconds: dict[str, int]
     config_dir: Path
+    block: BlockConfig = field(default_factory=BlockConfig)
 
     @classmethod
     def defaults(cls, config_dir: Path = Path(".")) -> "Config":
@@ -225,6 +268,95 @@ def _int_value(value: Any, name: str, *, minimum: int = 0) -> int:
     return value
 
 
+def _seconds_value(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        raise ConfigError(f"{name} must be a number of seconds >= 0")
+    return value
+
+
+def _range_value(value: Any, name: str, parse: Callable[[Any, str], Any]) -> Any:
+    if not isinstance(value, list) or len(value) != 2:
+        raise ConfigError(f"{name} must be a [low, high] pair")
+    low, high = (parse(item, name) for item in value)
+    if high < low:
+        raise ConfigError(f"{name} must be [low, high] with low <= high")
+    return (low, high)
+
+
+def _pool_bound(value: Any, name: str) -> int:
+    try:
+        address = ipaddress.IPv4Address(value)
+    except (ipaddress.AddressValueError, ValueError) as exc:
+        raise ConfigError(f"{name} must be an IPv4 address in {LAB_SUBNET}") from exc
+    if address not in LAB_SUBNET:
+        raise ConfigError(f"{name} must be an IPv4 address in {LAB_SUBNET}")
+    return int(address) - int(LAB_SUBNET.network_address)
+
+
+def _parse_block(raw: dict[str, Any]) -> BlockConfig:
+    block_raw = _section(
+        raw,
+        "block",
+        {
+            *DEFAULT_BLOCK_SIZES,
+            "address_pool",
+            "gap_seconds",
+            "port_scan_pause_seconds",
+            "browse_seconds",
+            "tail_seconds",
+        },
+    )
+    defaults = BlockConfig()
+    sizes: dict[str, BlockSize] = {}
+    for name, default in DEFAULT_BLOCK_SIZES.items():
+        size_raw = _check_keys(
+            block_raw.get(name), {"attacks_per_label", "normal_users"}, f"block.{name}"
+        )
+        sizes[name] = BlockSize(
+            attacks_per_label=_int_value(
+                size_raw.get("attacks_per_label", default.attacks_per_label),
+                f"block.{name}.attacks_per_label",
+                minimum=1,
+            ),
+            normal_users=_int_value(
+                size_raw.get("normal_users", default.normal_users),
+                f"block.{name}.normal_users",
+            ),
+        )
+    pool_raw = _check_keys(
+        block_raw.get("address_pool"), {"first", "last"}, "block.address_pool"
+    )
+    first = _pool_bound(
+        pool_raw.get("first", defaults.address_pool[0]), "block.address_pool.first"
+    )
+    last = _pool_bound(
+        pool_raw.get("last", defaults.address_pool[-1]), "block.address_pool.last"
+    )
+    if last < first:
+        raise ConfigError("block.address_pool.last must not come before first")
+    return BlockConfig(
+        sizes=sizes,
+        address_pool=lab_addresses(first, last),
+        gap_seconds=_range_value(
+            block_raw.get("gap_seconds", list(defaults.gap_seconds)),
+            "block.gap_seconds",
+            _seconds_value,
+        ),
+        port_scan_pause_seconds=_seconds_value(
+            block_raw.get("port_scan_pause_seconds", defaults.port_scan_pause_seconds),
+            "block.port_scan_pause_seconds",
+        ),
+        browse_seconds=_range_value(
+            block_raw.get("browse_seconds", list(defaults.browse_seconds)),
+            "block.browse_seconds",
+            lambda value, name: _int_value(value, name, minimum=1),
+        ),
+        tail_seconds=_seconds_value(
+            block_raw.get("tail_seconds", defaults.tail_seconds), "block.tail_seconds"
+        ),
+    )
+
+
 def _int_list(value: Any, name: str) -> tuple[int, ...]:
     if not isinstance(value, list) or not value:
         raise ConfigError(f"{name} must be a non-empty list of integers")
@@ -284,6 +416,7 @@ def load_config(path: Path | str) -> Config:
             "timeouts_minutes",
             "estimated_durations_minutes",
             "output",
+            "block",
         },
         "config",
     )
@@ -501,6 +634,7 @@ def load_config(path: Path | str) -> Config:
         timeouts_seconds=timeouts_seconds,
         estimated_durations_seconds=estimated_seconds,
         config_dir=config_dir,
+        block=_parse_block(raw),
     )
 
 
@@ -1262,6 +1396,8 @@ def load_state(path: Path | str) -> dict[str, Any]:
         raise StateError(f"unsupported state file version in {path}")
     if not isinstance(state.get("days"), dict):
         raise StateError(f"invalid days map in state file {path}")
+    if not isinstance(state.get(ADDRESS_STATE_KEY, {}), dict):
+        raise StateError(f"invalid {ADDRESS_STATE_KEY} map in state file {path}")
     return state
 
 
@@ -1804,6 +1940,194 @@ class LabRunner:
                 break
             self._run_session(nxt.label, report, nxt.pace)
         return 130 if self.stop_event.is_set() else 0
+
+
+# ---------------------------------------------------------------------------
+# Block mode: many sessions at once, each from its own lab address
+# ---------------------------------------------------------------------------
+
+NORMAL_LABEL = "normal"
+LAB_USER = "testuser"
+Block = Literal["train", "test"]
+BLOCKS: tuple[Block, ...] = ("train", "test")
+LANE_WIDTHS = {
+    "port_scan": 1,
+    "brute_force": 1,
+    "slow_brute_force": 4,
+    "sql_injection": 1,
+    "web_scan": 1,
+}
+# sshd's MaxStartups 10 is shared by the slow_brute_force lanes, brute_force and
+# the normal users' admin logins.
+BLOCK_BRUTE_FORCE_MAX_THREADS = 4
+ADDRESS_STATE_KEY = "address_last_end_epoch"
+ADDRESS_REUSE_SECONDS = 24 * 60 * 60
+FAST_SHARE = 0.4
+SSH_ADMIN_SHARE = 0.4
+TRIES_HTTPS_SHARE = 0.3
+STAYS_ALL_BLOCK_SHARE = 0.3
+THINK_SECONDS = (1.0, 60.0)
+PAGE_POOL_SIZES = (4, 200)
+MAX_MISS_RATE = 0.22
+MAX_TYPO_RATE = 0.6
+STAY_SECONDS = (5 * 60.0, 60 * 60.0)
+VISIT_SECONDS = (60.0, 20 * 60.0)
+BREAK_SECONDS = (30.0, 12 * 60.0)
+AWAY_SECONDS = (20 * 60.0, 90 * 60.0)
+HTTPS_VISIT_SHARE = 0.3
+ADMIN_VISIT_SHARE = 0.6
+WRONG_PASSWORD_GAP_SECONDS = (3.0, 12.0)
+WRONG_NAMES = ("testuser", "ubuntu", "admin")
+DVWA_PAGES = (
+    "/",
+    "/login.php",
+    "/index.php",
+    "/about.php",
+    "/instructions.php",
+    "/security.php",
+    "/vulnerabilities/brute/",
+    "/vulnerabilities/exec/",
+    "/vulnerabilities/csrf/",
+    "/vulnerabilities/upload/",
+    "/vulnerabilities/captcha/",
+    "/vulnerabilities/sqli/",
+    "/vulnerabilities/sqli_blind/",
+    "/vulnerabilities/weak_id/",
+    "/vulnerabilities/xss_d/",
+    "/vulnerabilities/xss_r/",
+    "/vulnerabilities/xss_s/",
+    "/vulnerabilities/csp/",
+    "/vulnerabilities/javascript/",
+)
+OLD_LINKS = ("/blog/", "/old/index.html", "/news.php", "/contact.php")
+VISITOR_NAMES = (
+    "sara", "omar", "lina", "youssef", "mona", "karim", "nour", "hassan",
+    "ali", "fatma", "ahmed", "salma", "mostafa", "hana", "tarek", "yara",
+    "khaled", "dina", "amr", "laila", "ziad", "rana", "adam", "maya",
+)
+NETNS_RE = re.compile(r"cl-\d{1,3}")
+LINK_RE = re.compile(r"clv\d{1,3}")
+
+
+@dataclass(frozen=True)
+class UserHabits:
+    """How one person browses, drawn once per person."""
+
+    think_seconds: float
+    page_pool: tuple[str, ...]
+    miss_rate: float
+    ssh_admin: bool
+    typo_rate: float
+    wrong_names: int
+    tries_https: bool
+    stay_seconds: float | None
+
+
+@dataclass(frozen=True)
+class PlannedSession:
+    label: str  # an attack label, or "normal" for a normal user
+    pace: Pace  # "slow" for normal users (unused)
+    address: str
+    browse_seconds: int  # attacks: browse this long before attacking (0 = none)
+    habits: UserHabits | None  # normal users and browsing attackers
+
+
+def page_universe(base_path: str) -> tuple[str, ...]:
+    """200 distinct DVWA paths: the pages plus SQLi and XSS form results."""
+    ids = range(1, PAGE_POOL_SIZES[1] - len(DVWA_PAGES) - len(VISITOR_NAMES) + 1)
+    forms = [f"/vulnerabilities/sqli/?id={n}&Submit=Submit" for n in ids]
+    forms += [f"/vulnerabilities/xss_r/?name={name}" for name in VISITOR_NAMES]
+    return tuple(base_path + page for page in (*DVWA_PAGES, *forms))
+
+
+def _log_uniform(rng: random.Random, low: float, high: float) -> float:
+    return math.exp(rng.uniform(math.log(low), math.log(high)))
+
+
+def draw_habits(
+    rng: random.Random,
+    pages: Sequence[str],
+    *,
+    ssh_admin: bool = False,
+    tries_https: bool = False,
+    stays_all_block: bool = True,
+) -> UserHabits:
+    return UserHabits(
+        think_seconds=_log_uniform(rng, *THINK_SECONDS),
+        page_pool=tuple(rng.sample(pages, round(_log_uniform(rng, *PAGE_POOL_SIZES)))),
+        miss_rate=rng.uniform(0, MAX_MISS_RATE),
+        ssh_admin=ssh_admin,
+        typo_rate=rng.uniform(0, MAX_TYPO_RATE),
+        wrong_names=rng.randint(1, len(WRONG_NAMES)),
+        tries_https=tries_https,
+        stay_seconds=None if stays_all_block else rng.uniform(*STAY_SECONDS),
+    )
+
+
+def available_addresses(
+    pool: Sequence[str], last_end: dict[str, float], now_epoch: float
+) -> list[str]:
+    """Never-used pool addresses first, then those idle for 24 h, longest idle first."""
+    rested = [
+        address
+        for address in pool
+        if address in last_end
+        and now_epoch - last_end[address] >= ADDRESS_REUSE_SECONDS
+    ]
+    return [address for address in pool if address not in last_end] + sorted(
+        rested, key=last_end.__getitem__
+    )
+
+
+def plan_block(
+    block: Block, cfg: Config, rng: random.Random, free_addresses: Sequence[str]
+) -> list[PlannedSession]:
+    """Every session of a block on its own address. All random draws happen here."""
+    size = cfg.block.sizes[block]
+    needed = size.attacks_per_label * len(LABELS) + size.normal_users
+    if len(free_addresses) < needed:
+        raise ConfigError(
+            f"block {block} needs {needed} addresses but only {len(free_addresses)} "
+            f"in block.address_pool are free: {needed - len(free_addresses)} missing. "
+            "Widen block.address_pool or wait until addresses used in the last "
+            "24 hours are free again"
+        )
+    addresses = list(free_addresses[:needed])
+    rng.shuffle(addresses)
+    pages = page_universe(cfg.dvwa.base_path)
+    sessions: list[PlannedSession] = []
+    for label in LABELS:
+        count = size.attacks_per_label
+        fast = round(count * FAST_SHARE) if label in PACED_LABELS else 0
+        paces: list[Pace] = ["fast"] * fast + ["slow"] * (count - fast)
+        rng.shuffle(paces)
+        for index, pace in enumerate(paces):
+            browse = rng.randint(*cfg.block.browse_seconds) if index % 2 else 0
+            sessions.append(
+                PlannedSession(
+                    label=label,
+                    pace=pace,
+                    address=addresses.pop(),
+                    browse_seconds=browse,
+                    habits=draw_habits(rng, pages) if browse else None,
+                )
+            )
+    users = range(size.normal_users)
+    admins = set(rng.sample(users, round(len(users) * SSH_ADMIN_SHARE)))
+    https = set(rng.sample(users, round(len(users) * TRIES_HTTPS_SHARE)))
+    stayers = set(rng.sample(users, round(len(users) * STAYS_ALL_BLOCK_SHARE)))
+    for user in users:
+        habits = draw_habits(
+            rng,
+            pages,
+            ssh_admin=user in admins,
+            tries_https=user in https,
+            stays_all_block=user in stayers,
+        )
+        sessions.append(
+            PlannedSession(NORMAL_LABEL, "slow", addresses.pop(), 0, habits)
+        )
+    return sessions
 
 
 # ---------------------------------------------------------------------------
