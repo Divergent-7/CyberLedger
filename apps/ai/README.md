@@ -2,7 +2,7 @@
 
 Private Python FastAPI microservice called by `@cyberledger/api`'s BullMQ worker (`POST /ai/v1/analyze`) to explain what the detection rules found and map it to MITRE ATT&CK v15.
 
-**This service does not score.** The rules live only in TypeScript (`apps/api/src/correlation/fallback-scorer.ts`). The API sends their result as `rules` (`risk_score`, `severity`, `title`, `signals`, `findings`, `mitre_techniques`), and a request without it gets a `422`. The response holds text only, so the risk score is the same when this service is down.
+**The rules are not here.** They live only in TypeScript (`apps/api/src/correlation/fallback-scorer.ts`). The API sends their result as `rules` (`risk_score`, `severity`, `title`, `signals`, `findings`, `mitre_techniques`), and a request without it gets a `422`. This service returns the explanation and, when it has a model, the anomaly model's score. The rule score is the same when it is down.
 
 ## Two-Stage Pipeline
 
@@ -26,6 +26,11 @@ Private Python FastAPI microservice called by `@cyberledger/api`'s BullMQ worker
 | `AI_LLM_MODEL`        | No          | `gpt-4o-mini`   | Model identifier for Stage-2 synthesis                                           |
 | `AI_LLM_TIMEOUT_S`    | No          | `3.0`           | Hard timeout (seconds) for upstream LLM calls                                    |
 
+Two more settings control the anomaly model:
+
+- `AI_ANOMALY_MODEL_DIR`: the folder with the model files (default: `model/`).
+- `AI_ALLOW_DUMMY_MODEL`: `true` loads a model marked `"dummy": true`. For local work only (default: `false`).
+
 ## Local Run & Tests
 
 ```bash
@@ -36,10 +41,13 @@ uv run uvicorn cyberledger_ai.app:app --host 0.0.0.0 --port 8000
 
 ## Anomaly model files
 
-`model/` holds the anomaly model in the format agreed in #50: `model.joblib`, `features.json` (the 13 input names, in order) and `metadata.json`. The current files are a **dummy** trained on made-up rows (`"dummy": true`), so loading and scoring can be built (#53) before the lab recording exists. Retrain it with:
+`model/` holds the anomaly model in the format agreed in #50: `model.joblib`, `features.json` (the 13 input names, in order) and `metadata.json`. The current files are a **dummy** trained on made-up rows (`"dummy": true`), so everything around the model can be built and tested before the lab recording exists. Retrain it with:
 
 ```bash
-uv run --no-project --with scikit-learn==1.9.1 --with numpy==2.4.6 python apps/ai/model/train_dummy.py
+uv --directory apps/ai run python -m model.train_dummy
 ```
 
-Nothing in the service loads these files yet. The real model replaces all three with no code changes.
+- **Request:** the API sends `features`, the row from `buildFeatureRow` that `lab export` also trains on. Inputs are matched by name.
+- **Response:** `model` is `{score, threshold, threshold_high}`, or `null` when there is no score. The API turns it into points (`apps/api/src/correlation/model-score.ts`).
+- **No usable model:** a missing or broken file, a dummy, or another scikit-learn version than the installed one. The service logs why and keeps explaining. `/health` shows `anomaly_model_loaded`.
+- **A new model** replaces all three files with no code changes. If it was trained with another scikit-learn version, change the pin in `pyproject.toml` too.

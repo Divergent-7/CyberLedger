@@ -43,6 +43,13 @@
       "when": 1797529314445,
       "tag": "0005_normalized_logs_ingested_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798231542872,
+      "tag": "0006_incidents_model_score",
+      "breakpoints": true
     }
   ]
 }

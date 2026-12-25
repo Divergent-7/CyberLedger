@@ -3,8 +3,7 @@
 It lets the backend load and score a model (#53) before the lab recording exists.
 The real model replaces these three files with no code changes.
 
-    uv run --no-project --with scikit-learn==1.9.1 --with numpy==2.4.6 \
-      python apps/ai/model/train_dummy.py
+    uv --directory apps/ai run python -m model.train_dummy
 """
 
 from __future__ import annotations
@@ -18,9 +17,12 @@ import numpy as np
 import sklearn
 from sklearn.ensemble import IsolationForest
 
+from cyberledger_ai.anomaly_model import load_anomaly_model
+
 HERE = Path(__file__).resolve().parent
 FEATURES = json.loads((HERE / "features.json").read_text())
 THRESHOLD = 0.95
+THRESHOLD_HIGH = 0.99
 SEED = 7
 
 
@@ -51,11 +53,6 @@ def normal_rows(rng: np.random.Generator, count: int) -> np.ndarray:
     return np.column_stack([columns[name] for name in FEATURES]).astype(float)
 
 
-def score(model: IsolationForest, quantiles: list[float], rows: np.ndarray) -> np.ndarray:
-    """#50's normal_quantiles score: the share of normal rows that are less unusual."""
-    return np.interp(-model.score_samples(rows), quantiles, np.linspace(0, 1, 101))
-
-
 def main() -> None:
     rng = np.random.default_rng(SEED)
     model = IsolationForest(random_state=SEED)
@@ -68,6 +65,7 @@ def main() -> None:
         "dummy": True,
         "trained_on": "made-up normal rows from train_dummy.py, not lab data",
         "threshold": THRESHOLD,
+        "threshold_high": THRESHOLD_HIGH,
         "sklearn_version": sklearn.__version__,
         "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "score_method": "normal_quantiles",
@@ -79,10 +77,12 @@ def main() -> None:
         "total_events": 40, "minutes_active": 2, "events_per_min": 20, "auth_failures": 40,
         "distinct_layers": 1, "distinct_ports": 1, "distinct_usernames": 3,
     }
-    normal = normal_rows(np.random.default_rng(SEED + 1), 1)
-    attack = np.array([[brute_force[name] for name in FEATURES]])
-    normal_score = score(model, list(quantiles), normal)[0]
-    attack_score = score(model, list(quantiles), attack)[0]
+    normal = dict(zip(FEATURES, normal_rows(np.random.default_rng(SEED + 1), 1)[0]))
+    saved = load_anomaly_model(HERE, allow_dummy=True)
+    if saved is None:
+        raise SystemExit("the saved model doesn't load")
+    normal_score = saved.score(normal).score
+    attack_score = saved.score(brute_force).score
     print(f"normal row scores {normal_score:.2f}, brute-force row scores {attack_score:.2f}")
     if not normal_score < THRESHOLD <= attack_score:
         raise SystemExit(f"the threshold {THRESHOLD} doesn't separate the two rows")

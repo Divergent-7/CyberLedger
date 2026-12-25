@@ -92,7 +92,17 @@ class AnalyzeRequest(BaseModel):
     attacker_ip: str = Field(min_length=1, max_length=64)
     profile: IpProfileSnapshot
     rules: RuleAssessment
+    # From the API's `buildFeatureRow`, the same code `lab export` trains on.
+    features: dict[str, float] | None = None
     events: list[AnalyzeEvent] = Field(default_factory=list, max_length=200)
+
+
+class ModelResult(BaseModel):
+    """The anomaly model's score and the two cut-offs the API's score formula needs."""
+
+    score: float = Field(ge=0, le=1)
+    threshold: float = Field(ge=0, le=1)
+    threshold_high: float = Field(ge=0, le=1)
 
 
 class AnalyzeResponse(BaseModel):
@@ -102,6 +112,7 @@ class AnalyzeResponse(BaseModel):
     ai_storyline: str | None = Field(default=None, max_length=8_000)
     remediation_steps: list[str] = Field(default_factory=list, max_length=20)
     analysis_source: AnalysisSource
+    model: ModelResult | None = None
 
 
 class HealthResponse(BaseModel):
@@ -110,3 +121,4 @@ class HealthResponse(BaseModel):
     version: str
     stage2_threshold: int
     llm_enabled: bool
+    anomaly_model_loaded: bool

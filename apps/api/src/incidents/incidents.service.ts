@@ -5,6 +5,7 @@ import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { severityFromRiskScore, type ThreatAssessment } from "../correlation/fallback-scorer.js";
 import { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { IpProfile } from "../correlation/ip-profile.types.js";
+import { type CombinedAssessment, incidentFlaggedBy } from "../correlation/model-score.js";
 import { DatabaseService, type DrizzleDbClient } from "../database/database.service.js";
 import {
   type IncidentRow,
@@ -34,7 +35,7 @@ export interface CorrelateIncidentInput {
   readonly organizationId: string;
   readonly attackerIp: string;
   readonly profile: IpProfile;
-  readonly assessment: ThreatAssessment;
+  readonly assessment: CombinedAssessment;
   readonly logIds: readonly string[];
   readonly batchEventCount: number;
 }
@@ -65,10 +66,14 @@ function higherSeverity(a: IncidentSeverity, b: IncidentSeverity): IncidentSever
   return SEVERITY_RANK[a] >= SEVERITY_RANK[b] ? a : b;
 }
 
+function higherScore(a: number | null, b: number | null): number | null {
+  return a === null || b === null ? (a ?? b) : Math.max(a, b);
+}
+
 /**
  * Decides whether a new assessment's title/storyline/remediation replaces the incident's
  * current narrative. `analysis_source` follows the narrative, so it always names who
- * wrote what the analyst sees. It says nothing about the score, which the rules own.
+ * wrote what the analyst sees. `flagged_by` names what scored the incident.
  *
  * An LLM-written narrative (`ai_stage2`) is only displaced by another LLM narrative or by a
  * template narrative that reports a strictly higher risk score.
@@ -86,6 +91,11 @@ export function shouldReplaceIncidentNarrative(
   return (
     assessment.analysisSource !== "heuristic_fallback" || assessment.riskScore >= existing.riskScore
   );
+}
+
+/** Before #53 the rules were the whole risk score. */
+export function incidentRuleScore(incident: Pick<IncidentRow, "ruleScore" | "riskScore">): number {
+  return incident.ruleScore ?? incident.riskScore;
 }
 
 function parseIsoOrNow(raw: string): Date {
@@ -135,6 +145,11 @@ export class IncidentsService {
           higherSeverity(existing.severity, input.assessment.severity),
           severityFromRiskScore(mergedRiskScore),
         );
+        const mergedRuleScore = Math.max(incidentRuleScore(existing), input.assessment.ruleScore);
+        const modelFlagged =
+          input.assessment.modelFlagged ||
+          existing.flaggedBy === "model" ||
+          existing.flaggedBy === "both";
         const shouldReplaceNarrative = shouldReplaceIncidentNarrative(existing, input.assessment);
 
         const [updated] = await tx
@@ -160,6 +175,9 @@ export class IncidentsService {
             analysisSource: shouldReplaceNarrative
               ? input.assessment.analysisSource
               : existing.analysisSource,
+            ruleScore: mergedRuleScore,
+            modelScore: higherScore(existing.modelScore, input.assessment.modelScore),
+            flaggedBy: incidentFlaggedBy(mergedRuleScore, modelFlagged),
             timelineDigest:
               input.profile.timeline.length > 0 ? input.profile.timeline : existing.timelineDigest,
             eventCount: sql`${incidents.eventCount} + ${input.batchEventCount}`,
@@ -197,6 +215,9 @@ export class IncidentsService {
           aiStoryline: input.assessment.aiStoryline,
           remediationSteps: input.assessment.remediationSteps,
           analysisSource: input.assessment.analysisSource,
+          ruleScore: input.assessment.ruleScore,
+          modelScore: input.assessment.modelScore,
+          flaggedBy: incidentFlaggedBy(input.assessment.ruleScore, input.assessment.modelFlagged),
           timelineDigest: input.profile.timeline,
           eventCount: input.batchEventCount,
           firstSeenAt,

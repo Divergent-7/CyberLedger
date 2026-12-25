@@ -6,7 +6,7 @@ import { groupEventsByIp } from "../correlation/ip-profile-window.js";
 import { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { NewNormalizedLogRow } from "../database/schema.js";
 import { HostsService } from "../hosts/hosts.service.js";
-import { IncidentsService } from "../incidents/incidents.service.js";
+import { incidentRuleScore, IncidentsService } from "../incidents/incidents.service.js";
 import { LogsService } from "../logs/logs.service.js";
 import { RealtimeBusService } from "../realtime/realtime-bus.service.js";
 import { SettingsService } from "../settings/settings.service.js";
@@ -139,7 +139,8 @@ export class IngestProcessorService {
 
           if (
             settings.autoBlockEnabled &&
-            incident.riskScore >= settings.autoBlockThreshold &&
+            // Never the risk score: it may hold model points, and only the rules may block.
+            incidentRuleScore(incident) >= settings.autoBlockThreshold &&
             incident.status === "open"
           ) {
             const autoResult = await this.mitigations.triggerAutoBlock({

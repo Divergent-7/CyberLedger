@@ -3,13 +3,23 @@ import { Injectable, Logger } from "@nestjs/common";
 import { z } from "zod";
 
 import type { NormalizedEventFields } from "../ingest/normalizer/parsers.js";
-import { scoreProfileHeuristic, type ThreatAssessment } from "./fallback-scorer.js";
+import { scoreProfileHeuristic } from "./fallback-scorer.js";
 import type { IpProfile } from "./ip-profile.types.js";
+import { type CombinedAssessment, combineScores } from "./model-score.js";
+import { buildFeatureRow } from "./profile-features.js";
 
 const DEFAULT_AI_TIMEOUT_MS = 5_000;
 const MAX_EVENTS_FOR_AI = 50;
 
-/** The explanation only. A score or severity in the response is ignored: the rules own both. */
+const ModelResultSchema = z
+  .object({
+    score: z.number().min(0).max(1),
+    threshold: z.number().min(0).max(1),
+    threshold_high: z.number().min(0).max(1),
+  })
+  .transform(({ threshold_high, ...rest }) => ({ ...rest, thresholdHigh: threshold_high }));
+
+/** The explanation and the model's score. A risk score or severity in the response is ignored. */
 const AiAnalyzeResponseSchema = z.object({
   title: z.string().trim().min(1).max(240),
   mitre_tactics: z.array(z.string().trim().min(1).max(64)).max(20).default([]),
@@ -17,6 +27,7 @@ const AiAnalyzeResponseSchema = z.object({
   ai_storyline: z.string().trim().max(8_000).nullable().optional(),
   remediation_steps: z.array(z.string().trim().min(1).max(500)).max(20).default([]),
   analysis_source: IncidentAnalysisSourceSchema.default("ai_stage1"),
+  model: ModelResultSchema.nullish(),
 });
 
 export function validateAiServiceUrl(rawUrl: string): string {
@@ -67,18 +78,19 @@ export class AiTriageService {
   }
 
   /**
-   * Scores with the TypeScript rules, then asks `apps/ai` to explain the result. The score and
-   * severity never depend on the AI service, so an outage only costs the written explanation.
+   * Scores with the TypeScript rules, then asks `apps/ai` to explain the result and to score the
+   * same profile with the anomaly model. An outage costs the explanation and the model's points,
+   * never the rule score.
    */
   async analyzeIp(
     organizationId: string,
     attackerIp: string,
     profile: IpProfile,
     batchEvents: readonly NormalizedEventFields[],
-  ): Promise<ThreatAssessment> {
+  ): Promise<CombinedAssessment> {
     const rules = scoreProfileHeuristic(profile, batchEvents);
     if (!this.baseUrl) {
-      return rules;
+      return combineScores(rules);
     }
 
     const headers: Record<string, string> = {
@@ -100,6 +112,7 @@ export class AiTriageService {
         findings: rules.findings,
         mitre_techniques: rules.mitreTechniques,
       },
+      features: buildFeatureRow(profile),
       events: batchEvents.slice(-MAX_EVENTS_FOR_AI).map((event) => ({
         timestamp: event.timestamp.toISOString(),
         source_layer: event.sourceLayer,
@@ -128,7 +141,7 @@ export class AiTriageService {
         this.logger.warn(
           `AI service returned HTTP ${response.status} for ${attackerIp}; using the rule-based explanation`,
         );
-        return rules;
+        return combineScores(rules);
       }
 
       const json: unknown = await response.json();
@@ -137,12 +150,11 @@ export class AiTriageService {
         this.logger.warn(
           `AI service returned invalid response payload for ${attackerIp}; using the rule-based explanation`,
         );
-        return rules;
+        return combineScores(rules);
       }
 
       return {
-        riskScore: rules.riskScore,
-        severity: rules.severity,
+        ...combineScores(rules, parsed.data.model),
         title: parsed.data.title,
         mitreTactics: parsed.data.mitre_tactics,
         mitreTechniques: parsed.data.mitre_techniques,
@@ -154,7 +166,7 @@ export class AiTriageService {
       this.logger.warn(
         `AI triage request failed for ${attackerIp}, using the rule-based explanation: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return rules;
+      return combineScores(rules);
     }
   }
 }

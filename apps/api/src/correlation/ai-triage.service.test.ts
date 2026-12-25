@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { AiTriageService, validateAiServiceUrl } from "./ai-triage.service.js";
 import { INCIDENT_CREATION_THRESHOLD, scoreProfileHeuristic } from "./fallback-scorer.js";
 import type { IpProfile } from "./ip-profile.types.js";
+import { buildFeatureRow } from "./profile-features.js";
 
 const ORG_ID = "22222222-2222-4222-8222-222222222222";
 
@@ -100,7 +101,7 @@ describe.serial("AiTriageService", () => {
     expect(() => validateAiServiceUrl("not-a-url")).toThrow("Invalid AI_SERVICE_URL");
   });
 
-  it("sends the rule score to /ai/v1/analyze and keeps it whatever the AI service answers", async () => {
+  it("sends the rule score and features to /ai/v1/analyze and adds only the model's points", async () => {
     const prevUrl = process.env.AI_SERVICE_URL;
     const prevToken = process.env.AI_INTERNAL_TOKEN;
     const prevFetch = globalThis.fetch;
@@ -131,6 +132,7 @@ describe.serial("AiTriageService", () => {
             ai_storyline: "Stage-2 LLM storyline from FastAPI.",
             remediation_steps: ["Block IP immediately"],
             analysis_source: "ai_stage2",
+            model: { score: 0.97, threshold: 0.95, threshold_high: 0.99 },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         ),
@@ -158,9 +160,13 @@ describe.serial("AiTriageService", () => {
         findings: ["attempted remote command injection"],
         mitre_techniques: ["T1190"],
       });
+      expect(capturedBody.features).toEqual(buildFeatureRow(profile));
       expect(assessment).toEqual({
-        riskScore: 42,
+        riskScore: 57,
         severity: "medium",
+        ruleScore: 42,
+        modelScore: 0.97,
+        modelFlagged: true,
         title: "Coordinated SSH brute force and .env probing",
         mitreTactics: ["TA0006", "TA0001"],
         mitreTechniques: ["T1110", "T1190"],
@@ -235,9 +241,11 @@ describe.serial("AiTriageService", () => {
       globalThis.fetch = (() =>
         Promise.resolve(
           new Response(
+            // Also what a service without a usable model answers.
             JSON.stringify({
               title: "RAG-only narrative",
               analysis_source: "ai_stage2_rag",
+              model: null,
             }),
             { status: 200 },
           ),
@@ -245,6 +253,7 @@ describe.serial("AiTriageService", () => {
       const fromRagOnly = await service.analyzeIp(ORG_ID, "203.0.113.45", attackProfile, []);
       expect(fromRagOnly.analysisSource).toBe("ai_stage2_rag");
       expect(fromRagOnly.riskScore).toBe(riskScore);
+      expect(fromRagOnly.modelScore).toBeNull();
     } finally {
       globalThis.fetch = prevFetch;
       if (prevUrl === undefined) {

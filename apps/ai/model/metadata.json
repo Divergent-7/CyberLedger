@@ -3,8 +3,9 @@
   "dummy": true,
   "trained_on": "made-up normal rows from train_dummy.py, not lab data",
   "threshold": 0.95,
+  "threshold_high": 0.99,
   "sklearn_version": "1.9.1",
-  "trained_at": "2026-12-25T20:13:53+00:00",
+  "trained_at": "2026-12-25T20:43:47+00:00",
   "score_method": "normal_quantiles",
   "normal_quantiles": [
     0.396968, 0.405262, 0.408771, 0.410605, 0.412179, 0.414997, 0.417259, 0.418243, 0.420464,

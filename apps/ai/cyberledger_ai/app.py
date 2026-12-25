@@ -8,6 +8,7 @@ import secrets
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 
 from . import __version__
+from .anomaly_model import load_anomaly_model
 from .config import AiServiceConfig
 from .explainer import explain_rules
 from .mitre_kb import MitreRagRetriever
@@ -20,6 +21,9 @@ logger = logging.getLogger(__name__)
 def create_app(config: AiServiceConfig | None = None) -> FastAPI:
     resolved_config = config or AiServiceConfig.from_env()
     retriever = MitreRagRetriever()
+    anomaly_model = load_anomaly_model(
+        resolved_config.anomaly_model_dir, allow_dummy=resolved_config.allow_dummy_model
+    )
 
     if not resolved_config.internal_token:
         logger.warning(
@@ -57,6 +61,7 @@ def create_app(config: AiServiceConfig | None = None) -> FastAPI:
             version=__version__,
             stage2_threshold=resolved_config.stage2_threshold,
             llm_enabled=resolved_config.llm_enabled,
+            anomaly_model_loaded=anomaly_model is not None,
         )
 
     @application.post(
@@ -65,6 +70,12 @@ def create_app(config: AiServiceConfig | None = None) -> FastAPI:
         dependencies=[Depends(verify_internal_token)],
     )
     async def analyze(payload: AnalyzeRequest) -> AnalyzeResponse:
+        response = await explain(payload)
+        if anomaly_model is not None and payload.features is not None:
+            response.model = anomaly_model.score(payload.features)
+        return response
+
+    async def explain(payload: AnalyzeRequest) -> AnalyzeResponse:
         explanation = explain_rules(payload, retriever)
 
         if payload.rules.risk_score >= resolved_config.stage2_threshold:

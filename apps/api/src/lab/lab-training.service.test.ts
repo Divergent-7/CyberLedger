@@ -17,10 +17,11 @@ import { NeonAuthGuard } from "../auth/neon-auth.guard.js";
 import { deriveNeonIssuers, NeonJwksVerifier } from "../auth/neon-jwks.verifier.js";
 import type { OrgMembershipService } from "../auth/org-membership.service.js";
 import { AiTriageService } from "../correlation/ai-triage.service.js";
-import { scoreProfileHeuristic, type ThreatAssessment } from "../correlation/fallback-scorer.js";
+import { scoreProfileHeuristic } from "../correlation/fallback-scorer.js";
 import { groupEventsByIp, IpProfileReplayStore } from "../correlation/ip-profile-window.js";
 import type { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { IpProfile } from "../correlation/ip-profile.types.js";
+import type { CombinedAssessment } from "../correlation/model-score.js";
 import { buildFeatureRow, FEATURE_NAMES } from "../correlation/profile-features.js";
 import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import type { HostsService } from "../hosts/hosts.service.js";
@@ -501,7 +502,12 @@ describe.serial("live triage and lab export", () => {
         ai === "is down"
           ? Promise.reject(new Error("connection refused"))
           : Promise.resolve(
-              Response.json({ risk_score: 1, severity: "low", title: "Explained" }),
+              Response.json({
+                risk_score: 1,
+                severity: "low",
+                title: "Explained",
+                model: { score: 1, threshold: 0.95, threshold_high: 0.99 },
+              }),
             )) as unknown as typeof fetch;
 
       const live: { ip: string; ts: string; ruleScore: number }[] = [];
@@ -512,9 +518,9 @@ describe.serial("live triage and lab export", () => {
       class RecordingTriage extends AiTriageService {
         override async analyzeIp(
           ...args: [string, string, IpProfile, readonly NormalizedEventFields[]]
-        ): Promise<ThreatAssessment> {
+        ): Promise<CombinedAssessment> {
           const assessment = await super.analyzeIp(...args);
-          live.push({ ip: args[1], ts: key(nowMs), ruleScore: assessment.riskScore });
+          live.push({ ip: args[1], ts: key(nowMs), ruleScore: assessment.ruleScore });
           return assessment;
         }
       }
