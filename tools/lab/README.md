@@ -165,6 +165,92 @@ the 3-day recording.
 If the safety guard fails, nothing is run and the exit code is non-zero; fix
 the host-only network or start the victim VM and try again.
 
+## Block mode
+
+Block mode records a whole training or test set in one sitting: about 100
+labelled sessions in about 4 hours, instead of 10 sessions a day. Run it on the
+Kali VM. Don't run `normal-traffic.sh` during a block. That script belongs to
+the daily mode, and block mode plays its own normal users.
+
+In a block:
+
+- Every session sends from its own address in `block.address_pool` (default
+  `192.168.56.115` to `192.168.56.254`). Each address lives in its own network
+  namespace, `cl-N`, on an ipvlan link of the lab card. The namespace has no
+  default route, so it reaches only `192.168.56.0/24`.
+- Before a session runs, the three safety checks run inside its namespace and
+  must report its planned address. If a check fails, the session runs nothing
+  and writes no row.
+- Attacks run in parallel lanes. At most 1 `port_scan`, 4 `slow_brute_force`,
+  1 `brute_force`, 1 `sql_injection` and 1 `web_scan` run at the same time.
+  After a scan, its lane waits 200 seconds more, because ufw's log limit is
+  shared by every address. `brute_force` uses at most 4 hydra threads.
+- Paced attacks run fast 40% of the time. Every second attack of a label first
+  browses DVWA for 10 to 60 minutes. That browsing gets its own `normal` row,
+  which ends when the attack starts.
+- Normal users browse DVWA until 10 minutes after the last attack ends. Each
+  user has an address and habits of their own: think time, page count, old
+  links that 404, and HTTPS tries. 40% of them also log in over SSH as
+  `testuser`, sometimes after a few mistyped passwords.
+
+| Block   | Attacks per label | Normal users | Addresses |
+| ------- | ----------------- | ------------ | --------- |
+| `train` | 12                | 16           | 76        |
+| `test`  | 8                 | 12           | 52        |
+
+A block uses never-used addresses first. It uses an address again only 24
+hours after that address's last session, because `lab export` labels an
+attack's address until an hour after the attack ends. Separate addresses also
+keep the train and test sets apart. `state.json` stores each address's last
+use under `address_last_end_epoch`. If the pool has too few free addresses, the
+block stops before it runs anything and says how many are missing. The `block`
+section of `config.example.json` holds the sizes, the pool and the timings.
+
+Prepare Kali once:
+
+```bash
+sudo apt install -y sshpass
+```
+
+Then set `ssh.valid_password` in `config.json`. The normal users log in as
+`testuser` with it.
+
+Record the two blocks:
+
+1. Print the plan. It lists the label, pace, address, browse time and command
+   of every session, plus the habits of every normal user, and runs nothing:
+
+   ```bash
+   python3 attack_runner.py --config config.json --block train --dry-run
+   ```
+
+2. Run the train block as root, because namespaces and `nmap -sS` need root:
+
+   ```bash
+   sudo python3 attack_runner.py --config config.json --block train
+   ```
+
+3. Export it with `cyberledger-cli lab export --notes notes.csv` (see
+   `apps/cli/README.md`), and check that every session in `notes.csv` has rows.
+4. Run `--block test` the same way, then export it.
+
+Each `slow_brute_force` session takes about 40 minutes, because sshd drops idle
+logins after 120 seconds. That makes a block take about 4 hours.
+
+Ctrl+C or SIGTERM stops the whole block. The runner kills every tool, writes
+the attack rows marked `stopped early`, ends the normal rows at the stop time,
+and deletes every namespace. A block also deletes leftover `cl-*` namespaces
+when it starts. Its session folders are `session_logs/<timestamp>-<label>-<address>/`.
+
+### Lab check before the first block (45 minutes)
+
+1. Block-mode source addresses show up in the victim's nginx, SSH and ufw logs.
+2. A normal user's HTTPS try makes a ufw line.
+3. Two scans 200 s apart each log about 10 ufw lines.
+4. An admin login still succeeds with all SSH lanes running.
+5. 20 minutes with every lane busy: memory, CPU, and ingest delay under 60 s.
+6. `lab export` gives rows for every session and no overlaps.
+
 ## Normal traffic (normal-users VM)
 
 `normal-traffic.sh` plays four normal users against the victim, each from its
