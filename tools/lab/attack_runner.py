@@ -1326,7 +1326,10 @@ def build_command_plan(
 
 
 def validate_environment(
-    cfg: Config, *, which: Callable[[str], str | None] | None = None
+    cfg: Config,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    block: bool = False,
 ) -> list[str]:
     lookup = which or shutil.which
     problems: list[str] = []
@@ -1351,6 +1354,18 @@ def validate_environment(
     check_wordlist(cfg.ssh.wordlist, "ssh.wordlist")
     if gobuster is not None:
         check_wordlist(cfg.web.gobuster_wordlist, "web.gobuster_wordlist")
+    if block:
+        packages = {"ip": "iproute2", "curl": "curl", "sshpass": "sshpass"}
+        for tool, package in packages.items():
+            if lookup(tool) is None:
+                problems.append(
+                    f"block mode needs {tool} on PATH: sudo apt install -y {package}"
+                )
+        if cfg.ssh.valid_password is None:
+            problems.append(
+                "block mode needs ssh.valid_password (the testuser lab password) "
+                "for the normal users' SSH logins: set it in the config"
+            )
     return problems
 
 
@@ -2642,6 +2657,67 @@ def dry_run(
     return 0
 
 
+def describe_habits(habits: UserHabits) -> str:
+    parts = [
+        f"think {habits.think_seconds:.1f}s",
+        f"{len(habits.page_pool)} pages",
+        f"misses {habits.miss_rate:.0%}",
+    ]
+    if habits.ssh_admin:
+        parts.append(
+            f"ssh admin (typos {habits.typo_rate:.0%}, "
+            f"{habits.wrong_names} wrong names)"
+        )
+    if habits.tries_https:
+        parts.append("tries https")
+    if habits.stay_seconds is None:
+        parts.append("stays all block")
+    else:
+        parts.append(f"stays {habits.stay_seconds / 60:.0f} min at a time")
+    return ", ".join(parts)
+
+
+def print_block_plan(
+    block: Block,
+    cfg: Config,
+    sessions: Sequence[PlannedSession],
+    rng: random.Random,
+    *,
+    free_count: int,
+    print_fn: Callable[[str], None] = print,
+) -> None:
+    print_fn(f"block {block} dry run against {TARGET_IP}; nothing will be executed")
+    for session in sessions:
+        if session.label == NORMAL_LABEL and session.habits:
+            pace, detail = "", describe_habits(session.habits)
+        else:
+            plan = build_command_plan(
+                session.label,
+                cfg,
+                rng,
+                Path("<run-dir>"),
+                dry_run=True,
+                pace=session.pace,
+            )
+            browse = (
+                f"browse {session.browse_seconds / 60:.0f} min"
+                if session.browse_seconds
+                else "no browse"
+            )
+            pace, detail = session.pace, f"{browse:<14}  {shlex.join(plan.argv)}"
+        print_fn(f"{session.label:<17} {pace:<4}  {session.address:<15}  {detail}")
+    counts = Counter(session.label for session in sessions)
+    print_fn(
+        "sessions: "
+        + ", ".join(f"{label} {counts[label]}" for label in (*LABELS, NORMAL_LABEL))
+    )
+    print_fn(
+        f"addresses: {len(sessions)} used, {free_count} free of "
+        f"{len(cfg.block.address_pool)} in block.address_pool"
+    )
+    print_fn("dry run: nothing executed")
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -2677,6 +2753,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --once: run the slow version (about 5-12 minutes)",
     )
+    parser.add_argument(
+        "--block",
+        choices=BLOCKS,
+        help=(
+            "run a train or test block: many sessions at once, each from its own "
+            "lab address, plus normal users (needs root; add --dry-run to plan only)"
+        ),
+    )
     return parser
 
 
@@ -2705,17 +2789,75 @@ def _restore_signal_handlers(previous: dict[int, Any]) -> None:
             pass
 
 
+def _print_environment_problems(problems: list[str]) -> None:
+    for problem in problems:
+        print(f"error: {problem}", file=sys.stderr)
+    print(
+        "error: install the missing tools/wordlists or update the config "
+        "before running (nothing was executed).",
+        file=sys.stderr,
+    )
+
+
+def block_mode_config(cfg: Config) -> Config:
+    """cfg with brute_force capped at BLOCK_BRUTE_FORCE_MAX_THREADS hydra threads."""
+    threads = tuple(min(t, BLOCK_BRUTE_FORCE_MAX_THREADS) for t in cfg.ssh.threads)
+    return replace(cfg, ssh=replace(cfg.ssh, threads=threads))
+
+
+def run_block_mode(cfg: Config, block: Block, rng: random.Random, *, dry: bool) -> int:
+    cfg = block_mode_config(cfg)
+    if not dry:
+        if not _running_as_root():
+            print(
+                "error: block mode needs root for network namespaces and nmap -sS; "
+                "run it with sudo (nothing was executed)",
+                file=sys.stderr,
+            )
+            return 1
+        problems = validate_environment(cfg, block=True)
+        if problems:
+            _print_environment_problems(problems)
+            return 1
+    try:
+        state = load_state(cfg.output.state_file)
+        free = available_addresses(
+            cfg.block.address_pool, state.get(ADDRESS_STATE_KEY, {}), time.time()
+        )
+        sessions = plan_block(block, cfg, rng, free)
+    except (StateError, ConfigError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if dry:
+        print_block_plan(block, cfg, sessions, rng, free_count=len(free))
+        return 0
+    stop_event = threading.Event()
+    previous_handlers = _install_signal_handlers(stop_event)
+    try:
+        return BlockRunner(cfg, state, rng, stop_event=stop_event).run_block(sessions)
+    except (StateError, OSError) as exc:
+        print(f"error: could not record the session: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        _restore_signal_handlers(previous_handlers)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.slow and not args.once:
         parser.error("--slow only works with --once")
+    if args.block and args.once:
+        parser.error("--block does not work with --once")
     try:
         cfg = load_config(args.config)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     rng = random.Random()
+
+    if args.block:
+        return run_block_mode(cfg, args.block, rng, dry=args.dry_run)
 
     if args.dry_run:
         try:
@@ -2726,13 +2868,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     problems = validate_environment(cfg)
     if problems:
-        for problem in problems:
-            print(f"error: {problem}", file=sys.stderr)
-        print(
-            "error: install the missing tools/wordlists or update the config "
-            "before running (nothing was executed).",
-            file=sys.stderr,
-        )
+        _print_environment_problems(problems)
         return 1
 
     try:
