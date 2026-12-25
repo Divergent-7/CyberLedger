@@ -78,6 +78,13 @@ Practice one session now (still runs the safety checks and writes the row):
 python3 attack_runner.py --config config.json --once port_scan
 ```
 
+Add `--slow` to run the slow version of `port_scan`, `brute_force`,
+`sql_injection` or `web_scan` (about 5 to 12 minutes):
+
+```bash
+python3 attack_runner.py --config config.json --once port_scan --slow
+```
+
 Start the 3-day run:
 
 ```bash
@@ -96,6 +103,18 @@ marked `stopped early`, then exits.
   `web_scan`) runs twice per calendar day in the VM's local timezone.
 - At least 65 minutes between the end of one session and the start of the
   next; gaps and label order are random, and speeds/wordlist sizes vary.
+- `port_scan`, `brute_force`, `sql_injection` and `web_scan` run fast the first
+  time each day and slowly the second time, so every attack leaves enough rows
+  in the training table. A fast run takes seconds to a few minutes. A slow run
+  takes about 5 to 12 minutes, and its `notes` start with `slow run`:
+
+  | Label           | Slow version                                                     |
+  | --------------- | ---------------------------------------------------------------- |
+  | `port_scan`     | nmap on ports 1-1024, one probe every 0.3-0.7 s (`--scan-delay`) |
+  | `brute_force`   | hydra `-t 1 -W 2` or `-W 3`, with about 100-180 passwords        |
+  | `sql_injection` | sqlmap `--threads=1 --delay=3` to `5`                            |
+  | `web_scan`      | gobuster `-t 1 --delay 80ms` to `120ms` (nikto: `-Pause 1`)      |
+
 - `slow_brute_force` is hydra `-t 1 -W 60` with 30 passwords (about 30
   minutes).
 - Some `brute_force` runs append the configured known password at the end of

@@ -31,15 +31,19 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time as dt_time, timedelta
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Literal, Sequence
 
 TARGET_IP = "192.168.56.102"
 SAFETY_RETRY_SECONDS = 300
 LAB_SUBNET = ipaddress.IPv4Network("192.168.56.0/24")
 LABELS = ("port_scan", "brute_force", "slow_brute_force", "sql_injection", "web_scan")
+# Each day these run once fast and once slowly, for about 5-12 minutes, so the
+# training table gets many rows per attack. slow_brute_force is always slow.
+PACED_LABELS = ("port_scan", "brute_force", "sql_injection", "web_scan")
+Pace = Literal["fast", "slow"]
 CSV_HEADER = ["start", "end", "from_ip", "label", "tool_and_command", "notes"]
 CSV_TIME_FORMAT = "%Y-%m-%d %H:%M"
 MIN_GAP_MINUTES = 65
@@ -813,10 +817,26 @@ def _running_as_root() -> bool:
 
 
 def build_port_scan_argv(
-    rng: random.Random, *, can_syn_scan: bool = True
+    rng: random.Random, *, can_syn_scan: bool = True, pace: Pace = "fast"
 ) -> list[str]:
     # nmap -sS (SYN scan) needs root; without it nmap quits immediately, which
     # would leave a port_scan row in notes.csv with no scan traffic behind it.
+    if pace == "slow":
+        # One probe per port, 0.3-0.7 s apart: 1024 ports take about 5-12 minutes.
+        return [
+            "nmap",
+            rng.choice(("-sS", "-sT") if can_syn_scan else ("-sT",)),
+            "-p",
+            "1-1024",
+            "--scan-delay",
+            f"{rng.choice((300, 400, 500, 600, 700))}ms",
+            "--max-retries",
+            "0",
+            "--host-timeout",
+            "13m",
+            "-n",
+            TARGET_IP,
+        ]
     scan_types = ("-sS", "-sT", "-sV") if can_syn_scan else ("-sT", "-sV")
     scan_type = rng.choice(scan_types)
     timing = rng.choice(("-T2", "-T3", "-T4"))
@@ -906,26 +926,49 @@ def _hydra_password_list(
     return words[:count], False
 
 
-def _hydra_argv(username: str, password_file: str, *, threads: int | None) -> list[str]:
-    argv = ["hydra", "-I", "-l", username, "-P", password_file]
-    if threads is None:
-        argv.extend(["-t", "1", "-W", "60", "-V", f"ssh://{TARGET_IP}"])
-    else:
-        argv.extend(
-            ["-t", str(threads), "-f", "-V", f"ssh://{TARGET_IP}"]
-        )
+def _hydra_argv(
+    username: str,
+    password_file: str,
+    *,
+    threads: int,
+    wait_seconds: int = 0,
+    stop_on_success: bool = True,
+) -> list[str]:
+    argv = ["hydra", "-I", "-l", username, "-P", password_file, "-t", str(threads)]
+    if wait_seconds:
+        argv.extend(["-W", str(wait_seconds)])
+    if stop_on_success:
+        argv.append("-f")
+    argv.extend(["-V", f"ssh://{TARGET_IP}"])
     return argv
 
 
+def _slow_brute_force_pacing(rng: random.Random) -> tuple[int, int]:
+    """(wait seconds, password count) for a 5-6 minute run plus sshd's own delay."""
+    wait = rng.choice((2, 3))
+    return wait, -(-rng.randint(300, 360) // wait)
+
+
 def build_brute_force_plan(
-    cfg: Config, rng: random.Random, work_dir: Path, *, dry_run: bool = False
+    cfg: Config,
+    rng: random.Random,
+    work_dir: Path,
+    *,
+    dry_run: bool = False,
+    pace: Pace = "fast",
 ) -> CommandPlan:
     username = rng.choice(cfg.ssh.usernames)
     threads = rng.choice(cfg.ssh.threads)
     include_valid_roll = rng.random() < 0.5
+    wait, slow_count = 0, 0
+    if pace == "slow":
+        threads = 1
+        wait, slow_count = _slow_brute_force_pacing(rng)
     if dry_run:
         password_file = work_dir / "brute_force_passwords.txt"
-        argv = _hydra_argv(username, str(password_file), threads=threads)
+        argv = _hydra_argv(
+            username, str(password_file), threads=threads, wait_seconds=wait
+        )
         return CommandPlan(
             label="brute_force",
             argv=argv,
@@ -939,12 +982,16 @@ def build_brute_force_plan(
                 "dry_run": True,
             },
         )
-    count = rng.randint(cfg.ssh.brute_password_min, cfg.ssh.brute_password_max)
+    count = slow_count or rng.randint(
+        cfg.ssh.brute_password_min, cfg.ssh.brute_password_max
+    )
     words, included_valid = _hydra_password_list(
         cfg.ssh, rng, count=count, append_valid=include_valid_roll
     )
     password_file = work_dir / "brute_force_passwords.txt"
-    argv = _hydra_argv(username, str(password_file), threads=threads)
+    argv = _hydra_argv(
+        username, str(password_file), threads=threads, wait_seconds=wait
+    )
     return CommandPlan(
         label="brute_force",
         argv=argv,
@@ -966,7 +1013,13 @@ def build_slow_brute_force_plan(
         password_file = work_dir / "slow_brute_force_passwords.txt"
         return CommandPlan(
             label="slow_brute_force",
-            argv=_hydra_argv(username, str(password_file), threads=None),
+            argv=_hydra_argv(
+                username,
+                str(password_file),
+                threads=1,
+                wait_seconds=60,
+                stop_on_success=False,
+            ),
             files={},
             extra={"username": username, "dry_run": True},
         )
@@ -976,7 +1029,13 @@ def build_slow_brute_force_plan(
     password_file = work_dir / "slow_brute_force_passwords.txt"
     return CommandPlan(
         label="slow_brute_force",
-        argv=_hydra_argv(username, str(password_file), threads=None),
+        argv=_hydra_argv(
+            username,
+            str(password_file),
+            threads=1,
+            wait_seconds=60,
+            stop_on_success=False,
+        ),
         files={password_file: "\n".join(words) + "\n"},
         extra={"username": username, "password_count": len(words)},
     )
@@ -987,15 +1046,19 @@ def build_sql_injection_argv(
     rng: random.Random,
     dvwa_cookie: str,
     work_dir: Path,
+    *,
+    pace: Pace = "fast",
 ) -> list[str]:
     base = dvwa_base_url(cfg.dvwa)
     target_url = f"{base}/vulnerabilities/sqli/?id=1&Submit=Submit"
     level = rng.randint(1, 3)
     risk = rng.randint(1, 2)
-    threads = rng.randint(2, 5)
+    threads = 1 if pace == "slow" else rng.randint(2, 5)
     timeout = rng.choice((10, 15, 20))
     retries = rng.randint(1, 2)
     output_dir = work_dir / "sqlmap"
+    # A few seconds between requests stretches sqlmap's ~100 requests to 5+ minutes.
+    delay = [f"--delay={rng.choice((3, 4, 5))}"] if pace == "slow" else []
     return [
         "sqlmap",
         "-u",
@@ -1006,6 +1069,7 @@ def build_sql_injection_argv(
         f"--level={level}",
         f"--risk={risk}",
         f"--threads={threads}",
+        *delay,
         f"--timeout={timeout}",
         f"--retries={retries}",
         "--flush-session",
@@ -1019,6 +1083,7 @@ def build_web_scan_argv(
     *,
     which: Callable[[str], str | None] | None = None,
     dry_run: bool = False,
+    pace: Pace = "fast",
 ) -> list[str]:
     lookup = which or shutil.which
     gobuster = lookup("gobuster")
@@ -1031,6 +1096,10 @@ def build_web_scan_argv(
             )
         threads = rng.choice(cfg.web.threads)
         timeout = rng.choice((5, 10, 15))
+        # One thread, 80-120 ms apart: dirb's common.txt (4,614 words) takes 6-10 minutes.
+        pacing = (
+            ["--delay", f"{rng.choice((80, 100, 120))}ms"] if pace == "slow" else []
+        )
         return [
             "gobuster",
             "dir",
@@ -1039,13 +1108,19 @@ def build_web_scan_argv(
             "-w",
             str(cfg.web.gobuster_wordlist),
             "-t",
-            str(threads),
+            "1" if pace == "slow" else str(threads),
+            *pacing,
             "--timeout",
             f"{timeout}s",
             "-q",
         ]
     tuning = rng.choice(("123bde", "123456789", "x", "b"))
-    return ["nikto", "-h", url, "-Tuning", tuning, "-nointeractive"]
+    pacing = (
+        ["-Pause", "1", "-maxtime", f"{rng.choice((480, 600, 720))}s"]
+        if pace == "slow"
+        else []
+    )
+    return ["nikto", "-h", url, "-Tuning", tuning, *pacing, "-nointeractive"]
 
 
 def build_command_plan(
@@ -1057,19 +1132,26 @@ def build_command_plan(
     dvwa_cookie: str | None = None,
     dry_run: bool = False,
     which: Callable[[str], str | None] | None = None,
+    pace: Pace = "fast",
 ) -> CommandPlan:
     if label not in LABELS:
         raise CommandError(f"unknown attack label: {label}")
+    if label not in PACED_LABELS:
+        pace = "slow"
     if label == "port_scan":
-        return CommandPlan(
+        plan = CommandPlan(
             label=label,
-            argv=build_port_scan_argv(rng, can_syn_scan=_running_as_root()),
+            argv=build_port_scan_argv(
+                rng, can_syn_scan=_running_as_root(), pace=pace
+            ),
         )
-    if label == "brute_force":
-        return build_brute_force_plan(cfg, rng, work_dir, dry_run=dry_run)
-    if label == "slow_brute_force":
-        return build_slow_brute_force_plan(cfg, rng, work_dir, dry_run=dry_run)
-    if label == "sql_injection":
+    elif label == "brute_force":
+        plan = build_brute_force_plan(
+            cfg, rng, work_dir, dry_run=dry_run, pace=pace
+        )
+    elif label == "slow_brute_force":
+        plan = build_slow_brute_force_plan(cfg, rng, work_dir, dry_run=dry_run)
+    elif label == "sql_injection":
         cookie = dvwa_cookie
         if cookie is None:
             if not dry_run:
@@ -1077,14 +1159,18 @@ def build_command_plan(
                     "sql_injection needs a DVWA session cookie from dvwa_login()"
                 )
             cookie = "PHPSESSID=<session>"
-        return CommandPlan(
+        plan = CommandPlan(
             label=label,
-            argv=build_sql_injection_argv(cfg, rng, cookie, work_dir),
+            argv=build_sql_injection_argv(cfg, rng, cookie, work_dir, pace=pace),
         )
-    return CommandPlan(
-        label=label,
-        argv=build_web_scan_argv(cfg, rng, which=which, dry_run=dry_run),
-    )
+    else:
+        plan = CommandPlan(
+            label=label,
+            argv=build_web_scan_argv(
+                cfg, rng, which=which, dry_run=dry_run, pace=pace
+            ),
+        )
+    return replace(plan, extra={**plan.extra, "pace": pace})
 
 
 def validate_environment(
@@ -1133,6 +1219,7 @@ class NextSession:
     label: str
     start_at: datetime
     infeasible: bool = False
+    pace: Pace = "fast"
 
 
 def _empty_state() -> dict[str, Any]:
@@ -1230,6 +1317,8 @@ class LabScheduler:
         if not remaining:
             return None
         label = self.rng.choice(remaining)
+        # A label's first session of the day is fast, its second slow.
+        pace: Pace = "slow" if self.counts_for(day).get(label, 0) % 2 else "fast"
         sched = self.cfg.schedule
         min_gap = timedelta(seconds=sched.min_gap_seconds)
         max_gap = timedelta(seconds=sched.max_gap_seconds)
@@ -1249,11 +1338,15 @@ class LabScheduler:
             infeasible = start_at + total_needed > midnight
             if infeasible:
                 start_at = now
-            return NextSession(label=label, start_at=start_at, infeasible=infeasible)
+            return NextSession(
+                label=label, start_at=start_at, infeasible=infeasible, pace=pace
+            )
 
         earliest = max(now, last_end + min_gap)
         if earliest + total_needed > midnight:
-            return NextSession(label=label, start_at=earliest, infeasible=True)
+            return NextSession(
+                label=label, start_at=earliest, infeasible=True, pace=pace
+            )
         latest_start = midnight - total_needed
         allowed_gap = (latest_start - last_end).total_seconds()
         effective_max = max(
@@ -1274,7 +1367,7 @@ class LabScheduler:
             start_at = now + timedelta(
                 seconds=self.rng.uniform(0, min(sched.start_jitter_seconds, slack))
             )
-        return NextSession(label=label, start_at=start_at, infeasible=False)
+        return NextSession(label=label, start_at=start_at, pace=pace)
 
 
 # ---------------------------------------------------------------------------
@@ -1356,6 +1449,8 @@ def build_notes(
     timeout_seconds: int | None = None,
 ) -> str:
     parts: list[str] = []
+    if label in PACED_LABELS and extra and extra.get("pace") == "slow":
+        parts.append("slow run")
     if status == "stopped":
         parts.append("stopped early")
     if status == "timeout":
@@ -1554,7 +1649,9 @@ class LabRunner:
         save_state(self.cfg.output.state_file, self.state)
         return record
 
-    def _run_session(self, label: str, report: SafetyReport) -> dict[str, Any]:
+    def _run_session(
+        self, label: str, report: SafetyReport, pace: Pace = "fast"
+    ) -> dict[str, Any]:
         start = self.clock()
         work_dir = self.cfg.output.session_log_dir / (
             f"{start:%Y%m%d-%H%M%S}-{label}"
@@ -1571,6 +1668,7 @@ class LabRunner:
                 work_dir,
                 dvwa_cookie=cookie,
                 which=self.which,
+                pace=pace,
             )
             work_dir.mkdir(parents=True, exist_ok=True)
             for file_path, content in plan.files.items():
@@ -1617,9 +1715,9 @@ class LabRunner:
             from_ip=report.attacker_ip,
         )
 
-    def run_once(self, label: str) -> dict[str, Any]:
+    def run_once(self, label: str, pace: Pace = "fast") -> dict[str, Any]:
         report = self.safety_checker()
-        return self._run_session(label, report)
+        return self._run_session(label, report, pace)
 
     def run(self, end_time: datetime | None = None) -> int:
         if self.stop_event.is_set():
@@ -1686,7 +1784,7 @@ class LabRunner:
                 continue
             if self.stop_event.is_set():
                 break
-            self._run_session(nxt.label, report)
+            self._run_session(nxt.label, report, nxt.pace)
         return 130 if self.stop_event.is_set() else 0
 
 
@@ -1727,7 +1825,7 @@ def dry_run(
             break
         work_dir = Path("<run-dir>")
         plan = build_command_plan(
-            nxt.label, cfg, rng, work_dir, dry_run=True
+            nxt.label, cfg, rng, work_dir, dry_run=True, pace=nxt.pace
         )
         duration = timedelta(
             seconds=cfg.estimated_durations_seconds[nxt.label]
@@ -1735,7 +1833,7 @@ def dry_run(
         end_at = nxt.start_at + duration
         printer(
             f"{nxt.start_at:%Y-%m-%d %H:%M:%S}  {nxt.label:<17} "
-            f"{shlex.join(plan.argv)}"
+            f"{plan.extra['pace']:<4}  {shlex.join(plan.argv)}"
         )
         record_session(state, nxt.label, nxt.start_at, end_at)
         current = end_at
@@ -1774,6 +1872,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="LABEL",
         help=f"run one session of LABEL now ({', '.join(LABELS)})",
     )
+    parser.add_argument(
+        "--slow",
+        action="store_true",
+        help="with --once: run the slow version (about 5-12 minutes)",
+    )
     return parser
 
 
@@ -1805,6 +1908,8 @@ def _restore_signal_handlers(previous: dict[int, Any]) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.slow and not args.once:
+        parser.error("--slow only works with --once")
     try:
         cfg = load_config(args.config)
     except ConfigError as exc:
@@ -1842,7 +1947,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         runner = LabRunner(cfg, state, rng, stop_event=stop_event)
         if args.once:
             try:
-                record = runner.run_once(args.once)
+                record = runner.run_once(
+                    args.once, "slow" if args.slow else "fast"
+                )
             except SafetyError as exc:
                 print(f"error: safety check failed: {exc}", file=sys.stderr)
                 return 1
