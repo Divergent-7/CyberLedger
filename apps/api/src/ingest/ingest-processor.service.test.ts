@@ -26,30 +26,37 @@ interface RecordedQuery {
   readonly values: unknown[];
 }
 
-function makeIncidentTuple(attackerIp: string, riskScore = 92): unknown[] {
+function makeIncidentTuple(attackerIp: string, riskScore: number, ruleScore: number): unknown[] {
   const now = new Date("2026-12-03T18:10:05.000Z");
-  return [
-    INCIDENT_ID,
-    ORG_ID,
+  const row: schema.IncidentRow = {
+    id: INCIDENT_ID,
+    organizationId: ORG_ID,
     attackerIp,
-    "open",
+    status: "open",
     riskScore,
-    riskScore >= 85 ? "critical" : "high",
-    ["firewall", "nginx", "linux_auth"],
-    ["TA0043", "TA0006", "TA0001"],
-    ["T1595", "T1110", "T1190"],
-    `Multi-layer attack activity from ${attackerIp}`,
-    "Storyline",
-    ["Block IP"],
-    [],
-    4,
-    now,
-    now,
-    null,
-    null,
-    now,
-    now,
-  ];
+    severity: "critical",
+    layersTouched: ["firewall", "nginx", "linux_auth"],
+    mitreTactics: ["TA0043", "TA0006", "TA0001"],
+    mitreTechniques: ["T1595", "T1110", "T1190"],
+    title: `Multi-layer attack activity from ${attackerIp}`,
+    aiStoryline: "Storyline",
+    remediationSteps: ["Block IP"],
+    analysisSource: "heuristic_fallback",
+    ruleScore,
+    modelScore: null,
+    flaggedBy: "rules",
+    timelineDigest: [],
+    eventCount: 4,
+    firstSeenAt: now,
+    lastSeenAt: now,
+    resolvedAt: null,
+    resolvedBy: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return Object.keys(getTableColumns(schema.incidents)).map(
+    (key) => row[key as keyof schema.IncidentRow],
+  );
 }
 
 function makeStoredLog(id: string, srcIp: string | null): schema.NormalizedLogRow {
@@ -97,6 +104,7 @@ function createProcessorHarness(
     };
     insertedLogs?: schema.NormalizedLogRow[];
     incidentRiskScore?: number;
+    incidentRuleScore?: number;
   } = {},
 ) {
   const queries: RecordedQuery[] = [];
@@ -135,7 +143,8 @@ function createProcessorHarness(
     }
 
     if (text.startsWith('insert into "incidents"')) {
-      return [makeIncidentTuple("203.0.113.45", options.incidentRiskScore ?? 92)];
+      const riskScore = options.incidentRiskScore ?? 92;
+      return [makeIncidentTuple("203.0.113.45", riskScore, options.incidentRuleScore ?? riskScore)];
     }
 
     return [];
@@ -306,6 +315,50 @@ describe("IngestProcessorService", () => {
       },
     ]);
   });
+
+  it.each([
+    [89, []],
+    [90, ["203.0.113.45"]],
+  ])(
+    "auto-blocks on the rule score, not on model points: risk 100, rules %p",
+    async (incidentRuleScore, blocked) => {
+      const { processor, autoBlocks } = createProcessorHarness({
+        settingsRow: {
+          customFieldMappings: {},
+          noiseFilterEnabled: true,
+          noiseFilterRules: {},
+          autoBlockEnabled: true,
+          autoBlockThreshold: 90,
+          defaultBlockDurationMin: 60,
+        },
+        incidentRiskScore: 100,
+        incidentRuleScore,
+      });
+
+      const result = await processor.processBatch({
+        organizationId: ORG_ID,
+        apiKeyId: "11111111-1111-4111-8111-111111111111",
+        receivedAt: "2026-12-03T18:10:00.000Z",
+        hostKey: "prod-edge-01",
+        hostname: "prod-edge-01",
+        hostIp: null,
+        osInfo: null,
+        agentVersion: null,
+        events: Array.from({ length: 20 }, () => ({
+          sourceLayer: "linux_auth" as const,
+          serviceName: "sshd",
+          timestamp: "2026-12-03T18:10:04.000Z",
+          message:
+            "Dec  3 18:10:04 prod-edge-01 sshd[2001]: Failed password for root from 203.0.113.45 port 51422 ssh2",
+          rawData: null,
+        })),
+      });
+
+      expect(result.incidentsTouched).toEqual([INCIDENT_ID]);
+      expect(result.autoBlockedIps).toEqual(blocked);
+      expect(autoBlocks).toHaveLength(blocked.length);
+    },
+  );
 
   it("streams the first 50 stored rows of a large batch", async () => {
     const insertedLogs = Array.from({ length: 51 }, (_, index) =>

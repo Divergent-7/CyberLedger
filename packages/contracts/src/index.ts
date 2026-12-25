@@ -115,6 +115,10 @@ export const IncidentAnalysisSourceSchema = z.enum([
 ]);
 export type IncidentAnalysisSource = z.infer<typeof IncidentAnalysisSourceSchema>;
 
+/** What opened the incident. `model` means the rules alone would not have. */
+export const IncidentFlaggedBySchema = z.enum(["rules", "model", "both"]);
+export type IncidentFlaggedBy = z.infer<typeof IncidentFlaggedBySchema>;
+
 export const HostStatusSchema = z.enum(["online", "offline"]);
 export type HostStatus = z.infer<typeof HostStatusSchema>;
 
@@ -306,6 +310,12 @@ export interface ApiIncident {
   remediationSteps: string[];
   /** Null for incidents created before the source was recorded. */
   analysisSource: IncidentAnalysisSource | null;
+  /** The rules' part of `riskScore`, and the only score auto-block uses. */
+  ruleScore: number | null;
+  /** The anomaly model's highest score, 0 to 1. Null when no model scored the incident. */
+  modelScore: number | null;
+  /** Null for incidents created before the model was connected. */
+  flaggedBy: IncidentFlaggedBy | null;
   timelineDigest: TimelineDigestEntry[];
   eventCount: number;
   firstSeenAt: string;
@@ -773,6 +783,10 @@ export const ApiIncidentSchema = z.looseObject({
   aiStoryline: NullableString,
   remediationSteps: z.array(z.string()),
   analysisSource: IncidentAnalysisSourceSchema.nullable(),
+  // The defaults let a newer dashboard or CLI read an API that doesn't send these yet.
+  ruleScore: NullableNumber.default(null),
+  modelScore: NullableNumber.default(null),
+  flaggedBy: IncidentFlaggedBySchema.nullable().default(null),
   timelineDigest: z.array(TimelineDigestEntrySchema),
   eventCount: z.number(),
   firstSeenAt: z.string(),

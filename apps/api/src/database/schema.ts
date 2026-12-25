@@ -10,6 +10,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  real,
   smallint,
   text,
   timestamp,
@@ -85,6 +86,8 @@ export const incidentAnalysisSourceEnum = pgEnum("incident_analysis_source", [
   "ai_stage2_rag",
   "ai_stage2",
 ]);
+
+export const incidentFlaggedByEnum = pgEnum("incident_flagged_by", ["rules", "model", "both"]);
 
 export const mitigationActionEnum = pgEnum("mitigation_action", ["block", "unblock"]);
 
@@ -256,6 +259,11 @@ export const incidents = pgTable(
       .notNull()
       .default(sql`'[]'::jsonb`),
     analysisSource: incidentAnalysisSourceEnum("analysis_source"),
+    /** The rules' part of `risk_score`. Null before #53, when the rules were the whole score. */
+    ruleScore: smallint("rule_score"),
+    /** The highest anomaly model score, 0 to 1. Null when no model scored the incident. */
+    modelScore: real("model_score"),
+    flaggedBy: incidentFlaggedByEnum("flagged_by"),
     timelineDigest: jsonb("timeline_digest")
       .$type<TimelineDigestEntry[]>()
       .notNull()
@@ -387,6 +395,7 @@ export type IncidentRow = typeof incidents.$inferSelect;
 export type NewIncidentRow = typeof incidents.$inferInsert;
 export type IncidentStatus = IncidentRow["status"];
 export type IncidentSeverity = IncidentRow["severity"];
+export type IncidentFlaggedBy = NonNullable<IncidentRow["flaggedBy"]>;
 export type IncidentAnalysisSource = NonNullable<IncidentRow["analysisSource"]>;
 export type NormalizedLogRow = typeof normalizedLogs.$inferSelect;
 export type NewNormalizedLogRow = typeof normalizedLogs.$inferInsert;

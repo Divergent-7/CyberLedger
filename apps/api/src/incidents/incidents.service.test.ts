@@ -3,9 +3,9 @@ import { describe, expect, it } from "bun:test";
 import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
 
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
-import type { ThreatAssessment } from "../correlation/fallback-scorer.js";
 import type { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { IpProfile } from "../correlation/ip-profile.types.js";
+import type { CombinedAssessment } from "../correlation/model-score.js";
 import type * as schema from "../database/schema.js";
 import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { LogsService } from "../logs/logs.service.js";
@@ -39,6 +39,9 @@ function makeIncidentTuple(overrides: Partial<schema.IncidentRow> = {}): unknown
     aiStoryline: "Observed 6 SSH auth failures.",
     remediationSteps: ["Block 203.0.113.45"],
     analysisSource: "heuristic_fallback",
+    ruleScore: 75,
+    modelScore: null,
+    flaggedBy: "rules",
     timelineDigest: [],
     eventCount: 6,
     firstSeenAt: new Date("2026-12-03T18:08:00.000Z"),
@@ -64,6 +67,9 @@ function makeIncidentTuple(overrides: Partial<schema.IncidentRow> = {}): unknown
     row.aiStoryline,
     row.remediationSteps,
     row.analysisSource,
+    row.ruleScore,
+    row.modelScore,
+    row.flaggedBy,
     row.timelineDigest,
     row.eventCount,
     row.firstSeenAt,
@@ -101,7 +107,7 @@ function makeProfile(): IpProfile {
   };
 }
 
-function makeAssessment(overrides: Partial<ThreatAssessment> = {}): ThreatAssessment {
+function makeAssessment(overrides: Partial<CombinedAssessment> = {}): CombinedAssessment {
   return {
     riskScore: 88,
     severity: "critical",
@@ -111,6 +117,9 @@ function makeAssessment(overrides: Partial<ThreatAssessment> = {}): ThreatAssess
     aiStoryline: "Escalated across firewall and SSH.",
     remediationSteps: ["Block 203.0.113.45"],
     analysisSource: "heuristic_fallback",
+    ruleScore: 88,
+    modelScore: null,
+    modelFlagged: false,
     ...overrides,
   };
 }
@@ -326,6 +335,67 @@ describe("IncidentsService & IncidentsController", () => {
     expect(queries[1]?.values).not.toContain("RAG storyline");
     expect(queries[1]?.values).not.toContain("ai_stage2_rag");
   });
+
+  it.each([
+    // [existing incident, new assessment, stored rule score, model score, flagged by]
+    [
+      "a model match on a rules incident",
+      {},
+      { modelScore: 0.97, modelFlagged: true },
+      88,
+      0.97,
+      "both",
+    ],
+    [
+      "a later batch the model finds normal",
+      { ruleScore: 90, modelScore: 0.99, flaggedBy: "both" },
+      { modelScore: 0.2 },
+      90,
+      0.99,
+      "both",
+    ],
+    [
+      "rules catching up with a model-only incident",
+      { ruleScore: 10, riskScore: 40, modelScore: 1, flaggedBy: "model" },
+      {},
+      88,
+      1,
+      "both",
+    ],
+    [
+      "an incident from before the model, whose rule score was its risk score",
+      { ruleScore: null, riskScore: 95, flaggedBy: null },
+      {},
+      95,
+      null,
+      "rules",
+    ],
+  ] as const)(
+    "merges the scores of %s",
+    async (_name, existing, incoming, rule, model, flaggedBy) => {
+      const { service, queries } = createIncidentsHarness({
+        existingIncident: makeIncidentTuple(existing),
+      });
+
+      await service.correlateAndUpsertIncident({
+        organizationId: ORG_ID,
+        attackerIp: "203.0.113.45",
+        profile: makeProfile(),
+        assessment: makeAssessment(incoming),
+        logIds: [],
+        batchEventCount: 1,
+      });
+
+      const update = queries[1];
+      const written = (column: string): unknown => {
+        const position = new RegExp(`"${column}" = \\$(\\d+)`).exec(update?.text ?? "")?.[1];
+        return update?.values[Number(position) - 1];
+      };
+      expect(written("rule_score")).toBe(rule);
+      expect(written("model_score")).toBe(model);
+      expect(written("flagged_by")).toBe(flaggedBy);
+    },
+  );
 
   it("decides narrative replacement by analysis source and risk score", () => {
     const llm = { aiStoryline: "x", analysisSource: "ai_stage2", riskScore: 70 } as const;
