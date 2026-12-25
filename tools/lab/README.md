@@ -215,6 +215,12 @@ sudo apt install -y sshpass
 Then set `ssh.valid_password` in `config.json`. The normal users log in as
 `testuser` with it.
 
+VirtualBox's host-only DHCP hands out `.101` to `.254` by default, which
+overlaps the pool. Give the VMs fixed addresses, or narrow the DHCP range in
+VirtualBox's Host Network Manager, so no VM takes a pool address during a
+block. Only one block runs at a time: a second one refuses to start while
+`state.json.lock` is held.
+
 Record the two blocks:
 
 1. Print the plan. It lists the label, pace, address, browse time and command

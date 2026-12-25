@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
+import fcntl
 import html
 import http.cookiejar
 import ipaddress
@@ -2818,6 +2819,18 @@ def run_block_mode(cfg: Config, block: Block, rng: random.Random, *, dry: bool) 
         problems = validate_environment(cfg, block=True)
         if problems:
             _print_environment_problems(problems)
+            return 1
+        lock_path = cfg.output.state_file.with_name(cfg.output.state_file.name + ".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = lock_path.open("w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(
+                "error: another block is running with this state file; a second one "
+                "would delete its namespaces (nothing was executed)",
+                file=sys.stderr,
+            )
             return 1
     try:
         state = load_state(cfg.output.state_file)

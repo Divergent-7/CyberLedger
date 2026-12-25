@@ -110,3 +110,21 @@ def test_block_does_not_combine_with_once_or_slow(config_path, other):
     with pytest.raises(SystemExit) as excinfo:
         attack_runner.main(["--config", str(config_path), "--block", "train", *other])
     assert excinfo.value.code == 2
+
+
+def test_a_second_block_refuses_to_start_while_one_runs(config_path, monkeypatch, capsys):
+    import fcntl
+
+    monkeypatch.setattr(attack_runner, "_running_as_root", lambda: True)
+    monkeypatch.setattr(attack_runner, "validate_environment", lambda *a, **k: [])
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("a second block must not touch the network")
+
+    monkeypatch.setattr(attack_runner, "check_safety", must_not_run)
+    monkeypatch.setattr(attack_runner.subprocess, "Popen", must_not_run)
+    with (config_path.parent / "state.json.lock").open("w") as running:
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code = attack_runner.main(["--config", str(config_path), "--block", "train"])
+    assert code == 1
+    assert "another block is running" in capsys.readouterr().err
