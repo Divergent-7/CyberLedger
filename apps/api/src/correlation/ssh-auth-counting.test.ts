@@ -83,6 +83,40 @@ describe("SSH auth failure counting", () => {
     expect(preauth.outcome).toBe("failure");
   });
 
+  // Lines from the lab's brute-force and port-scan runs that name only the address.
+  const ADDRESS_ONLY_LINES = [
+    ["Connection closed by 192.168.56.101 port 48861", "ssh_disconnect", "unknown"],
+    ["Connection closed by 192.168.56.101 port 48861 [preauth]", "ssh_disconnect", "failure"],
+    ["Connection reset by 192.168.56.101 port 48861", "ssh_disconnect", "unknown"],
+    [
+      "Received disconnect from 192.168.56.101 port 48861:11: Bye Bye [preauth]",
+      "ssh_disconnect",
+      "failure",
+    ],
+    [
+      "Received disconnect from 192.168.56.101 port 48861:11: disconnected by user",
+      "ssh_disconnect",
+      "unknown",
+    ],
+    [
+      "PAM 2 more authentication failures; logname= uid=0 euid=0 tty=ssh ruser= rhost=192.168.56.101  user=testuser",
+      "pam_auth",
+      "failure",
+    ],
+  ] as const;
+
+  it.each(ADDRESS_ONLY_LINES)("keeps the source address of %p", (body, action, outcome) => {
+    const event = parse(`Dec  7 14:00:40 victim sshd[51234]: ${body}`);
+    expect(event.srcIp).toBe("192.168.56.101");
+    expect(event.action).toBe(action);
+    expect(event.outcome).toBe(outcome);
+  });
+
+  it("counts none of the address-only lines as failures or successes", () => {
+    const lines = ADDRESS_ONLY_LINES.map(([body]) => `Dec  7 14:00:40 victim sshd[51234]: ${body}`);
+    expect(countAuth(lines)).toEqual({ authFailures: 0, authSuccesses: 0 });
+  });
+
   it("counts a normal session as 1 success and 0 failures", () => {
     expect(countAuth(normalSession(0, 51234))).toEqual({ authFailures: 0, authSuccesses: 1 });
   });

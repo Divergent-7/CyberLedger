@@ -45,11 +45,12 @@ const SSH_ACCEPTED_RE =
   /Accepted\s+(?:password|publickey|keyboard-interactive\/\S+)\s+for\s+(\S+)\s+from\s+(\S+)\s+port\s+(\d+)/i;
 const SSH_INVALID_USER_RE = /Invalid user\s+(\S+)\s+from\s+(\S+)(?:\s+port\s+(\d+))?/i;
 const SSH_DISCONNECT_RE =
-  /(?:Disconnected from|Connection closed by)\s+(?:(invalid|authenticating)\s+)?user\s+(\S+)\s+(\S+)\s+port\s+(\d+)/i;
+  /(?:Disconnected from|Received disconnect from|Connection (?:closed|reset) by)\s+(?:(?:(invalid|authenticating)\s+)?user\s+(\S+)\s+)?(\S+)\s+port\s+(\d+)/i;
 // sudo logs a rejection reason ("3 incorrect password attempts", "user NOT in sudoers")
 // as the first segment, before the key=value fields.
 const SUDO_EXEC_RE = /^\s*(\S+)\s*:\s*([^;=]+;)?.*\bUSER=([^\s;]+).*\bCOMMAND=(.+)$/;
-const PAM_AUTH_FAIL_RE = /authentication failure;/i;
+// Also matches pam_unix's summary, `PAM 2 more authentication failures; ...`.
+const PAM_AUTH_FAIL_RE = /authentication failures?;/i;
 const PAM_RHOST_RE = /\brhost=([^\s]+)/;
 const PAM_USER_RE = /\buser=([^\s]+)/;
 
@@ -527,8 +528,8 @@ function parseLinuxAuthEvent(
     srcPort = srcPort ?? parsePort(disconnectMatch[4]);
     dstPort = dstPort ?? 22;
     // `Disconnected from user X` is written when any authenticated session ends
-    // normally, so only preauth closes (`invalid`/`authenticating` user) are failures.
-    const isPreauth = Boolean(disconnectMatch[1]);
+    // normally, so only preauth closes are failures.
+    const isPreauth = Boolean(disconnectMatch[1]) || body.includes("[preauth]");
     action = action ?? "ssh_disconnect";
     outcome = outcome ?? (isPreauth ? "failure" : "unknown");
     severityInitial = severityInitial ?? (isPreauth ? "low" : "info");
