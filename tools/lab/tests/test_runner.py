@@ -323,7 +323,7 @@ def test_main_fails_early_when_tools_are_missing(
     )
     assert code == 1
     captured = capsys.readouterr()
-    for text in ("nmap", "hydra", "sqlmap", "gobuster or nikto", "nothing was executed"):
+    for text in ("nmap", "hydra", "sqlmap", "dirb or nikto", "nothing was executed"):
         assert text in captured.err
     assert not (config_path.parent / "notes.csv").exists()
 
@@ -365,7 +365,7 @@ def test_dry_run_prints_schedule_and_commands_without_side_effects(
     assert "hydra" in out
     assert "sqlmap" in out
     assert "PHPSESSID=<session>" in out
-    assert "gobuster" in out or "nikto" in out
+    assert any(tool in out for tool in attack_runner.WEB_SCAN_TOOLS)
     assert "192.168.56.101" not in out
     for name in ("notes.csv", "sessions.jsonl", "state.json", "session_logs"):
         assert not (config_path.parent / name).exists()

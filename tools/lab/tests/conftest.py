@@ -24,7 +24,9 @@ def wordlist(tmp_path: Path) -> Path:
 @pytest.fixture
 def web_wordlist(tmp_path: Path) -> Path:
     path = tmp_path / "common.txt"
-    path.write_text("admin\nlogin\nindex.php\n", encoding="utf-8")
+    path.write_text(
+        "\n".join(f"path{i}" for i in range(5000)) + "\n", encoding="utf-8"
+    )
     return path
 
 
@@ -53,7 +55,7 @@ def config_path(tmp_path: Path, wordlist: Path, web_wordlist: Path, write_config
                 "threads": [2, 4],
             },
             "web": {
-                "gobuster_wordlist": str(web_wordlist),
+                "wordlists": [str(web_wordlist)],
                 "threads": [5, 10],
             },
             "output": {

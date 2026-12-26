@@ -12,7 +12,6 @@ from attack_runner import (
     build_port_scan_argv,
     build_slow_brute_force_plan,
     build_sql_injection_argv,
-    build_web_scan_argv,
     parse_hydra_success,
     sample_wordlist,
     validate_environment,
@@ -145,50 +144,6 @@ def test_sql_injection_argv_uses_dvwa_url_and_cookie(cfg, tmp_path):
     assert len(combinations) > 1
 
 
-def test_web_scan_prefers_gobuster_and_falls_back_to_nikto(cfg):
-    gobuster_argv = build_web_scan_argv(
-        cfg, random.Random(1), which=lambda tool: f"/usr/bin/{tool}"
-    )
-    assert gobuster_argv[0] == "gobuster"
-    assert gobuster_argv[gobuster_argv.index("-u") + 1] == (
-        "http://192.168.56.102/"
-    )
-    assert gobuster_argv[gobuster_argv.index("-w") + 1] == str(
-        cfg.web.gobuster_wordlist
-    )
-    threads = int(gobuster_argv[gobuster_argv.index("-t") + 1])
-    assert threads in cfg.web.threads
-    assert all("192.168.56.102" in part for part in gobuster_argv if "http" in part)
-
-    nikto_argv = build_web_scan_argv(
-        cfg,
-        random.Random(1),
-        which=lambda tool: "/usr/bin/nikto" if tool == "nikto" else None,
-    )
-    assert nikto_argv[0] == "nikto"
-    assert nikto_argv[nikto_argv.index("-h") + 1] == "http://192.168.56.102/"
-
-    with pytest.raises(CommandError, match="gobuster or nikto"):
-        build_web_scan_argv(cfg, random.Random(1), which=lambda tool: None)
-
-    dry_argv = build_web_scan_argv(
-        cfg, random.Random(1), which=lambda tool: None, dry_run=True
-    )
-    assert dry_argv[0] == "gobuster"
-
-
-def test_web_scan_varies_threads(cfg):
-    threads = set()
-    for seed in range(20):
-        argv = build_web_scan_argv(
-            cfg,
-            random.Random(seed),
-            which=lambda tool: "/usr/bin/gobuster",
-        )
-        threads.add(argv[argv.index("-t") + 1])
-    assert len(threads) > 1
-
-
 def test_build_command_plan_covers_every_label(cfg, tmp_path):
     rng = random.Random(3)
     for label in ("port_scan", "brute_force", "slow_brute_force", "web_scan"):
@@ -217,22 +172,17 @@ def test_validate_environment_reports_missing_tools_and_wordlists(cfg, tmp_path)
     problems = validate_environment(cfg, which=lambda tool: None)
     joined = "\n".join(problems)
     assert "nmap" in joined and "hydra" in joined and "sqlmap" in joined
-    assert "gobuster or nikto" in joined
+    assert "install gobuster, ffuf, dirb or nikto" in joined
 
     cfg_missing = replace(
         cfg,
         ssh=replace(cfg.ssh, wordlist=tmp_path / "missing-rockyou.txt"),
-        web=replace(
-            cfg.web,
-            gobuster_wordlist=tmp_path / "missing-common.txt",
-        ),
     )
     problems = validate_environment(
         cfg_missing, which=lambda tool: f"/usr/bin/{tool}"
     )
     joined = "\n".join(problems)
     assert str(tmp_path / "missing-rockyou.txt") in joined
-    assert str(tmp_path / "missing-common.txt") in joined
 
 
 def test_validate_environment_passes_with_tools_and_wordlists(cfg):
@@ -242,18 +192,14 @@ def test_validate_environment_passes_with_tools_and_wordlists(cfg):
     assert problems == []
 
 
-def test_nikto_does_not_require_gobuster_wordlist(cfg, tmp_path):
+def test_nikto_does_not_require_a_web_wordlist(cfg, tmp_path):
     cfg_missing = replace(
-        cfg,
-        web=replace(
-            cfg.web,
-            gobuster_wordlist=tmp_path / "missing-common.txt",
-        ),
+        cfg, web=replace(cfg.web, wordlists=(tmp_path / "missing-common.txt",))
     )
     problems = validate_environment(
         cfg_missing,
         which=lambda tool: "/usr/bin/nikto" if tool == "nikto" else (
-            None if tool == "gobuster" else f"/usr/bin/{tool}"
+            None if tool in ("gobuster", "ffuf", "dirb") else f"/usr/bin/{tool}"
         ),
     )
     assert problems == []

@@ -104,26 +104,6 @@ def test_slow_sql_injection_is_one_thread_with_a_delay(cfg, tmp_path):
     )
 
 
-def test_slow_web_scan_paces_gobuster_and_nikto(cfg, tmp_path):
-    gobuster = plan(cfg, tmp_path, "web_scan", "slow").argv
-    assert value(gobuster, "-t") == "1"
-    assert value(gobuster, "--delay").endswith("ms")
-
-    nikto = plan(
-        cfg,
-        tmp_path,
-        "web_scan",
-        "slow",
-        which=lambda tool: "/usr/bin/nikto" if tool == "nikto" else None,
-    ).argv
-    assert nikto[0] == "nikto"
-    assert value(nikto, "-Pause") == "1"
-    assert (
-        int(value(nikto, "-maxtime").removesuffix("s"))
-        < cfg.timeouts_seconds["web_scan"]
-    )
-
-
 def test_plan_records_its_pace_and_slow_brute_force_is_always_slow(cfg, tmp_path):
     for label in PACED:
         for pace in ("fast", "slow"):

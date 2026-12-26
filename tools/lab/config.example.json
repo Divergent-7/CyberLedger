@@ -21,7 +21,13 @@
     "threads": [4, 8, 16]
   },
   "web": {
-    "gobuster_wordlist": "/usr/share/wordlists/dirb/common.txt",
+    "wordlists": [
+      "/usr/share/wordlists/dirb/common.txt",
+      "/usr/share/wordlists/dirb/big.txt",
+      "/usr/share/wordlists/dirb/small.txt",
+      "/usr/share/wordlists/dirbuster/directory-list-2.3-small.txt",
+      "/usr/share/wordlists/wfuzz/general/common.txt"
+    ],
     "threads": [10, 20, 30]
   },
   "timeouts_minutes": {

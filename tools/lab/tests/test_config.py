@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 import attack_runner
-from attack_runner import ConfigError, load_config
+from attack_runner import KALI_WEB_WORDLISTS, ConfigError, load_config
 
 
 def test_defaults_from_empty_config(write_config, tmp_path):
@@ -19,7 +19,7 @@ def test_defaults_from_empty_config(write_config, tmp_path):
     assert cfg.dvwa.username == "admin"
     assert cfg.dvwa.password == "password"
     assert str(cfg.ssh.wordlist) == "/usr/share/wordlists/rockyou.txt"
-    assert str(cfg.web.gobuster_wordlist) == "/usr/share/wordlists/dirb/common.txt"
+    assert [str(path) for path in cfg.web.wordlists] == list(KALI_WEB_WORDLISTS)
     assert cfg.output.notes_csv == tmp_path / "notes.csv"
     assert cfg.output.jsonl_log == tmp_path / "sessions.jsonl"
     assert cfg.output.state_file == tmp_path / "state.json"
@@ -56,7 +56,7 @@ def test_relative_paths_resolve_against_config_directory(
     path = write_config(
         {
             "ssh": {"wordlist": "lists/rockyou.txt"},
-            "web": {"gobuster_wordlist": "lists/common.txt"},
+            "web": {"wordlists": ["lists/common.txt"]},
             "output": {
                 "notes_csv": "out/notes.csv",
                 "jsonl_log": "out/sessions.jsonl",
@@ -67,7 +67,7 @@ def test_relative_paths_resolve_against_config_directory(
     )
     cfg = load_config(path)
     assert cfg.ssh.wordlist == tmp_path / "lists" / "rockyou.txt"
-    assert cfg.web.gobuster_wordlist == tmp_path / "lists" / "common.txt"
+    assert cfg.web.wordlists == (tmp_path / "lists" / "common.txt",)
     assert cfg.output.notes_csv == tmp_path / "out" / "notes.csv"
     assert cfg.output.jsonl_log == tmp_path / "out" / "sessions.jsonl"
     assert cfg.output.state_file == tmp_path / "out" / "state.json"
@@ -130,3 +130,25 @@ def test_valid_username_password_and_base_path(tmp_path, write_config):
     assert cfg.dvwa.base_path == "/DVWA"
     assert cfg.ssh.usernames == ("testuser", "admin_2", "svc-user.1")
     assert cfg.ssh.valid_password == "s3cret-test"
+
+
+def test_legacy_gobuster_wordlist_joins_the_default_wordlists(write_config):
+    # Lab configs copied from the old example name only dirb/common.txt.
+    legacy = write_config(
+        {"web": {"gobuster_wordlist": "/usr/share/wordlists/dirb/common.txt"}}
+    )
+    assert [str(path) for path in load_config(legacy).web.wordlists] == list(
+        KALI_WEB_WORDLISTS
+    )
+
+    custom = write_config({"web": {"gobuster_wordlist": "/opt/lists/mine.txt"}})
+    assert [str(path) for path in load_config(custom).web.wordlists] == [
+        *KALI_WEB_WORDLISTS,
+        "/opt/lists/mine.txt",
+    ]
+
+
+@pytest.mark.parametrize("wordlists", [[], "/usr/share/wordlists/dirb/big.txt", [3]])
+def test_web_wordlists_must_be_a_list_of_paths(write_config, wordlists):
+    with pytest.raises(ConfigError, match="web.wordlists"):
+        load_config(write_config({"web": {"wordlists": wordlists}}))

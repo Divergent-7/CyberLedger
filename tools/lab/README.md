@@ -22,7 +22,7 @@ Python 3.10+ is enough; no pip packages are needed for the runner itself.
 
 ```bash
 sudo apt update
-sudo apt install -y python3 nmap hydra sqlmap gobuster dirb wordlists
+sudo apt install -y python3 nmap hydra sqlmap gobuster ffuf dirb nikto wordlists
 # Kali ships rockyou gzipped; the runner expects the plain file:
 sudo gunzip -k /usr/share/wordlists/rockyou.txt.gz 2>/dev/null || true
 ```
@@ -31,11 +31,15 @@ Run the runner with `sudo` if you want SYN scans (`nmap -sS`), which need root. 
 
 If a safety check fails during a multi-day run (for example, the victim VM is rebooting), the runner runs nothing, logs a warning, and tries again 5 minutes later. It doesn't exit. A failure at startup still exits straight away.
 
-If `gobuster` is not installed, `nikto` is used instead
-(`sudo apt install -y nikto`). Default wordlists:
+Each `web_scan` picks one of the installed scanners (`gobuster`, `ffuf`, `dirb`,
+or less often `nikto`). The first three scan with a random 500 to 3,000 paths
+sampled from one of `web.wordlists` into the session folder, sometimes with file
+extensions or a browser User-Agent. Default wordlists:
 
 - SSH: `/usr/share/wordlists/rockyou.txt`
-- web scan: `/usr/share/wordlists/dirb/common.txt`
+- web scan: `dirb/common.txt`, `dirb/big.txt`, `dirb/small.txt`,
+  `dirbuster/directory-list-2.3-small.txt` and `wfuzz/general/common.txt`, all
+  under `/usr/share/wordlists`. Missing ones are skipped.
 
 The runner fails early with a clear message if a tool or wordlist is missing.
 
@@ -56,7 +60,8 @@ Set at least:
   `dvwa.password`.
 - `ssh.usernames`, `ssh.valid_password` (the known `testuser` lab password),
   `ssh.wordlist`.
-- `web.gobuster_wordlist`.
+- `web.wordlists`. An older `web.gobuster_wordlist` still works and is added
+  to the list.
 - `output.*` paths if you want them somewhere else; relative paths resolve
   against `config.json`'s folder.
 
@@ -108,12 +113,12 @@ marked `stopped early`, then exits.
   in the training table. A fast run takes seconds to a few minutes. A slow run
   takes about 5 to 12 minutes, and its `notes` start with `slow run`:
 
-  | Label           | Slow version                                                     |
-  | --------------- | ---------------------------------------------------------------- |
-  | `port_scan`     | nmap on ports 1-1024, one probe every 0.3-0.7 s (`--scan-delay`) |
-  | `brute_force`   | hydra `-t 1 -W 2` or `-W 3`, with about 100-180 passwords        |
-  | `sql_injection` | sqlmap `--threads=1 --delay=3` to `5`                            |
-  | `web_scan`      | gobuster `-t 1 --delay 80ms` to `120ms` (nikto: `-Pause 1`)      |
+  | Label           | Slow version                                                                                |
+  | --------------- | ------------------------------------------------------------------------------------------- |
+  | `port_scan`     | nmap on ports 1-1024, one probe every 0.3-0.7 s (`--scan-delay`)                            |
+  | `brute_force`   | hydra `-t 1 -W 2` or `-W 3`, with about 100-180 passwords                                   |
+  | `sql_injection` | sqlmap `--threads=1 --delay=3` to `5`                                                       |
+  | `web_scan`      | one thread, 1,500-3,000 requests over 5-8 minutes (`--delay`, `-p`, `-z`; nikto `-Pause 1`) |
 
 - `slow_brute_force` is hydra `-t 1 -W 60` with 30 passwords (about 30
   minutes).
