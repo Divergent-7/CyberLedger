@@ -124,6 +124,7 @@ export class IngestProcessorService {
           ip,
           profile,
           ipEvents,
+          settings.autoBlockEnabled ? settings.autoBlockThreshold : null,
         );
 
         if (assessment.riskScore >= INCIDENT_CREATION_THRESHOLD) {

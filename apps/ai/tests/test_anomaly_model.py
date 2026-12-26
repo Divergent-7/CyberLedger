@@ -32,6 +32,7 @@ def model_dir(tmp_path: Path) -> Path:
     (tmp_path / "features.json").write_text(json.dumps(FEATURES))
     write_metadata(
         tmp_path,
+        threshold_low=0.2,
         threshold=0.9,
         threshold_high=0.99,
         sklearn_version=sklearn.__version__,
@@ -86,6 +87,7 @@ def test_a_classifier_scores_with_the_attack_probability(model_dir: Path) -> Non
         lambda d: write_metadata(d, sklearn_version="0.0.1"),
         lambda d: write_metadata(d, normal_quantiles=[0.1, 0.2]),
         lambda d: write_metadata(d, threshold=0.995),
+        lambda d: write_metadata(d, threshold_low=0.95),
         lambda d: write_metadata(d, dummy=True),
     ],
     ids=[
@@ -96,6 +98,7 @@ def test_a_classifier_scores_with_the_attack_probability(model_dir: Path) -> Non
         "other scikit-learn version",
         "too few quantiles",
         "thresholds swapped",
+        "low threshold above the others",
         "dummy",
     ],
 )
@@ -117,16 +120,37 @@ def test_analyze_returns_the_model_score_when_the_request_has_features(model_dir
 
     assert client.get("/health").json()["anomaly_model_loaded"] is True
     scored = client.post("/ai/v1/analyze", json=analyze_payload(features=ATTACK)).json()
-    assert scored["model"] == {"score": 1.0, "threshold": 0.9, "threshold_high": 0.99}
+    assert scored["model"] == {
+        "score": 1.0,
+        "threshold_low": 0.2,
+        "threshold": 0.9,
+        "threshold_high": 0.99,
+    }
     # An API from before #53 sends no features.
     assert client.post("/ai/v1/analyze", json=analyze_payload()).json()["model"] is None
 
 
 def test_the_committed_model_loads() -> None:
     directory = AiServiceConfig().anomaly_model_dir
-    model = load_anomaly_model(directory, allow_dummy=True)
+    model = load_anomaly_model(directory)
     assert model is not None
     assert model.score(dict.fromkeys(model.features, 0.0)) is not None
+
+
+def test_the_committed_model_knows_a_visitor_from_an_attacker() -> None:
+    model = load_anomaly_model(AiServiceConfig().anomaly_model_dir)
+    idle = dict.fromkeys(model.features, 0.0)
+    visitor = idle | {
+        "total_events": 150, "minutes_active": 40, "events_per_min": 3.75, "http_responses": 150,
+        "http_4xx": 7, "error_ratio": 7 / 150, "distinct_layers": 1, "distinct_ports": 1,
+        "distinct_paths": 25,
+    }  # fmt: skip
+    attacker = idle | {
+        "total_events": 200, "minutes_active": 10, "events_per_min": 20, "auth_failures": 100,
+        "distinct_layers": 1, "distinct_ports": 1, "distinct_usernames": 3,
+    }  # fmt: skip
+    assert model.score(visitor).score < model.metadata.threshold_low
+    assert model.score(attacker).score >= model.metadata.threshold_high
 
 
 def analyze_payload(**extra: object) -> dict[str, object]:

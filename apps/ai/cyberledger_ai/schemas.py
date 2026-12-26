@@ -98,9 +98,10 @@ class AnalyzeRequest(BaseModel):
 
 
 class ModelResult(BaseModel):
-    """The anomaly model's score and the two cut-offs the API's score formula needs."""
+    """The anomaly model's score and the cut-offs the API's score formula needs."""
 
     score: float = Field(ge=0, le=1)
+    threshold_low: float | None = Field(default=None, ge=0, le=1)
     threshold: float = Field(ge=0, le=1)
     threshold_high: float = Field(ge=0, le=1)
 

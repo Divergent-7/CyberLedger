@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { NormalizedEventFields } from "../ingest/normalizer/parsers.js";
 import { scoreProfileHeuristic } from "./fallback-scorer.js";
 import type { IpProfile } from "./ip-profile.types.js";
-import { type CombinedAssessment, combineScores } from "./model-score.js";
+import { type CombinedAssessment, combineScores, type ScoreContext } from "./model-score.js";
 import { buildFeatureRow } from "./profile-features.js";
 
 const DEFAULT_AI_TIMEOUT_MS = 5_000;
@@ -14,10 +14,16 @@ const MAX_EVENTS_FOR_AI = 50;
 const ModelResultSchema = z
   .object({
     score: z.number().min(0).max(1),
+    // Missing from an AI service that is older than this field.
+    threshold_low: z.number().min(0).max(1).nullish(),
     threshold: z.number().min(0).max(1),
     threshold_high: z.number().min(0).max(1),
   })
-  .transform(({ threshold_high, ...rest }) => ({ ...rest, thresholdHigh: threshold_high }));
+  .transform(({ threshold_low, threshold_high, ...rest }) => ({
+    ...rest,
+    thresholdLow: threshold_low ?? null,
+    thresholdHigh: threshold_high,
+  }));
 
 /** The explanation and the model's score. A risk score or severity in the response is ignored. */
 const AiAnalyzeResponseSchema = z.object({
@@ -79,18 +85,20 @@ export class AiTriageService {
 
   /**
    * Scores with the TypeScript rules, then asks `apps/ai` to explain the result and to score the
-   * same profile with the anomaly model. An outage costs the explanation and the model's points,
-   * never the rule score.
+   * same profile with the anomaly model. An outage costs the explanation and the model's opinion:
+   * the rule score then stands. `autoBlockFrom` is the rule score that auto-block acts on, or null.
    */
   async analyzeIp(
     organizationId: string,
     attackerIp: string,
     profile: IpProfile,
     batchEvents: readonly NormalizedEventFields[],
+    autoBlockFrom: number | null = null,
   ): Promise<CombinedAssessment> {
     const rules = scoreProfileHeuristic(profile, batchEvents);
+    const context: ScoreContext = { layersTouched: profile.layersTouched, autoBlockFrom };
     if (!this.baseUrl) {
-      return combineScores(rules);
+      return combineScores(rules, context);
     }
 
     const headers: Record<string, string> = {
@@ -141,7 +149,7 @@ export class AiTriageService {
         this.logger.warn(
           `AI service returned HTTP ${response.status} for ${attackerIp}; using the rule-based explanation`,
         );
-        return combineScores(rules);
+        return combineScores(rules, context);
       }
 
       const json: unknown = await response.json();
@@ -150,11 +158,17 @@ export class AiTriageService {
         this.logger.warn(
           `AI service returned invalid response payload for ${attackerIp}; using the rule-based explanation`,
         );
-        return combineScores(rules);
+        return combineScores(rules, context);
       }
 
+      const combined = combineScores(rules, context, parsed.data.model);
+      if (combined.riskScore < combined.ruleScore) {
+        this.logger.log(
+          `Model kept ${attackerIp} from opening an incident: rule score ${combined.ruleScore}, model score ${combined.modelScore?.toFixed(3)}, organization ${organizationId}`,
+        );
+      }
       return {
-        ...combineScores(rules, parsed.data.model),
+        ...combined,
         title: parsed.data.title,
         mitreTactics: parsed.data.mitre_tactics,
         mitreTechniques: parsed.data.mitre_techniques,
@@ -166,7 +180,7 @@ export class AiTriageService {
       this.logger.warn(
         `AI triage request failed for ${attackerIp}, using the rule-based explanation: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return combineScores(rules);
+      return combineScores(rules, context);
     }
   }
 }

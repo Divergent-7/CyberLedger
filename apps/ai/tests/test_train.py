@@ -71,6 +71,17 @@ def test_held_out_scores_never_come_from_a_model_that_saw_the_address(tmp_path):
     assert train.held_out_scores(kind, marked).max() == 0
 
 
+def test_a_sure_model_lowers_only_medium_scores_without_probes():
+    x = np.zeros((4, len(train.FEATURES)))
+    x[3, train.FEATURES.index("sensitive_probes")] = 1
+    ids = np.arange(4).astype(str)
+    table = train.Table(x, ids, ids, ids, rule_score=np.array([40, 64, 65, 50]))
+    sure = np.full(4, 0.1)
+    opened = train.flags_for(table, sure, 0.2, 0.9, 0.98)["rules + model"]
+    assert opened.tolist() == [False, False, True, True]
+    assert train.flags_for(table, sure, None, 0.9, 0.98)["rules + model"].all()
+
+
 def test_training_writes_models_that_the_app_loads_and_that_catch_the_attack(tmp_path):
     source = write_table(tmp_path / "train.csv")
     held_back = write_table(tmp_path / "test.csv", seed=2)

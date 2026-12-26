@@ -189,6 +189,51 @@ describe.serial("AiTriageService", () => {
     }
   });
 
+  it("keeps a busy visitor from opening an incident when the model is sure, unless auto-block acts on it", async () => {
+    const prevUrl = process.env.AI_SERVICE_URL;
+    const prevFetch = globalThis.fetch;
+    process.env.AI_SERVICE_URL = "http://ai.internal:8000";
+    let thresholdLow: number | undefined = 0.2;
+    globalThis.fetch = (() =>
+      Promise.resolve(
+        Response.json({
+          title: "Busy visitor",
+          model: { score: 0.01, threshold_low: thresholdLow, threshold: 0.9, threshold_high: 0.98 },
+        }),
+      )) as unknown as typeof fetch;
+
+    try {
+      const service = new AiTriageService();
+      const base = makeProfile();
+      const visitor = makeProfile({
+        totalEvents: 300,
+        counters: { ...base.counters, httpResponses: 300, http4xx: 25, sensitiveProbes: 0 },
+        layersTouched: ["nginx", "linux_auth"],
+        targetedPaths: ["/", "/about.php"],
+        targetedPorts: [80],
+        targetedUsernames: [],
+        timeline: [],
+      });
+      const { riskScore: ruleScore } = scoreProfileHeuristic(visitor);
+      expect(ruleScore).toBeGreaterThanOrEqual(INCIDENT_CREATION_THRESHOLD);
+      const riskWith = async (autoBlockFrom: number | null) =>
+        (await service.analyzeIp(ORG_ID, "203.0.113.45", visitor, [], autoBlockFrom)).riskScore;
+
+      expect(await riskWith(null)).toBeLessThan(INCIDENT_CREATION_THRESHOLD);
+      expect(await riskWith(90)).toBeLessThan(INCIDENT_CREATION_THRESHOLD);
+      expect(await riskWith(ruleScore)).toBe(ruleScore);
+      thresholdLow = undefined; // an AI service from before this field
+      expect(await riskWith(null)).toBe(ruleScore);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevUrl === undefined) {
+        delete process.env.AI_SERVICE_URL;
+      } else {
+        process.env.AI_SERVICE_URL = prevUrl;
+      }
+    }
+  });
+
   it("keeps the same rule score when the AI service returns 503, bad data, or nothing", async () => {
     const prevUrl = process.env.AI_SERVICE_URL;
     const prevFetch = globalThis.fetch;
