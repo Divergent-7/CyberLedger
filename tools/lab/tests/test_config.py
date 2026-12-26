@@ -24,8 +24,8 @@ def test_defaults_from_empty_config(write_config, tmp_path):
     assert cfg.output.jsonl_log == tmp_path / "sessions.jsonl"
     assert cfg.output.state_file == tmp_path / "state.json"
     assert cfg.output.session_log_dir == tmp_path / "session_logs"
-    assert cfg.timeouts_seconds["slow_brute_force"] == 45 * 60
-    assert cfg.estimated_durations_seconds["slow_brute_force"] == 32 * 60
+    assert cfg.timeouts_seconds["slow_brute_force"] == 60 * 60
+    assert cfg.estimated_durations_seconds["slow_brute_force"] == 45 * 60
 
 
 def test_example_config_loads_and_covers_required_fields():

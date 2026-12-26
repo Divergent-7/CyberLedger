@@ -27,14 +27,14 @@
   "timeouts_minutes": {
     "port_scan": 15,
     "brute_force": 20,
-    "slow_brute_force": 45,
+    "slow_brute_force": 60,
     "sql_injection": 15,
     "web_scan": 15
   },
   "estimated_durations_minutes": {
     "port_scan": 5,
     "brute_force": 8,
-    "slow_brute_force": 32,
+    "slow_brute_force": 45,
     "sql_injection": 5,
     "web_scan": 5
   },

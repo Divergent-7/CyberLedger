@@ -243,9 +243,10 @@ Record the two blocks:
    `apps/cli/README.md`), and check that every session in `notes.csv` has rows.
 4. Run `--block test` the same way, then export it.
 
-A simulation puts the train block at about 2 hours and the test block at about
-1.5 hours. `slow_brute_force` sets the pace: each session takes about 40
-minutes, because sshd drops idle logins after 120 seconds.
+The train block takes about 2.5 hours and the test block about 1.5 hours.
+`slow_brute_force` sets the pace: each session took about 45 minutes in the
+Lab 1 check, because sshd drops idle logins after 120 seconds. Its timeout is
+60 minutes.
 
 Ctrl+C or SIGTERM stops the whole block. The runner kills every tool, writes
 the attack rows marked `stopped early`, ends the normal rows at the stop time,

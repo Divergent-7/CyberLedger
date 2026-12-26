@@ -65,14 +65,15 @@ KALI_DIRB_COMMON = "/usr/share/wordlists/dirb/common.txt"
 DEFAULT_SESSION_TIMEOUTS_MINUTES = {
     "port_scan": 15,
     "brute_force": 20,
-    "slow_brute_force": 45,
+    # Lab 1's slow sessions took 44.5 minutes; leave room above that.
+    "slow_brute_force": 60,
     "sql_injection": 15,
     "web_scan": 15,
 }
 DEFAULT_ESTIMATED_DURATIONS_MINUTES = {
     "port_scan": 5,
     "brute_force": 8,
-    "slow_brute_force": 32,
+    "slow_brute_force": 45,
     "sql_injection": 5,
     "web_scan": 5,
 }
