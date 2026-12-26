@@ -184,8 +184,9 @@ In a block:
   and writes no row.
 - Attacks run in parallel lanes. At most 1 `port_scan`, 4 `slow_brute_force`,
   1 `brute_force`, 1 `sql_injection` and 1 `web_scan` run at the same time.
-  After a scan, its lane waits 200 seconds more, because ufw's log limit is
-  shared by every address. `brute_force` uses at most 4 hydra threads.
+  After a scan, its lane waits 200 seconds more, in case the victim still has
+  ufw's default log limit, which every address shares (see
+  [Victim firewall](#victim-firewall-once-per-victim)). `brute_force` uses at most 4 hydra threads.
 - Paced attacks run fast 40% of the time. Every second attack of a label first
   browses DVWA for at least 10 to 60 minutes, and keeps browsing until its lane
   is free. Browsing doesn't hold the lane. That browsing gets its own `normal`
@@ -253,11 +254,40 @@ the attack rows marked `stopped early`, ends the normal rows at the stop time,
 and deletes every namespace. A block also deletes leftover `cl-*` namespaces
 when it starts. Its session folders are `session_logs/<timestamp>-<label>-<address>/`.
 
+### Victim firewall (once per victim)
+
+ufw logs at most 10 blocked tries, then 3 a minute, and every address shares
+that limit. In the Lab 1 check, the port scans used it up, so only 2 of 8 HTTPS
+tries from normal users made a `[UFW BLOCK]` line. Give each address its own
+limit, with the same numbers, so ufw still behaves like the default when only
+one attacker is scanning.
+
+On the victim, open `/etc/ufw/after.rules` with sudo and add these lines just
+above the `COMMIT` line of the first (`*filter`) block. Don't add them to `after6.rules`.
+
+```text
+# CyberLedger lab: log blocked TCP tries with a limit per source address
+-A ufw-after-input -p tcp --syn -m hashlimit --hashlimit-upto 3/min --hashlimit-burst 10 --hashlimit-mode srcip --hashlimit-htable-expire 600000 --hashlimit-name cl_block_log -j LOG --log-prefix "[UFW BLOCK] "
+-A ufw-after-input -p tcp --syn -j ufw-skip-to-policy-input
+```
+
+The packets that reach these lines are the ones ufw is about to block. The first
+line logs them with the usual prefix, so the agent reads them like any other ufw
+line. The second line applies ufw's default policy and skips ufw's own
+shared-limit log line, so nothing is logged twice. Other traffic, such as UDP,
+keeps the default logging.
+
+```bash
+sudo ufw reload
+sudo iptables -S ufw-after-input | grep cl_block_log   # prints the LOG line
+sudo ufw status verbose                                # Logging: on (low)
+```
+
 ### Lab check before the first block (45 minutes)
 
 1. Block-mode source addresses show up in the victim's nginx, SSH and ufw logs.
-2. A normal user's HTTPS try makes a ufw line.
-3. Two scans 200 s apart each log about 10 ufw lines.
+2. Every normal user's HTTPS try makes a ufw line, even while a port scan runs.
+3. Every port scan logs at least 10 ufw lines.
 4. An admin login still succeeds with all SSH lanes running.
 5. 20 minutes with every lane busy: memory, CPU, and ingest delay under 60 s.
 6. `lab export` gives rows for every session and no overlaps.

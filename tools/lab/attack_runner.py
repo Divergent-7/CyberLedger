@@ -2356,8 +2356,9 @@ class BlockRunner(LabRunner):
             finally:
                 if holding_attack:
                     pause = self.cfg.block.port_scan_pause_seconds
-                    # ufw's log limit (about 10 lines, then 3 a minute) is shared
+                    # ufw's default log limit (10 lines, then 3 a minute) is shared
                     # by every address, so the next scan waits for it to refill.
+                    # A victim with the README's per-address limit doesn't need this.
                     self.stop_event.wait(
                         self.rng.uniform(*self.cfg.block.gap_seconds)
                         + (pause if session.label == "port_scan" else 0)
