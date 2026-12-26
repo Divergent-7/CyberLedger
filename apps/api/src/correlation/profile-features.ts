@@ -28,6 +28,7 @@ export const FEATURE_NAMES = [
   "distinct_paths",
   "distinct_usernames",
   "distinct_hosts",
+  "sensitive_probes",
 ] as const;
 
 export type FeatureName = (typeof FEATURE_NAMES)[number];
@@ -63,6 +64,7 @@ export function buildFeatureRow(profile: IpProfile): FeatureRow {
     distinct_paths: profile.targetedPaths.length,
     distinct_usernames: profile.targetedUsernames.length,
     distinct_hosts: profile.targetedHosts.length,
+    sensitive_probes: counters.sensitiveProbes,
   };
 }
 
