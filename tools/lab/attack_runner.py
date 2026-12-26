@@ -5,6 +5,9 @@ Runs a fixed set of attack templates against the team's own victim VM on an
 isolated VirtualBox host-only network (192.168.56.0/24) and writes an honest
 notes.csv row after every session finishes.
 
+Block mode (--block train|test) runs many sessions in parallel instead, each
+from its own lab address in its own network namespace, plus normal users.
+
 Standard library only. The target address is a constant in this file and is
 never read from CLI arguments, environment variables or the config file.
 """
@@ -14,10 +17,12 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
+import fcntl
 import html
 import http.cookiejar
 import ipaddress
 import json
+import math
 import os
 import random
 import re
@@ -31,12 +36,14 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field, replace
+from collections import Counter
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time as dt_time, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal, Sequence
 
 TARGET_IP = "192.168.56.102"
+ATTACKER_IP = "192.168.56.101"
 SAFETY_RETRY_SECONDS = 300
 LAB_SUBNET = ipaddress.IPv4Network("192.168.56.0/24")
 LABELS = ("port_scan", "brute_force", "slow_brute_force", "sql_injection", "web_scan")
@@ -154,6 +161,42 @@ class OutputConfig:
 
 
 @dataclass(frozen=True)
+class BlockSize:
+    attacks_per_label: int
+    normal_users: int
+
+
+DEFAULT_BLOCK_SIZES = {"train": BlockSize(12, 16), "test": BlockSize(8, 12)}
+
+
+def lab_addresses(first: int, last: int) -> tuple[str, ...]:
+    """192.168.56.<first> to 192.168.56.<last>."""
+    return tuple(str(LAB_SUBNET[n]) for n in range(first, last + 1))
+
+
+@dataclass(frozen=True)
+class BlockConfig:
+    sizes: dict[str, BlockSize] = field(
+        default_factory=lambda: dict(DEFAULT_BLOCK_SIZES)
+    )
+    address_pool: tuple[str, ...] = lab_addresses(115, 254)
+    gap_seconds: tuple[float, float] = (20, 60)
+    port_scan_pause_seconds: float = 200
+    browse_seconds: tuple[int, int] = (10 * 60, 60 * 60)
+    tail_seconds: float = 10 * 60
+
+    def __post_init__(self) -> None:
+        allowed = {str(host) for host in LAB_SUBNET.hosts()} - {ATTACKER_IP, TARGET_IP}
+        for address in self.address_pool:
+            if address not in allowed:
+                raise ConfigError(
+                    f"block.address_pool address {address} is not allowed: use "
+                    f"{LAB_SUBNET} host addresses other than {ATTACKER_IP} "
+                    f"(the attacker) and {TARGET_IP} (the target)"
+                )
+
+
+@dataclass(frozen=True)
 class Config:
     schedule: ScheduleConfig
     dvwa: DvwaConfig
@@ -163,6 +206,7 @@ class Config:
     timeouts_seconds: dict[str, int]
     estimated_durations_seconds: dict[str, int]
     config_dir: Path
+    block: BlockConfig = field(default_factory=BlockConfig)
 
     @classmethod
     def defaults(cls, config_dir: Path = Path(".")) -> "Config":
@@ -225,6 +269,95 @@ def _int_value(value: Any, name: str, *, minimum: int = 0) -> int:
     return value
 
 
+def _seconds_value(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        raise ConfigError(f"{name} must be a number of seconds >= 0")
+    return value
+
+
+def _range_value(value: Any, name: str, parse: Callable[[Any, str], Any]) -> Any:
+    if not isinstance(value, list) or len(value) != 2:
+        raise ConfigError(f"{name} must be a [low, high] pair")
+    low, high = (parse(item, name) for item in value)
+    if high < low:
+        raise ConfigError(f"{name} must be [low, high] with low <= high")
+    return (low, high)
+
+
+def _pool_bound(value: Any, name: str) -> int:
+    try:
+        address = ipaddress.IPv4Address(value)
+    except (ipaddress.AddressValueError, ValueError) as exc:
+        raise ConfigError(f"{name} must be an IPv4 address in {LAB_SUBNET}") from exc
+    if address not in LAB_SUBNET:
+        raise ConfigError(f"{name} must be an IPv4 address in {LAB_SUBNET}")
+    return int(address) - int(LAB_SUBNET.network_address)
+
+
+def _parse_block(raw: dict[str, Any]) -> BlockConfig:
+    block_raw = _section(
+        raw,
+        "block",
+        {
+            *DEFAULT_BLOCK_SIZES,
+            "address_pool",
+            "gap_seconds",
+            "port_scan_pause_seconds",
+            "browse_seconds",
+            "tail_seconds",
+        },
+    )
+    defaults = BlockConfig()
+    sizes: dict[str, BlockSize] = {}
+    for name, default in DEFAULT_BLOCK_SIZES.items():
+        size_raw = _check_keys(
+            block_raw.get(name), {"attacks_per_label", "normal_users"}, f"block.{name}"
+        )
+        sizes[name] = BlockSize(
+            attacks_per_label=_int_value(
+                size_raw.get("attacks_per_label", default.attacks_per_label),
+                f"block.{name}.attacks_per_label",
+                minimum=1,
+            ),
+            normal_users=_int_value(
+                size_raw.get("normal_users", default.normal_users),
+                f"block.{name}.normal_users",
+            ),
+        )
+    pool_raw = _check_keys(
+        block_raw.get("address_pool"), {"first", "last"}, "block.address_pool"
+    )
+    first = _pool_bound(
+        pool_raw.get("first", defaults.address_pool[0]), "block.address_pool.first"
+    )
+    last = _pool_bound(
+        pool_raw.get("last", defaults.address_pool[-1]), "block.address_pool.last"
+    )
+    if last < first:
+        raise ConfigError("block.address_pool.last must not come before first")
+    return BlockConfig(
+        sizes=sizes,
+        address_pool=lab_addresses(first, last),
+        gap_seconds=_range_value(
+            block_raw.get("gap_seconds", list(defaults.gap_seconds)),
+            "block.gap_seconds",
+            _seconds_value,
+        ),
+        port_scan_pause_seconds=_seconds_value(
+            block_raw.get("port_scan_pause_seconds", defaults.port_scan_pause_seconds),
+            "block.port_scan_pause_seconds",
+        ),
+        browse_seconds=_range_value(
+            block_raw.get("browse_seconds", list(defaults.browse_seconds)),
+            "block.browse_seconds",
+            lambda value, name: _int_value(value, name, minimum=1),
+        ),
+        tail_seconds=_seconds_value(
+            block_raw.get("tail_seconds", defaults.tail_seconds), "block.tail_seconds"
+        ),
+    )
+
+
 def _int_list(value: Any, name: str) -> tuple[int, ...]:
     if not isinstance(value, list) or not value:
         raise ConfigError(f"{name} must be a non-empty list of integers")
@@ -284,6 +417,7 @@ def load_config(path: Path | str) -> Config:
             "timeouts_minutes",
             "estimated_durations_minutes",
             "output",
+            "block",
         },
         "config",
     )
@@ -501,6 +635,7 @@ def load_config(path: Path | str) -> Config:
         timeouts_seconds=timeouts_seconds,
         estimated_durations_seconds=estimated_seconds,
         config_dir=config_dir,
+        block=_parse_block(raw),
     )
 
 
@@ -1192,7 +1327,10 @@ def build_command_plan(
 
 
 def validate_environment(
-    cfg: Config, *, which: Callable[[str], str | None] | None = None
+    cfg: Config,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    block: bool = False,
 ) -> list[str]:
     lookup = which or shutil.which
     problems: list[str] = []
@@ -1217,6 +1355,18 @@ def validate_environment(
     check_wordlist(cfg.ssh.wordlist, "ssh.wordlist")
     if gobuster is not None:
         check_wordlist(cfg.web.gobuster_wordlist, "web.gobuster_wordlist")
+    if block:
+        packages = {"ip": "iproute2", "curl": "curl", "sshpass": "sshpass"}
+        for tool, package in packages.items():
+            if lookup(tool) is None:
+                problems.append(
+                    f"block mode needs {tool} on PATH: sudo apt install -y {package}"
+                )
+        if cfg.ssh.valid_password is None:
+            problems.append(
+                "block mode needs ssh.valid_password (the testuser lab password) "
+                "for the normal users' SSH logins: set it in the config"
+            )
     return problems
 
 
@@ -1262,6 +1412,8 @@ def load_state(path: Path | str) -> dict[str, Any]:
         raise StateError(f"unsupported state file version in {path}")
     if not isinstance(state.get("days"), dict):
         raise StateError(f"invalid days map in state file {path}")
+    if not isinstance(state.get(ADDRESS_STATE_KEY, {}), dict):
+        raise StateError(f"invalid {ADDRESS_STATE_KEY} map in state file {path}")
     return state
 
 
@@ -1668,14 +1820,23 @@ class LabRunner:
         return record
 
     def _run_session(
-        self, label: str, report: SafetyReport, pace: Pace = "fast"
+        self,
+        label: str,
+        report: SafetyReport,
+        pace: Pace = "fast",
+        *,
+        netns: str | None = None,
+        start: datetime | None = None,
     ) -> dict[str, Any]:
-        start = self.clock()
+        start = start or self.clock()
         work_dir = self.cfg.output.session_log_dir / (
             f"{start:%Y%m%d-%H%M%S}-{label}"
+            + (f"-{report.attacker_ip}" if netns else "")
         )
         plan: CommandPlan | None = None
         try:
+            # The DVWA login stays in the root namespace: its cookie is not tied to
+            # an address.
             cookie = (
                 dvwa_login(self.cfg.dvwa) if label == "sql_injection" else None
             )
@@ -1710,7 +1871,12 @@ class LabRunner:
                 from_ip=report.attacker_ip,
             )
 
-        result, output_text = self._execute_plan(plan, work_dir)
+        run_plan = (
+            replace(plan, argv=["ip", "netns", "exec", netns, *plan.argv])
+            if netns
+            else plan
+        )
+        result, output_text = self._execute_plan(run_plan, work_dir)
         notes = build_notes(
             label,
             status=result.status,
@@ -1807,6 +1973,638 @@ class LabRunner:
 
 
 # ---------------------------------------------------------------------------
+# Block mode: many sessions at once, each from its own lab address
+# ---------------------------------------------------------------------------
+
+NORMAL_LABEL = "normal"
+LAB_USER = "testuser"
+Block = Literal["train", "test"]
+BLOCKS: tuple[Block, ...] = ("train", "test")
+LANE_WIDTHS = {
+    "port_scan": 1,
+    "brute_force": 1,
+    "slow_brute_force": 4,
+    "sql_injection": 1,
+    "web_scan": 1,
+}
+# sshd's MaxStartups 10 is shared by the slow_brute_force lanes, brute_force and
+# the normal users' admin logins.
+BLOCK_BRUTE_FORCE_MAX_THREADS = 4
+ADDRESS_STATE_KEY = "address_last_end_epoch"
+ADDRESS_REUSE_SECONDS = 24 * 60 * 60
+FAST_SHARE = 0.4
+SSH_ADMIN_SHARE = 0.4
+TRIES_HTTPS_SHARE = 0.3
+STAYS_ALL_BLOCK_SHARE = 0.3
+THINK_SECONDS = (1.0, 60.0)
+PAGE_POOL_SIZES = (4, 200)
+MAX_MISS_RATE = 0.22
+MAX_TYPO_RATE = 0.6
+STAY_SECONDS = (5 * 60.0, 60 * 60.0)
+VISIT_SECONDS = (60.0, 20 * 60.0)
+BREAK_SECONDS = (30.0, 12 * 60.0)
+AWAY_SECONDS = (20 * 60.0, 90 * 60.0)
+HTTPS_VISIT_SHARE = 0.3
+ADMIN_VISIT_SHARE = 0.6
+WRONG_PASSWORD_GAP_SECONDS = (3.0, 12.0)
+WRONG_NAMES = ("testuser", "ubuntu", "admin")
+DVWA_PAGES = (
+    "/",
+    "/login.php",
+    "/index.php",
+    "/about.php",
+    "/instructions.php",
+    "/security.php",
+    "/vulnerabilities/brute/",
+    "/vulnerabilities/exec/",
+    "/vulnerabilities/csrf/",
+    "/vulnerabilities/upload/",
+    "/vulnerabilities/captcha/",
+    "/vulnerabilities/sqli/",
+    "/vulnerabilities/sqli_blind/",
+    "/vulnerabilities/weak_id/",
+    "/vulnerabilities/xss_d/",
+    "/vulnerabilities/xss_r/",
+    "/vulnerabilities/xss_s/",
+    "/vulnerabilities/csp/",
+    "/vulnerabilities/javascript/",
+)
+OLD_LINKS = ("/blog/", "/old/index.html", "/news.php", "/contact.php")
+VISITOR_NAMES = (
+    "sara", "omar", "lina", "youssef", "mona", "karim", "nour", "hassan",
+    "ali", "fatma", "ahmed", "salma", "mostafa", "hana", "tarek", "yara",
+    "khaled", "dina", "amr", "laila", "ziad", "rana", "adam", "maya",
+)
+NETNS_RE = re.compile(r"cl-\d{1,3}")
+LINK_RE = re.compile(r"clv\d{1,3}")
+
+
+@dataclass(frozen=True)
+class UserHabits:
+    """How one person browses, drawn once per person."""
+
+    think_seconds: float
+    page_pool: tuple[str, ...]
+    miss_rate: float
+    ssh_admin: bool
+    typo_rate: float
+    wrong_names: int
+    tries_https: bool
+    stay_seconds: float | None
+
+
+@dataclass(frozen=True)
+class PlannedSession:
+    label: str  # an attack label, or "normal" for a normal user
+    pace: Pace  # "slow" for normal users (unused)
+    address: str
+    browse_seconds: int  # attacks: browse this long before attacking (0 = none)
+    habits: UserHabits | None  # normal users and browsing attackers
+
+
+def page_universe(base_path: str) -> tuple[str, ...]:
+    """200 distinct DVWA paths: the pages plus SQLi and XSS form results."""
+    ids = range(1, PAGE_POOL_SIZES[1] - len(DVWA_PAGES) - len(VISITOR_NAMES) + 1)
+    forms = [f"/vulnerabilities/sqli/?id={n}&Submit=Submit" for n in ids]
+    forms += [f"/vulnerabilities/xss_r/?name={name}" for name in VISITOR_NAMES]
+    return tuple(base_path + page for page in (*DVWA_PAGES, *forms))
+
+
+def _log_uniform(rng: random.Random, low: float, high: float) -> float:
+    return math.exp(rng.uniform(math.log(low), math.log(high)))
+
+
+def draw_habits(
+    rng: random.Random,
+    pages: Sequence[str],
+    *,
+    ssh_admin: bool = False,
+    tries_https: bool = False,
+    stays_all_block: bool = True,
+) -> UserHabits:
+    return UserHabits(
+        think_seconds=_log_uniform(rng, *THINK_SECONDS),
+        page_pool=tuple(rng.sample(pages, round(_log_uniform(rng, *PAGE_POOL_SIZES)))),
+        miss_rate=rng.uniform(0, MAX_MISS_RATE),
+        ssh_admin=ssh_admin,
+        typo_rate=rng.uniform(0, MAX_TYPO_RATE),
+        wrong_names=rng.randint(1, len(WRONG_NAMES)),
+        tries_https=tries_https,
+        stay_seconds=None if stays_all_block else rng.uniform(*STAY_SECONDS),
+    )
+
+
+def available_addresses(
+    pool: Sequence[str], last_end: dict[str, float], now_epoch: float
+) -> list[str]:
+    """Never-used pool addresses first, then those idle for 24 h, longest idle first."""
+    rested = [
+        address
+        for address in pool
+        if address in last_end
+        and now_epoch - last_end[address] >= ADDRESS_REUSE_SECONDS
+    ]
+    return [address for address in pool if address not in last_end] + sorted(
+        rested, key=last_end.__getitem__
+    )
+
+
+def plan_block(
+    block: Block, cfg: Config, rng: random.Random, free_addresses: Sequence[str]
+) -> list[PlannedSession]:
+    """Every session of a block on its own address. All random draws happen here."""
+    size = cfg.block.sizes[block]
+    needed = size.attacks_per_label * len(LABELS) + size.normal_users
+    if len(free_addresses) < needed:
+        raise ConfigError(
+            f"block {block} needs {needed} addresses but only {len(free_addresses)} "
+            f"in block.address_pool are free: {needed - len(free_addresses)} missing. "
+            "Widen block.address_pool or wait until addresses used in the last "
+            "24 hours are free again"
+        )
+    addresses = list(free_addresses[:needed])
+    rng.shuffle(addresses)
+    pages = page_universe(cfg.dvwa.base_path)
+    sessions: list[PlannedSession] = []
+    for label in LABELS:
+        count = size.attacks_per_label
+        fast = round(count * FAST_SHARE) if label in PACED_LABELS else 0
+        paces: list[Pace] = ["fast"] * fast + ["slow"] * (count - fast)
+        rng.shuffle(paces)
+        for index, pace in enumerate(paces):
+            browse = rng.randint(*cfg.block.browse_seconds) if index % 2 else 0
+            sessions.append(
+                PlannedSession(
+                    label=label,
+                    pace=pace,
+                    address=addresses.pop(),
+                    browse_seconds=browse,
+                    habits=draw_habits(rng, pages) if browse else None,
+                )
+            )
+    users = range(size.normal_users)
+    admins = set(rng.sample(users, round(len(users) * SSH_ADMIN_SHARE)))
+    https = set(rng.sample(users, round(len(users) * TRIES_HTTPS_SHARE)))
+    stayers = set(rng.sample(users, round(len(users) * STAYS_ALL_BLOCK_SHARE)))
+    for user in users:
+        habits = draw_habits(
+            rng,
+            pages,
+            ssh_admin=user in admins,
+            tries_https=user in https,
+            stays_all_block=user in stayers,
+        )
+        sessions.append(
+            PlannedSession(NORMAL_LABEL, "slow", addresses.pop(), 0, habits)
+        )
+    return sessions
+
+
+
+def netns_names(address: str) -> tuple[str, str]:
+    """(namespace, ipvlan link) for 192.168.56.N: ("cl-N", "clvN")."""
+    octet = address.rsplit(".", 1)[1]
+    return f"cl-{octet}", f"clv{octet}"
+
+
+def check_netns_safety(
+    netns: str,
+    address: str,
+    *,
+    ip_runner: Callable[[Sequence[str]], str] = _run_ip,
+) -> SafetyReport:
+    """check_safety inside netns, plus no default route and the planned address."""
+
+    def run(argv: Sequence[str]) -> str:
+        return ip_runner(["ip", "netns", "exec", netns, *argv])
+
+    def probe(_source_ip: str, port: int) -> bool:
+        code = f"import socket; socket.create_connection(({TARGET_IP!r}, {port}), 3)"
+        try:
+            run([sys.executable, "-c", code])
+        except SafetyError:
+            return False
+        return True
+
+    default_route = run(["ip", "-4", "route", "show", "default"]).strip()
+    if default_route:
+        raise SafetyError(
+            f"namespace {netns} has a default route ({default_route!r}); "
+            f"it must reach only {LAB_SUBNET}"
+        )
+    report = check_safety(ip_runner=run, probe=probe)
+    if report.attacker_ip != address:
+        raise SafetyError(
+            f"namespace {netns} sends from {report.attacker_ip}, not its planned "
+            f"address {address}"
+        )
+    return report
+
+
+def click_argv(url: str, *, max_time: int = 20) -> list[str]:
+    return ["curl", "-s", "-o", "/dev/null", "--max-time", str(max_time), url]
+
+
+def ssh_login_argv(user: str, password: str) -> list[str]:
+    return [
+        "sshpass",
+        "-p",
+        password,
+        "ssh",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-o",
+        "PubkeyAuthentication=no",
+        "-o",
+        "PreferredAuthentications=password",
+        "-o",
+        "NumberOfPasswordPrompts=1",
+        "-o",
+        "ConnectTimeout=20",
+        f"{user}@{TARGET_IP}",
+        "true",
+    ]
+
+
+class BlockRunner(LabRunner):
+    """Runs a planned block. Every session gets its own namespace and address.
+
+    Each attack session is a thread that takes a "ready" slot of its label (create
+    the namespace, browse) and then an "attack" slot, so at most LANE_WIDTHS of a
+    label attack at once. Normal users are threads that run until the attacks are
+    done plus block.tail_seconds. One lock serializes every write to notes.csv,
+    sessions.jsonl and state.json.
+    """
+
+    def __init__(
+        self,
+        cfg: Config,
+        state: dict[str, Any],
+        rng: random.Random,
+        *,
+        ip_runner: Callable[[Sequence[str]], str] = _run_ip,
+        **kwargs: Any,
+    ):
+        super().__init__(cfg, state, rng, **kwargs)
+        self.ip_runner = ip_runner
+        self._write_lock = threading.Lock()
+        self._lanes = {
+            label: (threading.Semaphore(width), threading.Semaphore(width))
+            for label, width in LANE_WIDTHS.items()
+        }
+        self._lab_interface = ""
+        self._problems = 0
+
+    def run_block(self, sessions: Sequence[PlannedSession]) -> int:
+        try:
+            self._lab_interface = self.safety_checker().interface
+            self._remove_leftover_namespaces()
+        except SafetyError as exc:
+            print(f"error: safety check failed: {exc}", file=sys.stderr)
+            return 1
+        users_stop = threading.Event()
+        attacks = [
+            self._thread(self._attack_session, session)
+            for session in sessions
+            if session.label != NORMAL_LABEL
+        ]
+        users = [
+            self._thread(self._normal_user, session, users_stop)
+            for session in sessions
+            if session.label == NORMAL_LABEL
+        ]
+        for thread in attacks + users:
+            thread.start()
+        for thread in attacks:
+            thread.join()
+        self.stop_event.wait(self.cfg.block.tail_seconds)
+        users_stop.set()
+        for thread in users:
+            thread.join()
+        if self._problems:
+            self.log(
+                f"warning: {self._problems} of {len(sessions)} sessions did not "
+                "finish; see the warnings above"
+            )
+        if self.stop_event.is_set():
+            return 130
+        return 1 if self._problems else 0
+
+    def _thread(
+        self, target: Callable[..., None], session: PlannedSession, *args: Any
+    ) -> threading.Thread:
+        def run() -> None:
+            try:
+                target(session, *args)
+            except Exception as exc:
+                self._problem(f"{session.label} from {session.address} failed: {exc}")
+
+        return threading.Thread(target=run, daemon=True)
+
+    def _problem(self, message: str) -> None:
+        self.log(f"warning: {message}")
+        with self._write_lock:
+            self._problems += 1
+
+    def _acquire(self, slot: threading.Semaphore) -> bool:
+        while not self.stop_event.is_set():
+            if slot.acquire(timeout=0.5):
+                return True
+        return False
+
+    def _attack_session(self, session: PlannedSession) -> None:
+        ready, attack = self._lanes[session.label]
+        if not self._acquire(ready):
+            return
+        holding_ready, holding_attack = True, False
+        try:
+            report = self._open_namespace(session)
+            if report is None:
+                return
+            netns, _ = netns_names(session.address)
+            browse_start = self.clock()
+            finish_browsing = (
+                self._start_browsing(netns, session.habits)
+                if session.browse_seconds and session.habits
+                else None
+            )
+            browsed = not self.stop_event.wait(session.browse_seconds)
+            holding_attack = browsed and self._acquire(attack)
+            attack_start = self.clock()
+            if finish_browsing is not None:
+                self._write_normal_row(
+                    session,
+                    browse_start,
+                    attack_start,
+                    f"browsing before {session.label}",
+                    finish_browsing(),
+                )
+            ready.release()
+            holding_ready = False
+            if holding_attack:
+                self._run_session(
+                    session.label,
+                    report,
+                    session.pace,
+                    netns=netns,
+                    start=attack_start,
+                )
+        finally:
+            if holding_ready:
+                ready.release()
+            try:
+                self._close_namespace(session.address)
+            finally:
+                if holding_attack:
+                    pause = self.cfg.block.port_scan_pause_seconds
+                    # ufw's log limit (about 10 lines, then 3 a minute) is shared
+                    # by every address, so the next scan waits for it to refill.
+                    self.stop_event.wait(
+                        self.rng.uniform(*self.cfg.block.gap_seconds)
+                        + (pause if session.label == "port_scan" else 0)
+                    )
+                    attack.release()
+
+    def _normal_user(
+        self, session: PlannedSession, users_stop: threading.Event
+    ) -> None:
+        habits = session.habits
+        assert habits is not None
+        try:
+            if self._open_namespace(session) is None:
+                return
+            netns, _ = netns_names(session.address)
+            start = self.clock()
+            tally: Counter[str] = Counter()
+            while not users_stop.is_set():
+                stretch_end = (
+                    math.inf
+                    if habits.stay_seconds is None
+                    else self.monotonic() + habits.stay_seconds
+                )
+                while not users_stop.is_set() and self.monotonic() < stretch_end:
+                    self._visit(netns, habits, users_stop, tally)
+                    users_stop.wait(self.rng.uniform(*BREAK_SECONDS))
+                users_stop.wait(self.rng.uniform(*AWAY_SECONDS))
+            self._write_normal_row(session, start, self.clock(), "normal user", tally)
+        finally:
+            self._close_namespace(session.address)
+
+    def _start_browsing(
+        self, netns: str, habits: UserHabits
+    ) -> Callable[[], Counter[str]]:
+        stop = threading.Event()
+        tally: Counter[str] = Counter()
+        thread = threading.Thread(
+            target=self._browse,
+            args=(netns, habits, stop, tally, math.inf),
+            daemon=True,
+        )
+        thread.start()
+
+        def finish() -> Counter[str]:
+            stop.set()
+            thread.join()
+            return tally
+
+        return finish
+
+    def _visit(
+        self,
+        netns: str,
+        habits: UserHabits,
+        stop: threading.Event,
+        tally: Counter[str],
+    ) -> None:
+        if habits.tries_https and self.rng.random() < HTTPS_VISIT_SHARE:
+            https = click_argv(f"https://{TARGET_IP}/", max_time=5)
+            for _ in range(self.rng.randint(1, 2)):
+                self._run_quietly(netns, https, stop)
+                tally["https tries"] += 1
+        if habits.ssh_admin and self.rng.random() < ADMIN_VISIT_SHARE:
+            self._admin_login(netns, habits, stop, tally)
+        visit_end = self.monotonic() + self.rng.uniform(*VISIT_SECONDS)
+        self._browse(netns, habits, stop, tally, visit_end)
+
+    def _browse(
+        self,
+        netns: str,
+        habits: UserHabits,
+        stop: threading.Event,
+        tally: Counter[str],
+        until: float,
+    ) -> None:
+        while not stop.is_set() and self.monotonic() < until:
+            if self.rng.random() < habits.miss_rate:
+                path = self.cfg.dvwa.base_path + self.rng.choice(OLD_LINKS)
+            else:
+                path = self.rng.choice(habits.page_pool)
+            tally["requests"] += 1
+            url = f"http://{TARGET_IP}{path}"
+            if not self._run_quietly(netns, click_argv(url), stop):
+                tally["failed requests"] += 1
+            stop.wait(habits.think_seconds * self.rng.uniform(0.3, 2))
+
+    def _admin_login(
+        self,
+        netns: str,
+        habits: UserHabits,
+        stop: threading.Event,
+        tally: Counter[str],
+    ) -> None:
+        password = self.cfg.ssh.valid_password or ""
+        if self.rng.random() < habits.typo_rate:
+            for _ in range(self.rng.randint(1, 5)):
+                if stop.is_set():
+                    return
+                user = self.rng.choice(WRONG_NAMES[: habits.wrong_names])
+                wrong = password + str(self.rng.randint(0, 9))
+                self._run_quietly(netns, ssh_login_argv(user, wrong), stop)
+                tally["wrong passwords"] += 1
+                stop.wait(self.rng.uniform(*WRONG_PASSWORD_GAP_SECONDS))
+        if stop.is_set():
+            return
+        tally["ssh logins"] += 1
+        if not self._run_quietly(netns, ssh_login_argv(LAB_USER, password), stop):
+            tally["failed ssh logins"] += 1
+
+    def _run_quietly(self, netns: str, argv: list[str], stop: threading.Event) -> bool:
+        """Run argv inside netns without output; True if it exits 0."""
+        try:
+            proc = self.popen(
+                ["ip", "netns", "exec", netns, *argv],
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            return False
+        deadline = self.monotonic() + 60
+        while True:
+            try:
+                return proc.wait(timeout=0.2) == 0
+            except subprocess.TimeoutExpired:
+                if stop.is_set() or self.monotonic() >= deadline:
+                    terminate_process(proc)
+                    return False
+
+    def _write_normal_row(
+        self,
+        session: PlannedSession,
+        start: datetime,
+        end: datetime,
+        what: str,
+        tally: Counter[str],
+    ) -> None:
+        stopped = self.stop_event.is_set()
+        notes = [what, *(f"{key} {count}" for key, count in sorted(tally.items()))]
+        extra: dict[str, Any] = {"tally": dict(tally)}
+        if session.habits:
+            extra["habits"] = {
+                **asdict(session.habits),
+                "page_pool": len(session.habits.page_pool),
+            }
+        self._finalize(
+            label=NORMAL_LABEL,
+            start=start,
+            end=end,
+            argv=click_argv(f"{dvwa_base_url(self.cfg.dvwa)}/"),
+            exit_code=None,
+            status="stopped" if stopped else "completed",
+            notes="; ".join(notes + (["stopped early"] if stopped else [])),
+            log_path=None,
+            extra=extra,
+            from_ip=session.address,
+        )
+
+    def _finalize(self, **kwargs: Any) -> dict[str, Any]:
+        with self._write_lock:
+            return super()._finalize(**kwargs)
+
+    def _mark_address(self, address: str) -> None:
+        with self._write_lock:
+            used = self.state.setdefault(ADDRESS_STATE_KEY, {})
+            used[address] = round(self.clock().timestamp(), 3)
+            save_state(self.cfg.output.state_file, self.state)
+
+    def _open_namespace(self, session: PlannedSession) -> SafetyReport | None:
+        """Create the session's namespace and check it; None if it is not safe."""
+        netns, link = netns_names(session.address)
+        self._mark_address(session.address)
+        try:
+            self._remove_namespace(session.address)
+            for argv in (
+                ["ip", "netns", "add", netns],
+                [
+                    "ip",
+                    "link",
+                    "add",
+                    "link",
+                    self._lab_interface,
+                    "name",
+                    link,
+                    "type",
+                    "ipvlan",
+                    "mode",
+                    "l2",
+                ],
+                ["ip", "link", "set", link, "netns", netns],
+                [
+                    "ip",
+                    "-n",
+                    netns,
+                    "addr",
+                    "add",
+                    f"{session.address}/24",
+                    "dev",
+                    link,
+                ],
+                ["ip", "-n", netns, "link", "set", "lo", "up"],
+                ["ip", "-n", netns, "link", "set", link, "up"],
+            ):
+                self.ip_runner(argv)
+            return check_netns_safety(netns, session.address, ip_runner=self.ip_runner)
+        except SafetyError as exc:
+            self._problem(
+                f"{session.label} from {session.address}: safety check failed, "
+                f"nothing was run: {exc}"
+            )
+            return None
+
+    def _close_namespace(self, address: str) -> None:
+        try:
+            self._remove_namespace(address)
+        except SafetyError as exc:
+            self.log(f"warning: could not delete the namespace of {address}: {exc}")
+        self._mark_address(address)
+
+    def _namespaces(self) -> set[str]:
+        output = self.ip_runner(["ip", "netns", "list"])
+        return {line.split()[0] for line in output.splitlines() if line.strip()}
+
+    def _root_links(self) -> set[str]:
+        output = self.ip_runner(["ip", "-o", "link", "show"])
+        return set(re.findall(r"^\d+:\s+([^\s:@]+)", output, re.MULTILINE))
+
+    def _remove_namespace(self, address: str) -> None:
+        netns, link = netns_names(address)
+        if netns in self._namespaces():
+            self.ip_runner(["ip", "netns", "del", netns])
+        if link in self._root_links():
+            self.ip_runner(["ip", "link", "del", link])
+
+    def _remove_leftover_namespaces(self) -> None:
+        for netns in sorted(filter(NETNS_RE.fullmatch, self._namespaces())):
+            self.ip_runner(["ip", "netns", "del", netns])
+        for link in sorted(filter(LINK_RE.fullmatch, self._root_links())):
+            self.ip_runner(["ip", "link", "del", link])
+
+
+# ---------------------------------------------------------------------------
 # dry run
 # ---------------------------------------------------------------------------
 
@@ -1860,6 +2658,67 @@ def dry_run(
     return 0
 
 
+def describe_habits(habits: UserHabits) -> str:
+    parts = [
+        f"think {habits.think_seconds:.1f}s",
+        f"{len(habits.page_pool)} pages",
+        f"misses {habits.miss_rate:.0%}",
+    ]
+    if habits.ssh_admin:
+        parts.append(
+            f"ssh admin (typos {habits.typo_rate:.0%}, "
+            f"{habits.wrong_names} wrong names)"
+        )
+    if habits.tries_https:
+        parts.append("tries https")
+    if habits.stay_seconds is None:
+        parts.append("stays all block")
+    else:
+        parts.append(f"stays {habits.stay_seconds / 60:.0f} min at a time")
+    return ", ".join(parts)
+
+
+def print_block_plan(
+    block: Block,
+    cfg: Config,
+    sessions: Sequence[PlannedSession],
+    rng: random.Random,
+    *,
+    free_count: int,
+    print_fn: Callable[[str], None] = print,
+) -> None:
+    print_fn(f"block {block} dry run against {TARGET_IP}; nothing will be executed")
+    for session in sessions:
+        if session.label == NORMAL_LABEL and session.habits:
+            pace, detail = "", describe_habits(session.habits)
+        else:
+            plan = build_command_plan(
+                session.label,
+                cfg,
+                rng,
+                Path("<run-dir>"),
+                dry_run=True,
+                pace=session.pace,
+            )
+            browse = (
+                f"browse {session.browse_seconds / 60:.0f} min"
+                if session.browse_seconds
+                else "no browse"
+            )
+            pace, detail = session.pace, f"{browse:<14}  {shlex.join(plan.argv)}"
+        print_fn(f"{session.label:<17} {pace:<4}  {session.address:<15}  {detail}")
+    counts = Counter(session.label for session in sessions)
+    print_fn(
+        "sessions: "
+        + ", ".join(f"{label} {counts[label]}" for label in (*LABELS, NORMAL_LABEL))
+    )
+    print_fn(
+        f"addresses: {len(sessions)} used, {free_count} free of "
+        f"{len(cfg.block.address_pool)} in block.address_pool"
+    )
+    print_fn("dry run: nothing executed")
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -1895,6 +2754,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --once: run the slow version (about 5-12 minutes)",
     )
+    parser.add_argument(
+        "--block",
+        choices=BLOCKS,
+        help=(
+            "run a train or test block: many sessions at once, each from its own "
+            "lab address, plus normal users (needs root; add --dry-run to plan only)"
+        ),
+    )
     return parser
 
 
@@ -1923,17 +2790,87 @@ def _restore_signal_handlers(previous: dict[int, Any]) -> None:
             pass
 
 
+def _print_environment_problems(problems: list[str]) -> None:
+    for problem in problems:
+        print(f"error: {problem}", file=sys.stderr)
+    print(
+        "error: install the missing tools/wordlists or update the config "
+        "before running (nothing was executed).",
+        file=sys.stderr,
+    )
+
+
+def block_mode_config(cfg: Config) -> Config:
+    """cfg with brute_force capped at BLOCK_BRUTE_FORCE_MAX_THREADS hydra threads."""
+    threads = tuple(min(t, BLOCK_BRUTE_FORCE_MAX_THREADS) for t in cfg.ssh.threads)
+    return replace(cfg, ssh=replace(cfg.ssh, threads=threads))
+
+
+def run_block_mode(cfg: Config, block: Block, rng: random.Random, *, dry: bool) -> int:
+    cfg = block_mode_config(cfg)
+    if not dry:
+        if not _running_as_root():
+            print(
+                "error: block mode needs root for network namespaces and nmap -sS; "
+                "run it with sudo (nothing was executed)",
+                file=sys.stderr,
+            )
+            return 1
+        problems = validate_environment(cfg, block=True)
+        if problems:
+            _print_environment_problems(problems)
+            return 1
+        lock_path = cfg.output.state_file.with_name(cfg.output.state_file.name + ".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = lock_path.open("w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(
+                "error: another block is running with this state file; a second one "
+                "would delete its namespaces (nothing was executed)",
+                file=sys.stderr,
+            )
+            return 1
+    try:
+        state = load_state(cfg.output.state_file)
+        free = available_addresses(
+            cfg.block.address_pool, state.get(ADDRESS_STATE_KEY, {}), time.time()
+        )
+        sessions = plan_block(block, cfg, rng, free)
+    except (StateError, ConfigError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if dry:
+        print_block_plan(block, cfg, sessions, rng, free_count=len(free))
+        return 0
+    stop_event = threading.Event()
+    previous_handlers = _install_signal_handlers(stop_event)
+    try:
+        return BlockRunner(cfg, state, rng, stop_event=stop_event).run_block(sessions)
+    except (StateError, OSError) as exc:
+        print(f"error: could not record the session: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        _restore_signal_handlers(previous_handlers)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.slow and not args.once:
         parser.error("--slow only works with --once")
+    if args.block and args.once:
+        parser.error("--block does not work with --once")
     try:
         cfg = load_config(args.config)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     rng = random.Random()
+
+    if args.block:
+        return run_block_mode(cfg, args.block, rng, dry=args.dry_run)
 
     if args.dry_run:
         try:
@@ -1944,13 +2881,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     problems = validate_environment(cfg)
     if problems:
-        for problem in problems:
-            print(f"error: {problem}", file=sys.stderr)
-        print(
-            "error: install the missing tools/wordlists or update the config "
-            "before running (nothing was executed).",
-            file=sys.stderr,
-        )
+        _print_environment_problems(problems)
         return 1
 
     try:
