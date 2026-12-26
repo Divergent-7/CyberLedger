@@ -196,7 +196,7 @@ logs:
 | -------------------- | ------------------------------------------------------------------------------- | ------------ |
 | `ip`                 | Source IP of the snapshot                                                       | **No**       |
 | `ts`                 | Snapshot time: the batch's `ingested_at`, UTC with microseconds                 | **No**       |
-| `session_id`         | Attack: a stable hash of its notes row. Normal: one per IP per day (`--tz` day) | **No**       |
+| `session_id`         | Attack: a stable hash of its notes row. Normal: one per row per day (in `--tz`) | **No**       |
 | `label`              | The notes `label` (`normal`, `brute_force`, `port_scan`, …), lower-cased        | Target       |
 | `rule_score`         | 0–100 rule score of the snapshot, for comparison with the model (see below)     | **No**       |
 | `total_events`       | Events from the IP in the window                                                | Yes          |
@@ -228,7 +228,7 @@ events get the same score in both. The rules changed when they became the only c
 ### Labels from notes.csv
 
 `notes.csv` has the columns `start,end,from_ip,label,tool_and_command,notes`. Times are the
-attacker's local wall clock (`YYYY-MM-DD HH:MM`) with no time zone, so `--tz` (an IANA name such
+attacker's local wall clock (`YYYY-MM-DD HH:MM`, seconds optional as `HH:MM:SS`) with no time zone, so `--tz` (an IANA name such
 as `Africa/Cairo`) is required whenever the file has rows. Labelling happens on your machine:
 
 | Snapshot                                                                     | Result                                      |
@@ -236,7 +236,7 @@ as `Africa/Cairo`) is required whenever the file has rows. Labelling happens on 
 | From an attack row's `from_ip`, with `ts` in `[start, end + 60 min]`         | That row's `label`, `session_id` = row hash |
 | Inside two attack windows of the same IP at once                             | Dropped: `overlapping_attacks`              |
 | Only inside a failed attack row's window (its `notes` start with `error:`)   | Dropped: `failed_session`                   |
-| From an IP with a `normal` row covering `ts` (`[start, end]`)                | `normal`, one session per IP per day        |
+| From an IP with a `normal` row covering `ts` (`[start, end]`)                | `normal`, one session per row per day       |
 | From an IP with attack rows, outside every attack window (and no normal row) | Dropped: `outside_attack_window`            |
 | From an IP with only `normal` rows, outside all of them                      | Dropped: `outside_normal_window`            |
 | From an IP that no notes row mentions                                        | Dropped: `ip_not_in_notes`                  |

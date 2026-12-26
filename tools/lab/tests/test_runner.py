@@ -252,7 +252,7 @@ def test_run_fails_loudly_when_end_time_is_already_past(cfg, capsys):
     )
 
     assert runner.run(end_time=now - timedelta(days=3)) == 1
-    assert "end_time 2026-12-23 09:00 is already in the past" in capsys.readouterr().err
+    assert "end_time 2026-12-23 09:00:00 is already in the past" in capsys.readouterr().err
     assert not cfg.output.notes_csv.exists()
 
 

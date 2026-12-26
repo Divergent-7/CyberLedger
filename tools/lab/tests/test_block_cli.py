@@ -78,7 +78,7 @@ def test_block_dry_run_caps_brute_force_at_4_hydra_threads(config_path, capsys):
     assert max(hydra_threads) <= 4
 
 
-def test_block_dry_run_skips_addresses_used_in_the_last_24_hours(config_path, capsys):
+def test_block_dry_run_skips_addresses_used_in_the_last_70_minutes(config_path, capsys):
     pool = [f"192.168.56.{n}" for n in range(115, 255)]
     recent = {address: time.time() - 3600 for address in pool[:100]}
     state = {**attack_runner._empty_state(), attack_runner.ADDRESS_STATE_KEY: recent}
