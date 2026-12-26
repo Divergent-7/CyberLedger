@@ -268,6 +268,18 @@ def test_the_port_scan_pause_holds_the_slot_before_the_next_scan(block_cfg):
     assert second_start - first_end >= 0.6
 
 
+def test_browsing_holds_no_slot_so_the_next_attack_waits_only_for_the_tool(block_cfg):
+    # Two brute_force sessions share one lane and each browses 1 s first. The second
+    # browses while the first browses and attacks, so its attack follows the first
+    # one's 0.05 s tool run, not another full second of browsing.
+    sessions = [attack("brute_force", 150, browse=1), attack("brute_force", 151, browse=1)]
+    code, _, tools, _ = run_block(block_cfg, sessions)
+    assert code == 0
+    (first_start, first_end), (second_start, _) = sorted(tools.runs["brute_force"])
+    assert second_start - first_end < 0.5
+    assert second_start - first_start < 1
+
+
 def test_rows_use_planned_addresses_and_browsing_ends_at_the_attack(block_cfg):
     sessions = [
         attack("port_scan", 130, browse=1),

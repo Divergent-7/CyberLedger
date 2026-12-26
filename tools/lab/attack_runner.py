@@ -2231,9 +2231,10 @@ def ssh_login_argv(user: str, password: str) -> list[str]:
 class BlockRunner(LabRunner):
     """Runs a planned block. Every session gets its own namespace and address.
 
-    Each attack session is a thread that takes a "ready" slot of its label (create
-    the namespace, browse) and then an "attack" slot, so at most LANE_WIDTHS of a
-    label attack at once. Normal users are threads that run until the attacks are
+    Each attack session is a thread that opens its namespace at block start, browses
+    if planned, and waits for a slot of its label, so at most LANE_WIDTHS of a label
+    attack at once. Browsing holds no slot: an attacker keeps browsing until its slot
+    frees, so its browsing lasts at least browse_seconds. Normal users are threads that run until the attacks are
     done plus block.tail_seconds. One lock serializes every write to notes.csv,
     sessions.jsonl and state.json.
     """
@@ -2251,8 +2252,7 @@ class BlockRunner(LabRunner):
         self.ip_runner = ip_runner
         self._write_lock = threading.Lock()
         self._lanes = {
-            label: (threading.Semaphore(width), threading.Semaphore(width))
-            for label, width in LANE_WIDTHS.items()
+            label: threading.Semaphore(width) for label, width in LANE_WIDTHS.items()
         }
         self._lab_interface = ""
         self._problems = 0
@@ -2315,10 +2315,8 @@ class BlockRunner(LabRunner):
         return False
 
     def _attack_session(self, session: PlannedSession) -> None:
-        ready, attack = self._lanes[session.label]
-        if not self._acquire(ready):
-            return
-        holding_ready, holding_attack = True, False
+        attack = self._lanes[session.label]
+        holding_attack = False
         try:
             report = self._open_namespace(session)
             if report is None:
@@ -2341,8 +2339,6 @@ class BlockRunner(LabRunner):
                     f"browsing before {session.label}",
                     finish_browsing(),
                 )
-            ready.release()
-            holding_ready = False
             if holding_attack:
                 self._run_session(
                     session.label,
@@ -2352,8 +2348,6 @@ class BlockRunner(LabRunner):
                     start=attack_start,
                 )
         finally:
-            if holding_ready:
-                ready.release()
             try:
                 self._close_namespace(session.address)
             finally:
