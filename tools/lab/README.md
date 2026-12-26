@@ -154,7 +154,7 @@ the 3-day recording.
 
 - `notes.csv`: columns exactly
   `start,end,from_ip,label,tool_and_command,notes`; times are
-  `YYYY-MM-DD HH:MM` local. A row is appended only after the session ends,
+  `YYYY-MM-DD HH:MM:SS` local. A row is appended only after the session ends,
   then flushed and fsynced.
 - `sessions.jsonl`: one JSON object per session with full argv, exact
   start/end times to the second, exit code, status, notes and log path.

@@ -2,7 +2,7 @@
  * `notes.csv` (the cyber team's session log) and the labelling rules of the training table.
  *
  * Columns: `start,end,from_ip,label,tool_and_command,notes`. `start` / `end` are local wall
- * times `YYYY-MM-DD HH:MM` on the attacker's clock, with no time zone, so `--tz` says which.
+ * times `YYYY-MM-DD HH:MM[:SS]` on the attacker's clock, with no time zone, so `--tz` says which.
  */
 import { createHash } from "node:crypto";
 
@@ -121,16 +121,26 @@ function zoneOffsetMs(tz: string, ms: number): number {
   return asUtc - Math.floor(ms / 1000) * 1000;
 }
 
-const LOCAL_TIME = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/;
+const LOCAL_TIME = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/;
 
-/** `YYYY-MM-DD HH:MM` wall time in `tz` → UTC epoch ms, or null if malformed. */
+/** `YYYY-MM-DD HH:MM[:SS]` wall time in `tz` → UTC epoch ms, or null if malformed. */
 export function parseLocalTime(text: string, tz: string): number | null {
   const match = LOCAL_TIME.exec(text.trim());
   if (!match) return null;
-  const [, y, mo, d, h, mi] = match.map(Number) as [number, number, number, number, number, number];
-  const wall = Date.UTC(y, mo - 1, d, h, mi);
+  const [, y, mo, d, h, mi, s] = match.map((part) => Number(part ?? 0)) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const wall = Date.UTC(y, mo - 1, d, h, mi, s);
   const check = new Date(wall);
-  if (check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d || h > 23 || mi > 59) return null;
+  if (check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d || h > 23 || mi > 59 || s > 59) {
+    return null;
+  }
   // Two passes settle the offset across a DST change.
   let utc = wall - zoneOffsetMs(tz, wall);
   utc = wall - zoneOffsetMs(tz, utc);
@@ -181,7 +191,10 @@ export function parseNotes(text: string, tz: string | undefined): NotesRow[] {
     const get = (column: (typeof NOTES_COLUMNS)[number]) =>
       (record[index[column] ?? -1] ?? "").trim();
     const fail = (message: string) =>
-      usageError(`notes.csv line ${line}: ${message}`, "Times are local `YYYY-MM-DD HH:MM`.");
+      usageError(
+        `notes.csv line ${line}: ${message}`,
+        "Times are local `YYYY-MM-DD HH:MM` or `YYYY-MM-DD HH:MM:SS`.",
+      );
 
     const startMs = parseLocalTime(get("start"), tz);
     const endMs = parseLocalTime(get("end"), tz);

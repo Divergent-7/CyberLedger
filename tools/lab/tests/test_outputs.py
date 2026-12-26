@@ -62,16 +62,16 @@ def test_append_csv_row_writes_header_once_and_flushes_fsyncs(
         "notes",
     ]
     assert rows[1] == [
-        "2026-12-20 09:05",
-        "2026-12-20 09:12",
+        "2026-12-20 09:05:12",
+        "2026-12-20 09:12:47",
         "192.168.56.101",
         "port_scan",
         "nmap -sS -T4 --top-ports 1000 192.168.56.102",
         "exit code 0",
     ]
     assert rows[2] == [
-        "2026-12-20 11:00",
-        "2026-12-20 11:04",
+        "2026-12-20 11:00:01",
+        "2026-12-20 11:04:09",
         "192.168.56.101",
         "brute_force",
         "hydra -I -l testuser -P pw.txt ssh://192.168.56.102",
@@ -80,10 +80,11 @@ def test_append_csv_row_writes_header_once_and_flushes_fsyncs(
     assert len(rows) == 3
 
 
-def test_csv_timestamps_are_minute_precision_local_time():
+def test_csv_timestamps_are_second_precision_local_time():
+    # Minutes alone would start an attack's label window up to 59 s early, over the
+    # browsing row that ends when the attack starts.
     value = datetime(2026, 12, 20, 9, 5, 59, 123456)
-    assert format_csv_time(value) == "2026-12-20 09:05"
-    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", format_csv_time(value))
+    assert format_csv_time(value) == "2026-12-20 09:05:59"
 
 
 def test_append_jsonl_writes_full_records_and_fsyncs(tmp_path, monkeypatch):

@@ -228,7 +228,7 @@ events get the same score in both. The rules changed when they became the only c
 ### Labels from notes.csv
 
 `notes.csv` has the columns `start,end,from_ip,label,tool_and_command,notes`. Times are the
-attacker's local wall clock (`YYYY-MM-DD HH:MM`) with no time zone, so `--tz` (an IANA name such
+attacker's local wall clock (`YYYY-MM-DD HH:MM`, seconds optional as `HH:MM:SS`) with no time zone, so `--tz` (an IANA name such
 as `Africa/Cairo`) is required whenever the file has rows. Labelling happens on your machine:
 
 | Snapshot                                                                     | Result                                      |

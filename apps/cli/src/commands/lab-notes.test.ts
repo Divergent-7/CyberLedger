@@ -32,6 +32,9 @@ describe("notes.csv parsing", () => {
     expect(parseLocalTime("2026-07-01 10:00", "Europe/London")).toBe(at("2026-07-01T09:00:00Z"));
     expect(parseLocalTime("2026-12-01 10:00", "Europe/London")).toBe(at("2026-12-01T10:00:00Z"));
     expect(parseLocalTime("2026-12-19 10:00", "UTC")).toBe(at("2026-12-19T10:00:00Z"));
+    expect(parseLocalTime("2026-12-19 10:00:42", "Africa/Cairo")).toBe(at("2026-12-19T08:00:42Z"));
+    expect(parseLocalTime("2026-12-19 10:00:60", "UTC")).toBeNull();
+    expect(parseLocalTime("2026-12-19 10:00:5", "UTC")).toBeNull();
     expect(parseLocalTime("2026-02-30 10:00", "UTC")).toBeNull();
     expect(parseLocalTime("2026-12-19 25:00", "UTC")).toBeNull();
     expect(parseLocalTime("19/12/2026 10:00", "UTC")).toBeNull();
