@@ -12,8 +12,8 @@ from attack_runner import (
     validate_environment,
 )
 
-WORDLIST_TOOLS = ("gobuster", "ffuf", "dirb")
-EXTENSION_FLAG = {"gobuster": "-x", "ffuf": "-e", "dirb": "-X"}
+WORDLIST_TOOLS = ("gobuster", "ffuf")
+EXTENSION_FLAG = {"gobuster": "-x", "ffuf": "-e"}
 SLOW_MIN_SECONDS = 5 * 60
 
 
@@ -47,8 +47,7 @@ def requests(result):
     tool = result.argv[0]
     flag = EXTENSION_FLAG[tool]
     extensions = len(value(result.argv, flag).split(",")) if flag in result.argv else 0
-    per_path = max(1, extensions) if tool == "dirb" else 1 + extensions
-    return len(paths(result)) * per_path
+    return len(paths(result)) * (1 + extensions)
 
 
 def test_sessions_vary_tool_wordlist_paths_extensions_and_user_agent(cfg, tmp_path):
@@ -103,7 +102,6 @@ def test_every_tool_runs_unattended_and_only_against_the_target(cfg, tmp_path, t
             unattended = {
                 "gobuster": ["-q"],
                 "ffuf": ["-s", "-noninteractive"],
-                "dirb": ["-S", "-r"],
                 "nikto": ["-nointeractive"],
             }[tool]
             assert all(flag in argv for flag in unattended)
@@ -119,10 +117,8 @@ def test_slow_scan_is_one_paced_thread_lasting_5_minutes_within_the_timeout(
         delay = {
             "gobuster": lambda: int(value(argv, "--delay").removesuffix("ms")) / 1000,
             "ffuf": lambda: float(value(argv, "-p")),
-            "dirb": lambda: int(value(argv, "-z")) / 1000,
         }[tool]()
-        if tool != "dirb":
-            assert value(argv, "-t") == "1"
+        assert value(argv, "-t") == "1"
         seconds = requests(result) * delay
         assert SLOW_MIN_SECONDS * 0.98 <= seconds <= 8 * 60 * 1.02
         assert seconds < cfg.timeouts_seconds["web_scan"]
@@ -146,15 +142,6 @@ def test_nikto_always_ends_before_the_timeout(cfg, tmp_path):
             maxtime = int(value(argv, "-maxtime").removesuffix("s"))
             assert maxtime < cfg.timeouts_seconds["web_scan"]
             assert ("-Pause" in argv) == (pace == "slow")
-
-
-def test_fast_scans_stay_small_enough_for_single_threaded_dirb(cfg, tmp_path):
-    # dirb has one thread and no delay: 9,000 requests take a few minutes even at
-    # 50 ms a response, well inside the 15-minute timeout.
-    for seed in range(60):
-        result = plan(cfg, tmp_path, seed=seed, which=only("dirb"))
-        assert "-z" not in result.argv
-        assert requests(result) <= 9000
 
 
 def test_missing_wordlists_are_skipped(cfg, tmp_path):

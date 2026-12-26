@@ -172,7 +172,7 @@ def test_validate_environment_reports_missing_tools_and_wordlists(cfg, tmp_path)
     problems = validate_environment(cfg, which=lambda tool: None)
     joined = "\n".join(problems)
     assert "nmap" in joined and "hydra" in joined and "sqlmap" in joined
-    assert "install gobuster, ffuf, dirb or nikto" in joined
+    assert "install gobuster, ffuf or nikto" in joined
 
     cfg_missing = replace(
         cfg,
@@ -199,7 +199,7 @@ def test_nikto_does_not_require_a_web_wordlist(cfg, tmp_path):
     problems = validate_environment(
         cfg_missing,
         which=lambda tool: "/usr/bin/nikto" if tool == "nikto" else (
-            None if tool in ("gobuster", "ffuf", "dirb") else f"/usr/bin/{tool}"
+            None if tool in ("gobuster", "ffuf") else f"/usr/bin/{tool}"
         ),
     )
     assert problems == []

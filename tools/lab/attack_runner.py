@@ -1247,8 +1247,8 @@ def build_sql_injection_argv(
 
 
 # How often each web scanner is picked when installed; nikto finds no paths, so it
-# is the rare pick.
-WEB_SCAN_TOOLS = {"gobuster": 3, "ffuf": 3, "dirb": 2, "nikto": 1}
+# is the rare pick. No dirb: Kali's 2.22 crashed after 2 requests in every lab run.
+WEB_SCAN_TOOLS = {"gobuster": 3, "ffuf": 3, "nikto": 1}
 WEB_SCAN_EXTENSIONS = ("php", "txt", "bak", "html", "old", "zip")
 BROWSER_USER_AGENTS = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -1295,20 +1295,7 @@ def _ffuf_argv(url: str, scan: PathScan) -> list[str]:
     return [*argv, "-s", "-noninteractive"]
 
 
-def _dirb_argv(url: str, scan: PathScan) -> list[str]:
-    # dirb is single-threaded and has no timeout flag. -S drops its per-word
-    # progress lines and -r keeps it to one pass over the site root.
-    argv = ["dirb", url, str(scan.words_file), "-S", "-r"]
-    if scan.delay_ms:
-        argv += ["-z", str(scan.delay_ms)]
-    if scan.extensions:
-        argv += ["-X", ",".join(f".{ext}" for ext in scan.extensions)]
-    if scan.user_agent:
-        argv += ["-a", scan.user_agent]
-    return argv
-
-
-PATH_SCANNERS = {"gobuster": _gobuster_argv, "ffuf": _ffuf_argv, "dirb": _dirb_argv}
+PATH_SCANNERS = {"gobuster": _gobuster_argv, "ffuf": _ffuf_argv}
 
 
 def _nikto_argv(
@@ -1334,7 +1321,7 @@ def usable_web_wordlists(cfg: WebConfig) -> list[Path]:
 
 def web_scan_problem(cfg: WebConfig, installed: Sequence[str]) -> str | None:
     if not installed:
-        return "web scanner not found on PATH: install gobuster, ffuf, dirb or nikto"
+        return "web scanner not found on PATH: install gobuster, ffuf or nikto"
     if "nikto" not in installed and not usable_web_wordlists(cfg):
         return "no web wordlist found (web.wordlists): " + ", ".join(
             str(path) for path in cfg.wordlists
@@ -1376,9 +1363,8 @@ def build_web_scan_plan(
         if rng.random() < 0.4
         else ()
     )
-    # gobuster and ffuf try each path bare and with every extension; dirb only
-    # with the extensions.
-    per_path = max(1, len(extensions)) if tool == "dirb" else 1 + len(extensions)
+    # Each path is tried bare and with every extension.
+    per_path = 1 + len(extensions)
     # A slow scan is one thread sending 1,500-3,000 requests over 5-8 minutes.
     # A short wordlist gets longer gaps between requests, up to 1 s.
     slow = pace == "slow"
