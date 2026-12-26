@@ -23,6 +23,8 @@ class ModelMetadata(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     dummy: bool = False
+    # Below this the model is sure the traffic is normal. None: it never lowers a rule score.
+    threshold_low: float | None = Field(default=None, ge=0, le=1)
     threshold: float = Field(ge=0, le=1)
     threshold_high: float = Field(ge=0, le=1)
     sklearn_version: str
@@ -33,6 +35,8 @@ class ModelMetadata(BaseModel):
     def _check_consistent(self) -> ModelMetadata:
         if self.threshold_high < self.threshold:
             raise ValueError("threshold_high is below threshold")
+        if self.threshold_low is not None and self.threshold < self.threshold_low:
+            raise ValueError("threshold is below threshold_low")
         if self.score_method == "normal_quantiles":
             quantiles = self.normal_quantiles or []
             if len(quantiles) != 101 or quantiles != sorted(quantiles):
@@ -60,6 +64,7 @@ class AnomalyModel:
             score = np.interp(unusual, self.metadata.normal_quantiles, np.linspace(0, 1, 101))
         return ModelResult(
             score=float(score),
+            threshold_low=self.metadata.threshold_low,
             threshold=self.metadata.threshold,
             threshold_high=self.metadata.threshold_high,
         )

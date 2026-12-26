@@ -41,6 +41,11 @@ def test_two_labs_with_the_same_ids_stay_separate(tmp_path):
     assert len(np.unique(table.session)) == len(np.unique(table.address)) == 48
 
 
+def test_a_normal_address_recorded_past_midnight_counts_once():
+    row = {"ip": "192.168.56.115", "label": "normal", "session_id": "before"}
+    assert train.session_key("lab1", row) == train.session_key("lab1", row | {"session_id": "after"})
+
+
 def test_every_session_weighs_the_same_within_its_side(tmp_path):
     table = train.read_tables([("lab1", write_table(tmp_path / "lab.csv"))])
     weights = train.session_weights(table)
@@ -64,6 +69,17 @@ def test_held_out_scores_never_come_from_a_model_that_saw_the_address(tmp_path):
     )  # fmt: skip
     kind = train.Kind(fit=lambda part: np.unique(part.x[:, 0]), raw_score=seen)
     assert train.held_out_scores(kind, marked).max() == 0
+
+
+def test_a_sure_model_lowers_only_medium_scores_without_probes():
+    x = np.zeros((4, len(train.FEATURES)))
+    x[3, train.FEATURES.index("sensitive_probes")] = 1
+    ids = np.arange(4).astype(str)
+    table = train.Table(x, ids, ids, ids, rule_score=np.array([40, 64, 65, 50]))
+    sure = np.full(4, 0.1)
+    opened = train.flags_for(table, sure, 0.2, 0.9, 0.98)["rules + model"]
+    assert opened.tolist() == [False, False, True, True]
+    assert train.flags_for(table, sure, None, 0.9, 0.98)["rules + model"].all()
 
 
 def test_training_writes_models_that_the_app_loads_and_that_catch_the_attack(tmp_path):

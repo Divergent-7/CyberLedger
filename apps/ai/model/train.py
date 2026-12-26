@@ -36,6 +36,12 @@ FOLDS = 5
 NORMAL = "normal"
 # INCIDENT_CREATION_THRESHOLD in apps/api/src/correlation/fallback-scorer.ts.
 RULE_THRESHOLD = 40
+# MODEL_LOWERS_BELOW in apps/api/src/correlation/model-score.ts.
+LOWERS_BELOW = 65
+# Below this attack probability the model may keep a medium rule score from opening an incident.
+# Chosen on both labs' train blocks: at 0.2 no attack was lost and none was reported more than
+# 21 s later, also when training on one lab and testing on the other.
+THRESHOLD_LOW = 0.2
 # Share of normal sessions that may cross each threshold on the train block.
 FALSE_ALARM_SHARE = 0.05
 FALSE_ALARM_SHARE_HIGH = 0.02
@@ -59,6 +65,11 @@ class Table:
         return Table(*(getattr(self, name)[mask] for name in self.__dataclass_fields__))
 
 
+def session_key(lab: str, row: dict[str, str]) -> str:
+    """`lab export` starts a new normal session at midnight. Count a normal address once."""
+    return f"{lab}:{NORMAL}:{row['ip']}" if row["label"] == NORMAL else f"{lab}:{row['session_id']}"
+
+
 def read_tables(sources: Sequence[tuple[str, Path]]) -> Table:
     """One table. The lab name goes in front of ids, because both labs use the same addresses."""
     rows: list[tuple[str, dict[str, str]]] = []
@@ -73,7 +84,7 @@ def read_tables(sources: Sequence[tuple[str, Path]]) -> Table:
     return Table(
         x=x,
         label=np.array([row["label"] for _, row in rows]),
-        session=np.array([f"{lab}:{row['session_id']}" for lab, row in rows]),
+        session=np.array([session_key(lab, row) for lab, row in rows]),
         address=np.array([f"{lab}:{row['ip']}" for lab, row in rows]),
         rule_score=np.array([float(row["rule_score"]) for _, row in rows]),
     )
@@ -175,10 +186,23 @@ def report(title: str, table: Table, flags: dict[str, np.ndarray]) -> dict[str, 
     return results
 
 
-def flags_for(table: Table, scores: np.ndarray, low: float, high: float) -> dict[str, np.ndarray]:
-    """`rules + model` is what opens an incident in the app: see combineScores in model-score.ts."""
-    rules = table.rule_score >= RULE_THRESHOLD
-    return {"model": scores >= low, "rules + model": rules | (scores >= high)}
+def threshold_low(name: str, threshold: float) -> float | None:
+    """An Isolation Forest never saw an attack, so it can't say that something isn't one."""
+    return None if name == "isolation_forest" else min(THRESHOLD_LOW, threshold)
+
+
+def flags_for(
+    table: Table, scores: np.ndarray, low: float | None, middle: float, high: float
+) -> dict[str, np.ndarray]:
+    """`rules + model` is what opens an incident in the app: see combineScores in model-score.ts.
+
+    The table has no rule signals. Of the ones the app never lowers, it only shows the probes.
+    """
+    opens = table.rule_score >= RULE_THRESHOLD
+    if low is not None:
+        probes = table.x[:, FEATURES.index("sensitive_probes")] > 0
+        opens = opens & ~((table.rule_score < LOWERS_BELOW) & ~probes & (scores < low))
+    return {"model": scores >= middle, "rules + model": opens | (scores >= high)}
 
 
 def save(
@@ -189,6 +213,7 @@ def save(
         "model_type": name,
         "dummy": False,
         "trained_on": source,
+        "threshold_low": threshold_low(name, low),
         "threshold": low,
         "threshold_high": high,
         "sklearn_version": sklearn.__version__,
@@ -235,11 +260,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         low = threshold_for(normal_peaks, FALSE_ALARM_SHARE)
         high = threshold_for(normal_peaks, FALSE_ALARM_SHARE_HIGH)
         model = kind.fit(train)
-        for flag, value in flags_for(train, raw, low, high).items():
+        for flag, value in flags_for(train, raw, threshold_low(name, low), low, high).items():
             train_flags[f"{name}: {flag}"] = value
         if test:
             test_raw = kind.raw_score(model, test.x)
-            for flag, value in flags_for(test, test_raw, low, high).items():
+            for flag, value in flags_for(
+                test, test_raw, threshold_low(name, low), low, high
+            ).items():
                 test_flags[f"{name}: {flag}"] = value
         source = ", ".join(f"{lab} ({path.name})" for lab, path in args.train)
         save(args.out / name, name, model, low, high, raw[~train.attack], source)
