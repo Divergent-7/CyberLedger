@@ -1991,7 +1991,9 @@ LANE_WIDTHS = {
 # the normal users' admin logins.
 BLOCK_BRUTE_FORCE_MAX_THREADS = 4
 ADDRESS_STATE_KEY = "address_last_end_epoch"
-ADDRESS_REUSE_SECONDS = 24 * 60 * 60
+# lab export labels an attack's address until 60 min after it ends, and the backend's
+# per-IP profile looks back up to 65 min, so the next person on an address starts clean.
+ADDRESS_REUSE_SECONDS = 70 * 60
 FAST_SHARE = 0.4
 SSH_ADMIN_SHARE = 0.4
 TRIES_HTTPS_SHARE = 0.3
@@ -2097,7 +2099,7 @@ def draw_habits(
 def available_addresses(
     pool: Sequence[str], last_end: dict[str, float], now_epoch: float
 ) -> list[str]:
-    """Never-used pool addresses first, then those idle for 24 h, longest idle first."""
+    """Never-used pool addresses first, then those idle for 70 min, longest idle first."""
     rested = [
         address
         for address in pool
@@ -2120,7 +2122,7 @@ def plan_block(
             f"block {block} needs {needed} addresses but only {len(free_addresses)} "
             f"in block.address_pool are free: {needed - len(free_addresses)} missing. "
             "Widen block.address_pool or wait until addresses used in the last "
-            "24 hours are free again"
+            "70 minutes are free again"
         )
     addresses = list(free_addresses[:needed])
     rng.shuffle(addresses)

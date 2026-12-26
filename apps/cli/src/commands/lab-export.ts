@@ -409,7 +409,7 @@ export function registerLabCommands(program: Command, deps: CliDeps): void {
       ])}
 Labelling (client-side, from notes.csv):
   attack row (label not "normal")  labels its from_ip in [start, end + 60 min], session_id = hash of the row
-  normal row                       labels its from_ip in [start, end] "normal", one session per IP per day
+  normal row                       labels its from_ip in [start, end] "normal", one session per row per day
   dropped                          IP not in notes, outside every attack window, outside its normal
                                    windows, inside two attack windows at once, or inside a failed
                                    session's window (notes "error: ...") (counted in the summary)

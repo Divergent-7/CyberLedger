@@ -167,8 +167,9 @@ the host-only network or start the victim VM and try again.
 
 ## Block mode
 
-Block mode records a whole training or test set in one sitting: about 100
-labelled sessions in about 4 hours, instead of 10 sessions a day. Run it on the
+Block mode records a whole training or test set in one sitting. The train and
+test blocks together record 100 attack sessions in about 4 hours, instead of 10
+sessions a day. Run it on the
 Kali VM. Don't run `normal-traffic.sh` during a block. That script belongs to
 the daily mode, and block mode plays its own normal users.
 
@@ -186,8 +187,9 @@ In a block:
   After a scan, its lane waits 200 seconds more, because ufw's log limit is
   shared by every address. `brute_force` uses at most 4 hydra threads.
 - Paced attacks run fast 40% of the time. Every second attack of a label first
-  browses DVWA for 10 to 60 minutes. That browsing gets its own `normal` row,
-  which ends when the attack starts.
+  browses DVWA for at least 10 to 60 minutes, and keeps browsing until its lane
+  is free. Browsing doesn't hold the lane. That browsing gets its own `normal`
+  row, which ends when the attack starts.
 - Normal users browse DVWA until 10 minutes after the last attack ends. Each
   user has an address and habits of their own: think time, page count, old
   links that 404, and HTTPS tries. 40% of them also log in over SSH as
@@ -198,10 +200,11 @@ In a block:
 | `train` | 12                | 16           | 76        |
 | `test`  | 8                 | 12           | 52        |
 
-A block uses never-used addresses first. It uses an address again only 24
-hours after that address's last session, because `lab export` labels an
-attack's address until an hour after the attack ends. Separate addresses also
-keep the train and test sets apart. `state.json` stores each address's last
+A block uses never-used addresses first. It uses an address again only 70
+minutes after that address's last session: `lab export` labels an attack's
+address until an hour after the attack ends, and the backend's per-IP profile
+looks back up to 65 minutes. The address isn't a model input, so reusing one
+doesn't mix the train and test sets. `state.json` stores each address's last
 use under `address_last_end_epoch`. If the pool has too few free addresses, the
 block stops before it runs anything and says how many are missing. The `block`
 section of `config.example.json` holds the sizes, the pool and the timings.
@@ -240,8 +243,9 @@ Record the two blocks:
    `apps/cli/README.md`), and check that every session in `notes.csv` has rows.
 4. Run `--block test` the same way, then export it.
 
-Each `slow_brute_force` session takes about 40 minutes, because sshd drops idle
-logins after 120 seconds. That makes a block take about 4 hours.
+A simulation puts the train block at about 2 hours and the test block at about
+1.5 hours. `slow_brute_force` sets the pace: each session takes about 40
+minutes, because sshd drops idle logins after 120 seconds.
 
 Ctrl+C or SIGTERM stops the whole block. The runner kills every tool, writes
 the attack rows marked `stopped early`, ends the normal rows at the stop time,

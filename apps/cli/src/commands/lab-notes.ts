@@ -243,8 +243,9 @@ export class Labeller {
    *   covering one snapshot drop it (`overlapping_attacks`).
    * - Otherwise a failed attack row (notes `error: ...`) covering it in that window drops it
    *   (`failed_session`); a failed row never labels or overlaps.
-   * - Otherwise a `normal` row covering `[start, end]` labels it `normal`, one session per IP
-   *   per local day.
+   * - Otherwise a `normal` row covering `[start, end]` labels it `normal`, one session per row
+   *   per local day. Per row, not per IP: block mode reuses an address for another person
+   *   the same day, 70 minutes after its last session.
    * - Otherwise it is dropped: `outside_attack_window` if the IP has attack rows,
    *   `outside_normal_window` if it has only normal rows, `ip_not_in_notes` if it has none.
    */
@@ -263,9 +264,14 @@ export class Labeller {
     const [attack] = ran;
     if (attack) return { kept: true, label: attack.label, sessionId: attack.sessionId };
     if (covering.length > 0) return { kept: false, reason: "failed_session" };
-    if (normals.some((row) => tsMs >= row.startMs && tsMs <= row.endMs)) {
+    const normal = normals.find((row) => tsMs >= row.startMs && tsMs <= row.endMs);
+    if (normal) {
       const day = localDay(tsMs, this.tz);
-      return { kept: true, label: NORMAL_LABEL, sessionId: stableId(["normal", key, day]) };
+      return {
+        kept: true,
+        label: NORMAL_LABEL,
+        sessionId: stableId(["normal", normal.sessionId, day]),
+      };
     }
     return {
       kept: false,

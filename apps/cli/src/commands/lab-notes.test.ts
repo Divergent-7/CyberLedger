@@ -107,7 +107,7 @@ describe("labelling rules", () => {
     });
   });
 
-  it("labels normal personas inside their windows with one session per IP per local day", () => {
+  it("labels normal personas inside their windows with one session per row per local day", () => {
     const morning = label("192.168.56.20", "2026-12-19T07:00:00Z");
     const evening = label("192.168.56.20", "2026-12-19T15:59:00Z");
     expect(morning).toMatchObject({ kept: true, label: "normal" });
@@ -123,6 +123,21 @@ describe("labelling rules", () => {
     const day1 = nextDay.label("192.168.56.20", at("2026-12-19T10:00:00Z"));
     const day2 = nextDay.label("192.168.56.20", at("2026-12-20T10:00:00Z"));
     expect(day1.kept && day2.kept && day1.sessionId !== day2.sessionId).toBe(true);
+    // Block mode reuses an address for another person later the same day.
+    const reused = new Labeller(
+      parseNotes(
+        [
+          HEADER,
+          "2026-12-19 09:00:00,2026-12-19 10:00:00,192.168.56.120,normal,,",
+          "2026-12-19 11:15:00,2026-12-19 12:00:00,192.168.56.120,normal,,",
+        ].join("\n"),
+        "UTC",
+      ),
+      "UTC",
+    );
+    const first = reused.label("192.168.56.120", at("2026-12-19T09:30:00Z"));
+    const second = reused.label("192.168.56.120", at("2026-12-19T11:30:00Z"));
+    expect(first.kept && second.kept && first.sessionId !== second.sessionId).toBe(true);
   });
 
   it("drops a session the runner recorded as an error instead of labelling it an attack", () => {
