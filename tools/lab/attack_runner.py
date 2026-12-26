@@ -2117,9 +2117,11 @@ FAST_SHARE = 0.4
 SSH_ADMIN_SHARE = 0.4
 TRIES_HTTPS_SHARE = 0.3
 STAYS_ALL_BLOCK_SHARE = 0.3
-THINK_SECONDS = (1.0, 60.0)
+# In the Lab 1 check, 1 s pauses and up to 22% missing pages gave 23 of 36 normal
+# addresses a rule score of 40 or more: they browsed like bots, not people.
+THINK_SECONDS = (5.0, 60.0)
 PAGE_POOL_SIZES = (4, 200)
-MAX_MISS_RATE = 0.22
+MAX_MISS_RATE = 0.05
 MAX_TYPO_RATE = 0.6
 STAY_SECONDS = (5 * 60.0, 60 * 60.0)
 VISIT_SECONDS = (60.0, 20 * 60.0)

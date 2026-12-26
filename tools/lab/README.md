@@ -197,8 +197,9 @@ In a block:
   is free. Browsing doesn't hold the lane. That browsing gets its own `normal`
   row, which ends when the attack starts.
 - Normal users browse DVWA until 10 minutes after the last attack ends. Each
-  user has an address and habits of their own: think time, page count, old
-  links that 404, and HTTPS tries. 40% of them also log in over SSH as
+  user has an address and habits of their own: think time (5 to 60 seconds on
+  average), page count, old links that 404 (at most 5% of clicks), and HTTPS
+  tries. 40% of them also log in over SSH as
   `testuser`, sometimes after a few mistyped passwords.
 
 | Block   | Attacks per label | Normal users | Addresses |
