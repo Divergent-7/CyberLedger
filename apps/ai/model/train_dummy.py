@@ -49,6 +49,7 @@ def normal_rows(rng: np.random.Generator, count: int) -> np.ndarray:
         "distinct_ports": (ssh_ok > 0) + (firewall > 0),
         "distinct_paths": np.minimum(http, rng.integers(1, 36, count)),
         "distinct_usernames": (ssh_ok > 0) + (rng.random(count) < 0.1) * (ssh_ok > 0),
+        "sensitive_probes": np.zeros(count),
     }
     return np.column_stack([columns[name] for name in FEATURES]).astype(float)
 

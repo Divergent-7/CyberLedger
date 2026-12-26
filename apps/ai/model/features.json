@@ -11,5 +11,6 @@
   "distinct_layers",
   "distinct_ports",
   "distinct_paths",
-  "distinct_usernames"
+  "distinct_usernames",
+  "sensitive_probes"
 ]

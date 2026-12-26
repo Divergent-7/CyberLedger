@@ -215,6 +215,7 @@ logs:
 | `distinct_paths`     | Distinct HTTP paths (capped at 50)                                              | Yes          |
 | `distinct_usernames` | Distinct usernames tried (capped at 30)                                         | Yes          |
 | `distinct_hosts`     | Distinct monitored hosts that saw the IP (capped at 20)                         | Yes          |
+| `sensitive_probes`   | Requests with an attack payload or a sensitive path (`/.env`, SQL injection, …) | Yes          |
 
 `features.json` lists the feature columns in model input order. The API builds them with
 `buildFeatureRow` in `apps/api/src/correlation/profile-features.ts`, the module live model

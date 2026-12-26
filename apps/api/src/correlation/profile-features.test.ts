@@ -50,6 +50,7 @@ describe("profile features", () => {
       "distinct_paths",
       "distinct_usernames",
       "distinct_hosts",
+      "sensitive_probes",
     ]);
     expect(FEATURE_NAMES).not.toContain("ip");
     expect(FEATURE_NAMES).not.toContain("ts");
@@ -108,8 +109,9 @@ describe("profile features", () => {
       distinct_paths: 4,
       distinct_usernames: 1,
       distinct_hosts: 1,
+      sensitive_probes: 1,
     });
-    expect(featureVector(row)).toEqual([6, 10, 0.6, 1, 4, 2, 1, 1, 0, 0, 0.75, 3, 3, 4, 1, 1]);
+    expect(featureVector(row)).toEqual([6, 10, 0.6, 1, 4, 2, 1, 1, 0, 0, 0.75, 3, 3, 4, 1, 1, 1]);
   });
 
   it("clamps minutes_active to one minute and leaves error_ratio at 0 without HTTP traffic", () => {

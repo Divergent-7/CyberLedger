@@ -41,11 +41,19 @@ uv run uvicorn cyberledger_ai.app:app --host 0.0.0.0 --port 8000
 
 ## Anomaly model files
 
-`model/` holds the anomaly model in the format agreed in #50: `model.joblib`, `features.json` (the 13 input names, in order) and `metadata.json`. The current files are a **dummy** trained on made-up rows (`"dummy": true`), so everything around the model can be built and tested before the lab recording exists. Retrain it with:
+`model/` holds the anomaly model in the format agreed in #50: `model.joblib`, `features.json` (the 14 input names, in order) and `metadata.json`. The current files are a **dummy** trained on made-up rows (`"dummy": true`), so everything around the model can be built and tested before the lab recording exists. Retrain it with:
 
 ```bash
 uv --directory apps/ai run python -m model.train_dummy
 ```
+
+Train real models on `lab export` tables (#51) with the command below. It writes one folder per model type and `results.json`, and compares each model with the rules per session. It never touches `model/`:
+
+```bash
+uv --directory apps/ai run python -m model.train --train lab1=/data/lab1-train.csv --out /data/models
+```
+
+Add `--test lab1=/data/lab1-test.csv` only once, at the end: nothing may be tuned on the test block.
 
 - **Request:** the API sends `features`, the row from `buildFeatureRow` that `lab export` also trains on. Inputs are matched by name.
 - **Response:** `model` is `{score, threshold, threshold_high}`, or `null` when there is no score. The API turns it into points (`apps/api/src/correlation/model-score.ts`).
