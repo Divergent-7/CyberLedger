@@ -41,6 +41,11 @@ def test_two_labs_with_the_same_ids_stay_separate(tmp_path):
     assert len(np.unique(table.session)) == len(np.unique(table.address)) == 48
 
 
+def test_a_normal_address_recorded_past_midnight_counts_once():
+    row = {"ip": "192.168.56.115", "label": "normal", "session_id": "before"}
+    assert train.session_key("lab1", row) == train.session_key("lab1", row | {"session_id": "after"})
+
+
 def test_every_session_weighs_the_same_within_its_side(tmp_path):
     table = train.read_tables([("lab1", write_table(tmp_path / "lab.csv"))])
     weights = train.session_weights(table)

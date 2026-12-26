@@ -59,6 +59,11 @@ class Table:
         return Table(*(getattr(self, name)[mask] for name in self.__dataclass_fields__))
 
 
+def session_key(lab: str, row: dict[str, str]) -> str:
+    """`lab export` starts a new normal session at midnight. Count a normal address once."""
+    return f"{lab}:{NORMAL}:{row['ip']}" if row["label"] == NORMAL else f"{lab}:{row['session_id']}"
+
+
 def read_tables(sources: Sequence[tuple[str, Path]]) -> Table:
     """One table. The lab name goes in front of ids, because both labs use the same addresses."""
     rows: list[tuple[str, dict[str, str]]] = []
@@ -73,7 +78,7 @@ def read_tables(sources: Sequence[tuple[str, Path]]) -> Table:
     return Table(
         x=x,
         label=np.array([row["label"] for _, row in rows]),
-        session=np.array([f"{lab}:{row['session_id']}" for lab, row in rows]),
+        session=np.array([session_key(lab, row) for lab, row in rows]),
         address=np.array([f"{lab}:{row['ip']}" for lab, row in rows]),
         rule_score=np.array([float(row["rule_score"]) for _, row in rows]),
     )
