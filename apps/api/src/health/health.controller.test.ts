@@ -72,4 +72,47 @@ describe("HealthController", () => {
 
     await expect(controller.getHealth()).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
+
+  describe("Railway's 30-second probe", () => {
+    const RAILWAY_HOST = "healthcheck.railway.app";
+
+    function countingController(results: Array<"ok" | "down">) {
+      let queries = 0;
+      const database = {
+        db: {
+          execute: () => {
+            const result = results[queries] ?? "ok";
+            queries += 1;
+            return result === "ok"
+              ? Promise.resolve([
+                  { server_time: new Date(), database: "cyberledger", version: "17" },
+                ])
+              : Promise.reject(new Error("connection refused"));
+          },
+        },
+      } as unknown as DatabaseService;
+      const redis = { ping: () => Promise.resolve("ok") } as unknown as RedisService;
+      return { controller: new HealthController(database, redis), queries: () => queries };
+    }
+
+    it("queries Postgres until it answers once, then leaves it alone", async () => {
+      const { controller, queries } = countingController(["down", "ok"]);
+
+      await expect(controller.getHealth(RAILWAY_HOST)).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+      expect((await controller.getHealth(RAILWAY_HOST)).status).toBe("ok");
+      expect((await controller.getHealth(RAILWAY_HOST)).status).toBe("ok");
+      expect(queries()).toBe(2);
+    });
+
+    it("does not stop other callers from getting a live database check", async () => {
+      const { controller } = countingController(["ok", "down"]);
+      await controller.getHealth(RAILWAY_HOST);
+
+      await expect(controller.getHealth("api.cyberledger.dev")).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+    });
+  });
 });

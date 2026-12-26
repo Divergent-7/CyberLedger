@@ -8,7 +8,9 @@ export const SOAR_QUEUE_NAME = "cyberledger-soar";
 export const AUTO_UNBLOCK_JOB_NAME = "auto-unblock";
 export const EXPIRE_DUE_BLOCKS_JOB_NAME = "expire-due-blocks";
 const EXPIRE_DUE_BLOCKS_SCHEDULER_ID = "expire-due-blocks";
-const EXPIRE_DUE_BLOCKS_EVERY_MS = 60_000;
+// Only a backup for lost auto-unblock jobs. Each run wakes Neon for at least 5 minutes, so a short
+// interval would use up the plan's monthly compute.
+const EXPIRE_DUE_BLOCKS_EVERY_MS = 6 * 60 * 60_000;
 
 export interface AutoUnblockJobData {
   readonly organizationId: string;
