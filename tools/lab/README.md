@@ -31,15 +31,16 @@ Run the runner with `sudo` if you want SYN scans (`nmap -sS`), which need root. 
 
 If a safety check fails during a multi-day run (for example, the victim VM is rebooting), the runner runs nothing, logs a warning, and tries again 5 minutes later. It doesn't exit. A failure at startup still exits straight away.
 
-Each `web_scan` picks one of the installed scanners (`gobuster`, `ffuf`, `dirb`,
-or less often `nikto`). The first three scan with a random 500 to 3,000 paths
+Each `web_scan` picks one of the installed scanners (`gobuster`, `ffuf`,
+or less often `nikto`). The first two scan with a random 500 to 3,000 paths
 sampled from one of `web.wordlists` into the session folder, sometimes with file
 extensions or a browser User-Agent. Default wordlists:
 
 - SSH: `/usr/share/wordlists/rockyou.txt`
 - web scan: `dirb/common.txt`, `dirb/big.txt`, `dirb/small.txt`,
   `dirbuster/directory-list-2.3-small.txt` and `wfuzz/general/common.txt`, all
-  under `/usr/share/wordlists`. Missing ones are skipped.
+  under `/usr/share/wordlists`. Missing ones are skipped. The `dirb` package is
+  installed only for its wordlists; the scanner itself crashes on Kali.
 
 The runner fails early with a clear message if a tool or wordlist is missing.
 

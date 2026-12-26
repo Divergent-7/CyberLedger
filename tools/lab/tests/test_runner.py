@@ -323,7 +323,7 @@ def test_main_fails_early_when_tools_are_missing(
     )
     assert code == 1
     captured = capsys.readouterr()
-    for text in ("nmap", "hydra", "sqlmap", "dirb or nikto", "nothing was executed"):
+    for text in ("nmap", "hydra", "sqlmap", "ffuf or nikto", "nothing was executed"):
         assert text in captured.err
     assert not (config_path.parent / "notes.csv").exists()
 
