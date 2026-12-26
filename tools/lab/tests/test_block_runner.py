@@ -15,6 +15,7 @@ from attack_runner import (
     LANE_WIDTHS,
     BlockRunner,
     PlannedSession,
+    WEB_SCAN_TOOLS,
     SafetyReport,
     UserHabits,
 )
@@ -25,7 +26,7 @@ ROOT_REPORT = SafetyReport(
     route_output="192.168.56.102 dev eth1 src 192.168.56.101",
     reachable_port=22,
 )
-TOOLS = {"nmap", "hydra", "sqlmap", "gobuster", "nikto"}
+TOOLS = {"nmap", "hydra", "sqlmap", *WEB_SCAN_TOOLS}
 
 
 class FakeLab:
@@ -302,10 +303,11 @@ def test_rows_use_planned_addresses_and_browsing_ends_at_the_attack(block_cfg):
         "192.168.56.141": ["normal"],
     }
     attack_rows = [row for row in rows if row["label"] != "normal"]
-    assert {row["from_ip"]: row["tool_and_command"].split()[0] for row in attack_rows} == {
-        "192.168.56.130": "nmap",
-        "192.168.56.131": "gobuster",
+    tools_by_address = {
+        row["from_ip"]: row["tool_and_command"].split()[0] for row in attack_rows
     }
+    assert tools_by_address["192.168.56.130"] == "nmap"
+    assert tools_by_address["192.168.56.131"] in WEB_SCAN_TOOLS
 
     records = {(r["from_ip"], r["label"]): r for r in jsonl_records(block_cfg)}
     browse = records[("192.168.56.130", "normal")]

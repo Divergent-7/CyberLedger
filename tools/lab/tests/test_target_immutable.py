@@ -90,9 +90,9 @@ def test_environment_cannot_override_target(monkeypatch, cfg, tmp_path):
     sql_argv = attack_runner.build_sql_injection_argv(
         cfg, rng, "PHPSESSID=abc", tmp_path / "run"
     )
-    web_argv = attack_runner.build_web_scan_argv(
-        cfg, rng, which=lambda tool: f"/usr/bin/{tool}"
-    )
+    web_argv = attack_runner.build_web_scan_plan(
+        cfg, rng, tmp_path / "run", which=lambda tool: f"/usr/bin/{tool}"
+    ).argv
     brute = attack_runner.build_brute_force_plan(cfg, rng, tmp_path / "run")
     slow = attack_runner.build_slow_brute_force_plan(
         cfg, rng, tmp_path / "run"

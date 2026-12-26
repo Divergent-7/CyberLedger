@@ -86,7 +86,7 @@ def minimal_config_raw(tmp_path: Path, wordlist: Path, web_wordlist: Path, **ove
             "threads": [2, 4],
         },
         "web": {
-            "gobuster_wordlist": str(web_wordlist),
+            "wordlists": [str(web_wordlist)],
             "threads": [5, 10],
         },
         "output": {

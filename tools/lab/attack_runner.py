@@ -60,19 +60,29 @@ DEFAULT_CONFIG_PATH = Path(__file__).with_name("config.json")
 
 # Default wordlist paths shipped by Kali Linux.
 KALI_ROCKYOU = "/usr/share/wordlists/rockyou.txt"
-KALI_DIRB_COMMON = "/usr/share/wordlists/dirb/common.txt"
+KALI_WEB_WORDLISTS = tuple(
+    f"/usr/share/wordlists/{name}"
+    for name in (
+        "dirb/common.txt",
+        "dirb/big.txt",
+        "dirb/small.txt",
+        "dirbuster/directory-list-2.3-small.txt",
+        "wfuzz/general/common.txt",
+    )
+)
 
 DEFAULT_SESSION_TIMEOUTS_MINUTES = {
     "port_scan": 15,
     "brute_force": 20,
-    "slow_brute_force": 45,
+    # Lab 1's slow sessions took 44.5 minutes; leave room above that.
+    "slow_brute_force": 60,
     "sql_injection": 15,
     "web_scan": 15,
 }
 DEFAULT_ESTIMATED_DURATIONS_MINUTES = {
     "port_scan": 5,
     "brute_force": 8,
-    "slow_brute_force": 32,
+    "slow_brute_force": 45,
     "sql_injection": 5,
     "web_scan": 5,
 }
@@ -148,7 +158,7 @@ class SshConfig:
 
 @dataclass(frozen=True)
 class WebConfig:
-    gobuster_wordlist: Path = Path(KALI_DIRB_COMMON)
+    wordlists: tuple[Path, ...] = tuple(Path(path) for path in KALI_WEB_WORDLISTS)
     threads: tuple[int, ...] = (10, 20, 30)
 
 
@@ -537,11 +547,19 @@ def load_config(path: Path | str) -> Config:
     )
     ssh_threads = _int_list(ssh_raw.get("threads", [4, 8, 16]), "ssh.threads")
 
-    web_raw = _section(raw, "web", {"gobuster_wordlist", "threads"})
-    gobuster_wordlist = _resolve_path(
-        web_raw.get("gobuster_wordlist", KALI_DIRB_COMMON),
-        "web.gobuster_wordlist",
-        config_dir,
+    web_raw = _section(raw, "web", {"wordlists", "gobuster_wordlist", "threads"})
+    web_wordlists_raw = web_raw.get("wordlists", list(KALI_WEB_WORDLISTS))
+    if not isinstance(web_wordlists_raw, list) or not web_wordlists_raw:
+        raise ConfigError("web.wordlists must be a non-empty list of paths")
+    # Configs copied before web.wordlists name one gobuster_wordlist. It joins the
+    # list, so those labs still scan with varied wordlists.
+    if "gobuster_wordlist" in web_raw:
+        web_wordlists_raw = [*web_wordlists_raw, web_raw["gobuster_wordlist"]]
+    web_wordlists = tuple(
+        dict.fromkeys(
+            _resolve_path(value, "web.wordlists", config_dir)
+            for value in web_wordlists_raw
+        )
     )
     web_threads = _int_list(web_raw.get("threads", [10, 20, 30]), "web.threads")
 
@@ -628,9 +646,7 @@ def load_config(path: Path | str) -> Config:
             slow_password_count=slow_count,
             threads=ssh_threads,
         ),
-        web=WebConfig(
-            gobuster_wordlist=gobuster_wordlist, threads=web_threads
-        ),
+        web=WebConfig(wordlists=web_wordlists, threads=web_threads),
         output=output,
         timeouts_seconds=timeouts_seconds,
         estimated_durations_seconds=estimated_seconds,
@@ -1230,50 +1246,162 @@ def build_sql_injection_argv(
     ]
 
 
-def build_web_scan_argv(
+# How often each web scanner is picked when installed; nikto finds no paths, so it
+# is the rare pick.
+WEB_SCAN_TOOLS = {"gobuster": 3, "ffuf": 3, "dirb": 2, "nikto": 1}
+WEB_SCAN_EXTENSIONS = ("php", "txt", "bak", "html", "old", "zip")
+BROWSER_USER_AGENTS = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+)
+
+
+@dataclass(frozen=True)
+class PathScan:
+    """One web_scan session's settings for a wordlist scanner."""
+
+    words_file: Path
+    threads: int
+    timeout: int
+    delay_ms: int  # 0 runs at full speed
+    extensions: tuple[str, ...]
+    user_agent: str | None
+
+
+def _gobuster_argv(url: str, scan: PathScan) -> list[str]:
+    argv = ["gobuster", "dir", "-u", url, "-w", str(scan.words_file)]
+    argv += ["-t", str(scan.threads), "--timeout", f"{scan.timeout}s", "-q"]
+    if scan.delay_ms:
+        argv += ["--delay", f"{scan.delay_ms}ms"]
+    if scan.extensions:
+        argv += ["-x", ",".join(scan.extensions)]
+    if scan.user_agent:
+        argv += ["-a", scan.user_agent]
+    return argv
+
+
+def _ffuf_argv(url: str, scan: PathScan) -> list[str]:
+    argv = ["ffuf", "-u", f"{url}FUZZ", "-w", str(scan.words_file)]
+    argv += ["-t", str(scan.threads), "-timeout", str(scan.timeout)]
+    if scan.delay_ms:
+        argv += ["-p", f"{scan.delay_ms / 1000:g}"]
+    if scan.extensions:
+        argv += ["-e", ",".join(f".{ext}" for ext in scan.extensions)]
+    if scan.user_agent:
+        argv += ["-H", f"User-Agent: {scan.user_agent}"]
+    return [*argv, "-s", "-noninteractive"]
+
+
+def _dirb_argv(url: str, scan: PathScan) -> list[str]:
+    # dirb is single-threaded and has no timeout flag. -S drops its per-word
+    # progress lines and -r keeps it to one pass over the site root.
+    argv = ["dirb", url, str(scan.words_file), "-S", "-r"]
+    if scan.delay_ms:
+        argv += ["-z", str(scan.delay_ms)]
+    if scan.extensions:
+        argv += ["-X", ",".join(f".{ext}" for ext in scan.extensions)]
+    if scan.user_agent:
+        argv += ["-a", scan.user_agent]
+    return argv
+
+
+PATH_SCANNERS = {"gobuster": _gobuster_argv, "ffuf": _ffuf_argv, "dirb": _dirb_argv}
+
+
+def _nikto_argv(
+    url: str, rng: random.Random, pace: Pace, user_agent: str | None
+) -> list[str]:
+    tuning = rng.choice(("123bde", "123456789", "x", "b"))
+    # -maxtime ends even a full-tuning fast run before the 15-minute timeout.
+    pause = ["-Pause", "1"] if pace == "slow" else []
+    maxtime = ["-maxtime", f"{rng.choice((480, 600, 720))}s"]
+    agent = ["-useragent", user_agent] if user_agent else []
+    return [
+        "nikto", "-h", url, "-Tuning", tuning, *pause, *maxtime, *agent, "-nointeractive"
+    ]
+
+
+def usable_web_wordlists(cfg: WebConfig) -> list[Path]:
+    return [
+        path
+        for path in cfg.wordlists
+        if path.is_file() and os.access(path, os.R_OK) and path.stat().st_size > 0
+    ]
+
+
+def web_scan_problem(cfg: WebConfig, installed: Sequence[str]) -> str | None:
+    if not installed:
+        return "web scanner not found on PATH: install gobuster, ffuf, dirb or nikto"
+    if "nikto" not in installed and not usable_web_wordlists(cfg):
+        return "no web wordlist found (web.wordlists): " + ", ".join(
+            str(path) for path in cfg.wordlists
+        )
+    return None
+
+
+def build_web_scan_plan(
     cfg: Config,
     rng: random.Random,
+    work_dir: Path,
     *,
     which: Callable[[str], str | None] | None = None,
     dry_run: bool = False,
     pace: Pace = "fast",
-) -> list[str]:
+) -> CommandPlan:
     lookup = which or shutil.which
-    gobuster = lookup("gobuster")
-    nikto = lookup("nikto")
+    installed = [tool for tool in WEB_SCAN_TOOLS if lookup(tool) is not None]
+    wordlists = usable_web_wordlists(cfg.web)
+    if dry_run:  # a dry run prints a plan even where nothing is installed
+        installed = installed or list(WEB_SCAN_TOOLS)
+        wordlists = wordlists or list(cfg.web.wordlists)
+    elif problem := web_scan_problem(cfg.web, installed):
+        raise CommandError(problem)
+    tools = [tool for tool in installed if tool == "nikto" or wordlists]
+    tool = rng.choices(tools, weights=[WEB_SCAN_TOOLS[tool] for tool in tools])[0]
     url = f"http://{TARGET_IP}/"
-    if gobuster is not None or nikto is None:
-        if gobuster is None and not dry_run:
-            raise CommandError(
-                "web scanner not found on PATH: install gobuster or nikto"
-            )
-        threads = rng.choice(cfg.web.threads)
-        timeout = rng.choice((5, 10, 15))
-        # One thread, 80-120 ms apart: dirb's common.txt (4,614 words) takes 6-10 minutes.
-        pacing = (
-            ["--delay", f"{rng.choice((80, 100, 120))}ms"] if pace == "slow" else []
+    user_agent = rng.choice(BROWSER_USER_AGENTS) if rng.random() < 0.3 else None
+    if tool == "nikto":
+        return CommandPlan(
+            label="web_scan",
+            argv=_nikto_argv(url, rng, pace, user_agent),
+            extra={"tool": tool},
         )
-        return [
-            "gobuster",
-            "dir",
-            "-u",
-            url,
-            "-w",
-            str(cfg.web.gobuster_wordlist),
-            "-t",
-            "1" if pace == "slow" else str(threads),
-            *pacing,
-            "--timeout",
-            f"{timeout}s",
-            "-q",
-        ]
-    tuning = rng.choice(("123bde", "123456789", "x", "b"))
-    pacing = (
-        ["-Pause", "1", "-maxtime", f"{rng.choice((480, 600, 720))}s"]
-        if pace == "slow"
-        else []
+
+    source = rng.choice(wordlists)
+    extensions = (
+        tuple(rng.sample(WEB_SCAN_EXTENSIONS, rng.randint(1, 3)))
+        if rng.random() < 0.4
+        else ()
     )
-    return ["nikto", "-h", url, "-Tuning", tuning, *pacing, "-nointeractive"]
+    # gobuster and ffuf try each path bare and with every extension; dirb only
+    # with the extensions.
+    per_path = max(1, len(extensions)) if tool == "dirb" else 1 + len(extensions)
+    # A slow scan is one thread sending 1,500-3,000 requests over 5-8 minutes.
+    # A short wordlist gets longer gaps between requests, up to 1 s.
+    slow = pace == "slow"
+    count = -(-rng.randint(1500, 3000) // per_path) if slow else rng.randint(500, 3000)
+    words = [] if dry_run else sample_wordlist(source, count, rng, max_lines=100_000)
+    # dirbuster's lists open with "#" comment lines, which are not paths.
+    words = [word for word in words if not word.startswith("#")]
+    requests = (len(words) or count) * per_path
+    words_file = work_dir / "web_scan_paths.txt"
+    scan = PathScan(
+        words_file=words_file,
+        threads=1 if slow else rng.choice(cfg.web.threads),
+        timeout=rng.choice((5, 10, 15)),
+        delay_ms=min(1000, round(rng.randint(300, 480) * 1000 / requests)) if slow else 0,
+        extensions=extensions,
+        user_agent=user_agent,
+    )
+    return CommandPlan(
+        label="web_scan",
+        argv=PATH_SCANNERS[tool](url, scan),
+        files={} if dry_run else {words_file: "\n".join(words) + "\n"},
+        extra={"tool": tool, "wordlist": str(source), "path_count": len(words) or count},
+    )
 
 
 def build_command_plan(
@@ -1317,11 +1445,8 @@ def build_command_plan(
             argv=build_sql_injection_argv(cfg, rng, cookie, work_dir, pace=pace),
         )
     else:
-        plan = CommandPlan(
-            label=label,
-            argv=build_web_scan_argv(
-                cfg, rng, which=which, dry_run=dry_run, pace=pace
-            ),
+        plan = build_web_scan_plan(
+            cfg, rng, work_dir, which=which, dry_run=dry_run, pace=pace
         )
     return replace(plan, extra={**plan.extra, "pace": pace})
 
@@ -1337,24 +1462,18 @@ def validate_environment(
     for tool in ("nmap", "hydra", "sqlmap"):
         if lookup(tool) is None:
             problems.append(f"required tool not found on PATH: {tool}")
-    gobuster = lookup("gobuster")
-    nikto = lookup("nikto")
-    if gobuster is None and nikto is None:
-        problems.append(
-            "web scanner not found on PATH: install gobuster or nikto"
-        )
-
-    def check_wordlist(path: Path, name: str) -> None:
-        if not path.is_file():
-            problems.append(f"wordlist not found ({name}): {path}")
-        elif not os.access(path, os.R_OK):
-            problems.append(f"wordlist not readable ({name}): {path}")
-        elif path.stat().st_size == 0:
-            problems.append(f"wordlist is empty ({name}): {path}")
-
-    check_wordlist(cfg.ssh.wordlist, "ssh.wordlist")
-    if gobuster is not None:
-        check_wordlist(cfg.web.gobuster_wordlist, "web.gobuster_wordlist")
+    web_problem = web_scan_problem(
+        cfg.web, [tool for tool in WEB_SCAN_TOOLS if lookup(tool) is not None]
+    )
+    if web_problem:
+        problems.append(web_problem)
+    path = cfg.ssh.wordlist
+    if not path.is_file():
+        problems.append(f"wordlist not found (ssh.wordlist): {path}")
+    elif not os.access(path, os.R_OK):
+        problems.append(f"wordlist not readable (ssh.wordlist): {path}")
+    elif path.stat().st_size == 0:
+        problems.append(f"wordlist is empty (ssh.wordlist): {path}")
     if block:
         packages = {"ip": "iproute2", "curl": "curl", "sshpass": "sshpass"}
         for tool, package in packages.items():
@@ -1998,9 +2117,11 @@ FAST_SHARE = 0.4
 SSH_ADMIN_SHARE = 0.4
 TRIES_HTTPS_SHARE = 0.3
 STAYS_ALL_BLOCK_SHARE = 0.3
-THINK_SECONDS = (1.0, 60.0)
+# In the Lab 1 check, 1 s pauses and up to 22% missing pages gave 23 of 36 normal
+# addresses a rule score of 40 or more: they browsed like bots, not people.
+THINK_SECONDS = (5.0, 60.0)
 PAGE_POOL_SIZES = (4, 200)
-MAX_MISS_RATE = 0.22
+MAX_MISS_RATE = 0.05
 MAX_TYPO_RATE = 0.6
 STAY_SECONDS = (5 * 60.0, 60 * 60.0)
 VISIT_SECONDS = (60.0, 20 * 60.0)
@@ -2355,8 +2476,9 @@ class BlockRunner(LabRunner):
             finally:
                 if holding_attack:
                     pause = self.cfg.block.port_scan_pause_seconds
-                    # ufw's log limit (about 10 lines, then 3 a minute) is shared
+                    # ufw's default log limit (10 lines, then 3 a minute) is shared
                     # by every address, so the next scan waits for it to refill.
+                    # A victim with the README's per-address limit doesn't need this.
                     self.stop_event.wait(
                         self.rng.uniform(*self.cfg.block.gap_seconds)
                         + (pause if session.label == "port_scan" else 0)

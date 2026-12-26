@@ -22,7 +22,7 @@ Python 3.10+ is enough; no pip packages are needed for the runner itself.
 
 ```bash
 sudo apt update
-sudo apt install -y python3 nmap hydra sqlmap gobuster dirb wordlists
+sudo apt install -y python3 nmap hydra sqlmap gobuster ffuf dirb nikto wordlists
 # Kali ships rockyou gzipped; the runner expects the plain file:
 sudo gunzip -k /usr/share/wordlists/rockyou.txt.gz 2>/dev/null || true
 ```
@@ -31,11 +31,15 @@ Run the runner with `sudo` if you want SYN scans (`nmap -sS`), which need root. 
 
 If a safety check fails during a multi-day run (for example, the victim VM is rebooting), the runner runs nothing, logs a warning, and tries again 5 minutes later. It doesn't exit. A failure at startup still exits straight away.
 
-If `gobuster` is not installed, `nikto` is used instead
-(`sudo apt install -y nikto`). Default wordlists:
+Each `web_scan` picks one of the installed scanners (`gobuster`, `ffuf`, `dirb`,
+or less often `nikto`). The first three scan with a random 500 to 3,000 paths
+sampled from one of `web.wordlists` into the session folder, sometimes with file
+extensions or a browser User-Agent. Default wordlists:
 
 - SSH: `/usr/share/wordlists/rockyou.txt`
-- web scan: `/usr/share/wordlists/dirb/common.txt`
+- web scan: `dirb/common.txt`, `dirb/big.txt`, `dirb/small.txt`,
+  `dirbuster/directory-list-2.3-small.txt` and `wfuzz/general/common.txt`, all
+  under `/usr/share/wordlists`. Missing ones are skipped.
 
 The runner fails early with a clear message if a tool or wordlist is missing.
 
@@ -56,7 +60,8 @@ Set at least:
   `dvwa.password`.
 - `ssh.usernames`, `ssh.valid_password` (the known `testuser` lab password),
   `ssh.wordlist`.
-- `web.gobuster_wordlist`.
+- `web.wordlists`. An older `web.gobuster_wordlist` still works and is added
+  to the list.
 - `output.*` paths if you want them somewhere else; relative paths resolve
   against `config.json`'s folder.
 
@@ -108,12 +113,12 @@ marked `stopped early`, then exits.
   in the training table. A fast run takes seconds to a few minutes. A slow run
   takes about 5 to 12 minutes, and its `notes` start with `slow run`:
 
-  | Label           | Slow version                                                     |
-  | --------------- | ---------------------------------------------------------------- |
-  | `port_scan`     | nmap on ports 1-1024, one probe every 0.3-0.7 s (`--scan-delay`) |
-  | `brute_force`   | hydra `-t 1 -W 2` or `-W 3`, with about 100-180 passwords        |
-  | `sql_injection` | sqlmap `--threads=1 --delay=3` to `5`                            |
-  | `web_scan`      | gobuster `-t 1 --delay 80ms` to `120ms` (nikto: `-Pause 1`)      |
+  | Label           | Slow version                                                                                |
+  | --------------- | ------------------------------------------------------------------------------------------- |
+  | `port_scan`     | nmap on ports 1-1024, one probe every 0.3-0.7 s (`--scan-delay`)                            |
+  | `brute_force`   | hydra `-t 1 -W 2` or `-W 3`, with about 100-180 passwords                                   |
+  | `sql_injection` | sqlmap `--threads=1 --delay=3` to `5`                                                       |
+  | `web_scan`      | one thread, 1,500-3,000 requests over 5-8 minutes (`--delay`, `-p`, `-z`; nikto `-Pause 1`) |
 
 - `slow_brute_force` is hydra `-t 1 -W 60` with 30 passwords (about 30
   minutes).
@@ -184,15 +189,17 @@ In a block:
   and writes no row.
 - Attacks run in parallel lanes. At most 1 `port_scan`, 4 `slow_brute_force`,
   1 `brute_force`, 1 `sql_injection` and 1 `web_scan` run at the same time.
-  After a scan, its lane waits 200 seconds more, because ufw's log limit is
-  shared by every address. `brute_force` uses at most 4 hydra threads.
+  After a scan, its lane waits 200 seconds more, in case the victim still has
+  ufw's default log limit, which every address shares (see
+  [Victim firewall](#victim-firewall-once-per-victim)). `brute_force` uses at most 4 hydra threads.
 - Paced attacks run fast 40% of the time. Every second attack of a label first
   browses DVWA for at least 10 to 60 minutes, and keeps browsing until its lane
   is free. Browsing doesn't hold the lane. That browsing gets its own `normal`
   row, which ends when the attack starts.
 - Normal users browse DVWA until 10 minutes after the last attack ends. Each
-  user has an address and habits of their own: think time, page count, old
-  links that 404, and HTTPS tries. 40% of them also log in over SSH as
+  user has an address and habits of their own: think time (5 to 60 seconds on
+  average), page count, old links that 404 (at most 5% of clicks), and HTTPS
+  tries. 40% of them also log in over SSH as
   `testuser`, sometimes after a few mistyped passwords.
 
 | Block   | Attacks per label | Normal users | Addresses |
@@ -243,20 +250,50 @@ Record the two blocks:
    `apps/cli/README.md`), and check that every session in `notes.csv` has rows.
 4. Run `--block test` the same way, then export it.
 
-A simulation puts the train block at about 2 hours and the test block at about
-1.5 hours. `slow_brute_force` sets the pace: each session takes about 40
-minutes, because sshd drops idle logins after 120 seconds.
+The train block takes about 2.5 hours and the test block about 1.5 hours.
+`slow_brute_force` sets the pace: each session took about 45 minutes in the
+Lab 1 check, because sshd drops idle logins after 120 seconds. Its timeout is
+60 minutes.
 
 Ctrl+C or SIGTERM stops the whole block. The runner kills every tool, writes
 the attack rows marked `stopped early`, ends the normal rows at the stop time,
 and deletes every namespace. A block also deletes leftover `cl-*` namespaces
 when it starts. Its session folders are `session_logs/<timestamp>-<label>-<address>/`.
 
+### Victim firewall (once per victim)
+
+ufw logs at most 10 blocked tries, then 3 a minute, and every address shares
+that limit. In the Lab 1 check, the port scans used it up, so only 2 of 8 HTTPS
+tries from normal users made a `[UFW BLOCK]` line. Give each address its own
+limit, with the same numbers, so ufw still behaves like the default when only
+one attacker is scanning.
+
+On the victim, open `/etc/ufw/after.rules` with sudo and add these lines just
+above the `COMMIT` line of the first (`*filter`) block. Don't add them to `after6.rules`.
+
+```text
+# CyberLedger lab: log blocked TCP tries with a limit per source address
+-A ufw-after-input -p tcp --syn -m hashlimit --hashlimit-upto 3/min --hashlimit-burst 10 --hashlimit-mode srcip --hashlimit-htable-expire 600000 --hashlimit-name cl_block_log -j LOG --log-prefix "[UFW BLOCK] "
+-A ufw-after-input -p tcp --syn -j ufw-skip-to-policy-input
+```
+
+The packets that reach these lines are the ones ufw is about to block. The first
+line logs them with the usual prefix, so the agent reads them like any other ufw
+line. The second line applies ufw's default policy and skips ufw's own
+shared-limit log line, so nothing is logged twice. Other traffic, such as UDP,
+keeps the default logging.
+
+```bash
+sudo ufw reload
+sudo iptables -S ufw-after-input | grep cl_block_log   # prints the LOG line
+sudo ufw status verbose                                # Logging: on (low)
+```
+
 ### Lab check before the first block (45 minutes)
 
 1. Block-mode source addresses show up in the victim's nginx, SSH and ufw logs.
-2. A normal user's HTTPS try makes a ufw line.
-3. Two scans 200 s apart each log about 10 ufw lines.
+2. Every normal user's HTTPS try makes a ufw line, even while a port scan runs.
+3. Every port scan logs at least 10 ufw lines.
 4. An admin login still succeeds with all SSH lanes running.
 5. 20 minutes with every lane busy: memory, CPU, and ingest delay under 60 s.
 6. `lab export` gives rows for every session and no overlaps.

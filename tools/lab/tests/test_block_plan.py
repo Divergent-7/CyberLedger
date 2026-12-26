@@ -80,11 +80,11 @@ def test_normal_user_habits_stay_in_their_ranges(cfg):
     for user in users:
         habits = user.habits
         assert user.browse_seconds == 0
-        assert 1 <= habits.think_seconds <= 60
+        assert 5 <= habits.think_seconds <= 60
         assert 4 <= len(habits.page_pool) <= 200
         assert len(set(habits.page_pool)) == len(habits.page_pool)
         assert set(habits.page_pool) <= pages
-        assert 0 <= habits.miss_rate <= 0.22
+        assert 0 <= habits.miss_rate <= 0.05
         assert 0 <= habits.typo_rate <= 0.6
         assert 1 <= habits.wrong_names <= 3
         assert habits.stay_seconds is None or 300 <= habits.stay_seconds <= 3600
