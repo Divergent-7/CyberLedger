@@ -12,6 +12,7 @@ Private Python FastAPI microservice called by `@cyberledger/api`'s BullMQ worker
 2. **Stage-2 MITRE RAG & LLM Synthesis (when `rules.risk_score >= 75`):**
    - Retrieves relevant MITRE ATT&CK v15 techniques and remediation playbooks from `mitre_kb.py`.
    - When `AI_LLM_BASE_URL` and `AI_LLM_API_KEY` are configured (compatible with OpenAI, Neon AI Gateway, or local Ollama), calls `/chat/completions` within a strict `3s` timeout (staying inside the worker's `5s` budget) for enriched storyline synthesis.
+   - Skips the LLM when the request has `write_narrative: false`. The API sends that while the incident's LLM storyline is still up to date, because LLM calls are limited per day.
    - Cleanly falls back to deterministic MITRE-RAG storyline synthesis if no LLM key is set or if the upstream LLM times out.
    - Reports `analysis_source: "ai_stage2"` only when the LLM wrote the storyline, and `"ai_stage2_rag"` when it fell back to the RAG template. The API persists this as `incidents.analysis_source`.
 

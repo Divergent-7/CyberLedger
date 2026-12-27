@@ -26,7 +26,12 @@ interface RecordedQuery {
   readonly values: unknown[];
 }
 
-function makeIncidentTuple(attackerIp: string, riskScore: number, ruleScore: number): unknown[] {
+function makeIncidentTuple(
+  attackerIp: string,
+  riskScore: number,
+  ruleScore: number,
+  overrides: Partial<schema.IncidentRow> = {},
+): unknown[] {
   const now = new Date("2026-12-03T18:10:05.000Z");
   const row: schema.IncidentRow = {
     id: INCIDENT_ID,
@@ -53,6 +58,7 @@ function makeIncidentTuple(attackerIp: string, riskScore: number, ruleScore: num
     resolvedBy: null,
     createdAt: now,
     updatedAt: now,
+    ...overrides,
   };
   return Object.keys(getTableColumns(schema.incidents)).map(
     (key) => row[key as keyof schema.IncidentRow],
@@ -105,6 +111,7 @@ function createProcessorHarness(
     insertedLogs?: schema.NormalizedLogRow[];
     incidentRiskScore?: number;
     incidentRuleScore?: number;
+    activeIncident?: Partial<schema.IncidentRow>;
   } = {},
 ) {
   const queries: RecordedQuery[] = [];
@@ -145,6 +152,10 @@ function createProcessorHarness(
     if (text.startsWith('insert into "incidents"')) {
       const riskScore = options.incidentRiskScore ?? 92;
       return [makeIncidentTuple("203.0.113.45", riskScore, options.incidentRuleScore ?? riskScore)];
+    }
+
+    if (options.activeIncident && /(from|^update) "incidents"/.test(text)) {
+      return [makeIncidentTuple("203.0.113.45", 80, 80, options.activeIncident)];
     }
 
     return [];
@@ -189,7 +200,7 @@ function createProcessorHarness(
   return { processor, queries, autoBlocks, publishedEvents };
 }
 
-describe("IngestProcessorService", () => {
+describe.serial("IngestProcessorService", () => {
   it("loads org settings, filters noise, upserts host, correlates incidents, publishes realtime update, and triggers auto-SOAR at threshold", async () => {
     const insertedLogs = [
       makeStoredLog("019a4f30-7c1b-7000-8000-000000000201", "203.0.113.45"),
@@ -293,11 +304,12 @@ describe("IngestProcessorService", () => {
     expect(queries[1]?.text).toContain('insert into "hosts"');
     expect(queries[1]?.values[1]).toBe("prod-edge-01");
     expect(queries[2]?.text).toContain('insert into "normalized_logs"');
-    expect(queries[3]?.text).toContain("pg_advisory_xact_lock");
-    expect(queries[5]?.text).toContain('insert into "incidents"');
-    expect(queries[6]?.text).toContain('update "normalized_logs" set "incident_id"');
-    expect(queries[6]?.values).toContain("019a4f30-7c1b-7000-8000-000000000204");
-    expect(queries[6]?.values).not.toContain("019a4f30-7c1b-7000-8000-000000000205");
+    expect(queries[3]?.text).toContain('from "incidents"');
+    expect(queries[4]?.text).toContain("pg_advisory_xact_lock");
+    expect(queries[6]?.text).toContain('insert into "incidents"');
+    expect(queries[7]?.text).toContain('update "normalized_logs" set "incident_id"');
+    expect(queries[7]?.values).toContain("019a4f30-7c1b-7000-8000-000000000204");
+    expect(queries[7]?.values).not.toContain("019a4f30-7c1b-7000-8000-000000000205");
 
     expect(publishedEvents).toHaveLength(2);
     expect(publishedEvents[0]).toEqual({
@@ -357,6 +369,64 @@ describe("IngestProcessorService", () => {
       expect(result.incidentsTouched).toEqual([INCIDENT_ID]);
       expect(result.autoBlockedIps).toEqual(blocked);
       expect(autoBlocks).toHaveLength(blocked.length);
+    },
+  );
+
+  it.each([
+    ["no incident yet", undefined, true],
+    ["a template story", { analysisSource: "ai_stage2_rag", mitreTechniques: ["T1110"] }, true],
+    ["an up-to-date LLM story", { analysisSource: "ai_stage2", mitreTechniques: ["T1110"] }, false],
+    [
+      "an LLM story from before the brute force",
+      { analysisSource: "ai_stage2", mitreTechniques: ["T1595"] },
+      true,
+    ],
+  ] as const)(
+    "with %s, decides whether the LLM writes one",
+    async (_name, activeIncident, asks) => {
+      const prevUrl = process.env.AI_SERVICE_URL;
+      const prevFetch = globalThis.fetch;
+      process.env.AI_SERVICE_URL = "http://ai.internal:8000";
+      const asked: unknown[] = [];
+      globalThis.fetch = ((_input: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as { write_narrative: unknown };
+        asked.push(body.write_narrative);
+        return Promise.resolve(Response.json({ title: "Brute force" }));
+      }) as unknown as typeof fetch;
+
+      try {
+        const { processor } = createProcessorHarness({
+          activeIncident: activeIncident && {
+            ...activeIncident,
+            mitreTechniques: [...activeIncident.mitreTechniques],
+          },
+        });
+        await processor.processBatch({
+          organizationId: ORG_ID,
+          apiKeyId: "11111111-1111-4111-8111-111111111111",
+          receivedAt: "2026-12-03T18:10:00.000Z",
+          hostKey: "prod-edge-01",
+          hostname: "prod-edge-01",
+          hostIp: null,
+          osInfo: null,
+          agentVersion: null,
+          events: Array.from({ length: 20 }, (_, index) => ({
+            sourceLayer: "linux_auth" as const,
+            serviceName: "sshd",
+            timestamp: "2026-12-03T18:10:04.000Z",
+            message: `Dec  3 18:10:04 prod-edge-01 sshd[2001]: Failed password for ${index % 2 ? "root" : "admin"} from 203.0.113.45 port 51422 ssh2`,
+            rawData: null,
+          })),
+        });
+        expect(asked).toEqual([asks]);
+      } finally {
+        globalThis.fetch = prevFetch;
+        if (prevUrl === undefined) {
+          delete process.env.AI_SERVICE_URL;
+        } else {
+          process.env.AI_SERVICE_URL = prevUrl;
+        }
+      }
     },
   );
 

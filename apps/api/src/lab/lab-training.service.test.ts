@@ -21,7 +21,6 @@ import { scoreProfileHeuristic } from "../correlation/fallback-scorer.js";
 import { groupEventsByIp, IpProfileReplayStore } from "../correlation/ip-profile-window.js";
 import type { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { IpProfile } from "../correlation/ip-profile.types.js";
-import type { CombinedAssessment } from "../correlation/model-score.js";
 import { buildFeatureRow, FEATURE_NAMES } from "../correlation/profile-features.js";
 import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import type { HostsService } from "../hosts/hosts.service.js";
@@ -518,7 +517,7 @@ describe.serial("live triage and lab export", () => {
       class RecordingTriage extends AiTriageService {
         override async analyzeIp(
           ...args: [string, string, IpProfile, readonly NormalizedEventFields[]]
-        ): Promise<CombinedAssessment> {
+        ): ReturnType<AiTriageService["analyzeIp"]> {
           const assessment = await super.analyzeIp(...args);
           live.push({ ip: args[1], ts: key(nowMs), ruleScore: assessment.ruleScore });
           return assessment;
@@ -542,6 +541,7 @@ describe.serial("live triage and lab export", () => {
         } as unknown as IpProfileService,
         new RecordingTriage(),
         {
+          findActiveByIp: () => Promise.resolve(new Map()),
           correlateAndUpsertIncident: () => Promise.resolve({ incident: { id: "incident" } }),
         } as unknown as IncidentsService,
         {} as MitigationsService,

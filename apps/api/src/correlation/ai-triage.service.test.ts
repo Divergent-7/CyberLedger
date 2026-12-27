@@ -169,6 +169,7 @@ describe.serial("AiTriageService", () => {
         ruleScore: 42,
         modelScore: 0.97,
         modelFlagged: true,
+        narrativeRequested: true,
         title: "Coordinated SSH brute force and .env probing",
         mitreTactics: ["TA0006", "TA0001"],
         mitreTechniques: ["T1110", "T1190"],

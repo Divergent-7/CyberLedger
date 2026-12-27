@@ -94,6 +94,8 @@ class AnalyzeRequest(BaseModel):
     rules: RuleAssessment
     # From the API's `buildFeatureRow`, the same code `lab export` trains on.
     features: dict[str, float] | None = None
+    # False when the incident already has an LLM storyline that is still up to date.
+    write_narrative: bool = True
     events: list[AnalyzeEvent] = Field(default_factory=list, max_length=200)
 
 

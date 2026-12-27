@@ -149,7 +149,7 @@ async def synthesize_stage2(
     remediation_steps = list(explanation.remediation_steps)
     llm_wrote_storyline = False
 
-    if config.llm_enabled:
+    if config.llm_enabled and req.write_narrative:
         llm_result = await _call_openai_compatible_llm(config, req, explanation, http_client=http_client)
         if llm_result is not None:
             raw_title = llm_result.get("title")
