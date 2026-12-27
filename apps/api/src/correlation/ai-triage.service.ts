@@ -34,6 +34,7 @@ const AiAnalyzeResponseSchema = z.object({
   remediation_steps: z.array(z.string().trim().min(1).max(500)).max(20).default([]),
   analysis_source: IncidentAnalysisSourceSchema.default("ai_stage1"),
   model: ModelResultSchema.nullish(),
+  outlier: ModelResultSchema.nullish(),
 });
 
 export function validateAiServiceUrl(rawUrl: string): string {
@@ -85,7 +86,7 @@ export class AiTriageService {
 
   /**
    * Scores with the TypeScript rules, then asks `apps/ai` to explain the result and to score the
-   * same profile with the anomaly model. An outage costs the explanation and the model's opinion:
+   * same profile with the two models. An outage costs the explanation and the models' opinions:
    * the rule score then stands. `autoBlockFrom` is the rule score that auto-block acts on, or null.
    */
   async analyzeIp(
@@ -161,7 +162,10 @@ export class AiTriageService {
         return combineScores(rules, context);
       }
 
-      const combined = combineScores(rules, context, parsed.data.model);
+      const combined = combineScores(rules, context, {
+        attack: parsed.data.model,
+        outlier: parsed.data.outlier,
+      });
       if (combined.riskScore < combined.ruleScore) {
         this.logger.log(
           `Model kept ${attackerIp} from opening an incident: rule score ${combined.ruleScore}, model score ${combined.modelScore?.toFixed(3)}, organization ${organizationId}`,

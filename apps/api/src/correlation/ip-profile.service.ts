@@ -18,6 +18,7 @@ import {
   windowBucketStarts,
 } from "./ip-profile-window.js";
 import type { IpProfile, IpProfileCounters } from "./ip-profile.types.js";
+import { type LoginResult, MAX_LOGIN_RESULTS } from "./login-attempts.js";
 
 export {
   IP_PROFILE_BUCKET_MS,
@@ -33,9 +34,11 @@ export {
  * Redis layout (one set of keys per org + IP + 5-minute bucket):
  *
  * - `ip_profile:{org}:{ip}:w:{bucketStartMs}:c` HASH: counters (`total_events`, `auth_failures`, …)
- *   plus set members as `layer:{x}`, `port:{n}`, `path:{p}`, `user:{u}`, `host:{h}` fields.
+ *   plus set members as `layer:{x}`, `port:{n}`, `path:{p}`, `user:{u}`, `host:{h}`, `blocked:{n}`, `4xx:{p}`
+ *   fields.
  * - `…:t` ZSET: `first` / `last` seen (ms), maintained with `ZADD LT` / `ZADD GT`.
  * - `…:l` LIST: timeline JSON, newest first, `LTRIM`med to `MAX_TIMELINE_ENTRIES`.
+ * - `…:a` LIST: login result JSON, newest first, `LTRIM`med to `MAX_LOGIN_RESULTS`.
  *
  * Every key gets an absolute `PEXPIREAT` of bucket end + 65 min, so nothing slides.
  * Keys from the pre-window format (`ip_profile:{org}:{ip}`, `…:layers`, …) are never read and
@@ -47,7 +50,12 @@ export function buildIpProfileKey(organizationId: string, ip: string): string {
 
 function bucketKeys(organizationId: string, ip: string, startMs: number) {
   const prefix = `${buildIpProfileKey(organizationId, ip)}:w:${startMs}`;
-  return { counters: `${prefix}:c`, seen: `${prefix}:t`, timeline: `${prefix}:l` };
+  return {
+    counters: `${prefix}:c`,
+    seen: `${prefix}:t`,
+    timeline: `${prefix}:l`,
+    logins: `${prefix}:a`,
+  };
 }
 
 const COUNTER_FIELDS: ReadonlyArray<readonly [keyof IpProfileCounters, string]> = [
@@ -83,6 +91,8 @@ function queueBucketWrite(
     ...delta.paths.map((value) => `path:${value}`),
     ...delta.usernames.map((value) => `user:${value}`),
     ...delta.hosts.map((value) => `host:${value}`),
+    ...delta.blockedPorts.map((value) => `blocked:${value}`),
+    ...delta.paths4xx.map((value) => `4xx:${value}`),
   ];
   if (members.length > 0) {
     tx.hset(keys.counters, Object.fromEntries(members.map((member) => [member, "1"])));
@@ -98,9 +108,14 @@ function queueBucketWrite(
     tx.ltrim(keys.timeline, 0, MAX_TIMELINE_ENTRIES - 1);
     tx.pexpireat(keys.timeline, expiresAt);
   }
+  if (delta.logins.length > 0) {
+    tx.lpush(keys.logins, ...delta.logins.map((entry) => JSON.stringify(entry)));
+    tx.ltrim(keys.logins, 0, MAX_LOGIN_RESULTS - 1);
+    tx.pexpireat(keys.logins, expiresAt);
+  }
 }
 
-const READS_PER_BUCKET = 3;
+const READS_PER_BUCKET = 4;
 
 function queueWindowRead(
   tx: ChainableCommander,
@@ -114,6 +129,7 @@ function queueWindowRead(
     tx.hgetall(keys.counters);
     tx.zrange(keys.seen, 0, -1, "WITHSCORES");
     tx.lrange(keys.timeline, 0, MAX_TIMELINE_ENTRIES - 1);
+    tx.lrange(keys.logins, 0, MAX_LOGIN_RESULTS - 1);
   }
   return starts;
 }
@@ -156,11 +172,40 @@ function parseTimelineEntries(rawEntries: readonly string[]): TimelineDigestEntr
   return parsed;
 }
 
+function parseLoginResults(rawEntries: readonly string[]): LoginResult[] {
+  const parsed: LoginResult[] = [];
+  for (const item of rawEntries) {
+    try {
+      const value = JSON.parse(item) as Partial<LoginResult>;
+      if (
+        typeof value.timeMs === "number" &&
+        (value.result === "success" || value.result === "failed" || value.result === "unknown_user")
+      ) {
+        parsed.push({
+          timeMs: value.timeMs,
+          result: value.result,
+          srcPort: typeof value.srcPort === "number" ? value.srcPort : null,
+          username: typeof value.username === "string" ? value.username : null,
+        });
+      }
+    } catch {
+      // Ignore malformed cached entries.
+    }
+  }
+  return parsed;
+}
+
+function parsePort(value: string): number | null {
+  const port = Number.parseInt(value, 10);
+  return Number.isInteger(port) && port >= 0 && port <= 65_535 ? port : null;
+}
+
 function parseBucket(
   startMs: number,
   hash: Record<string, string>,
   seen: readonly string[],
   timeline: readonly string[],
+  logins: readonly string[],
 ): IpProfileBucket | null {
   const totalEvents = parseCount(hash.total_events);
   if (totalEvents === 0) {
@@ -177,6 +222,8 @@ function parseBucket(
   const paths: string[] = [];
   const usernames: string[] = [];
   const hosts: string[] = [];
+  const blockedPorts: number[] = [];
+  const paths4xx: string[] = [];
   for (const field of Object.keys(hash)) {
     const separator = field.indexOf(":");
     if (separator < 0) {
@@ -186,10 +233,10 @@ function parseBucket(
     const value = field.slice(separator + 1);
     if (kind === "layer" && isLogSourceLayer(value)) {
       layers.push(value);
-    } else if (kind === "port") {
-      const port = Number.parseInt(value, 10);
-      if (Number.isInteger(port) && port >= 0 && port <= 65_535) {
-        ports.push(port);
+    } else if (kind === "port" || kind === "blocked") {
+      const port = parsePort(value);
+      if (port !== null) {
+        (kind === "port" ? ports : blockedPorts).push(port);
       }
     } else if (kind === "path") {
       paths.push(value);
@@ -197,6 +244,8 @@ function parseBucket(
       usernames.push(value);
     } else if (kind === "host") {
       hosts.push(value);
+    } else if (kind === "4xx") {
+      paths4xx.push(value);
     }
   }
 
@@ -226,6 +275,9 @@ function parseBucket(
     paths,
     usernames,
     hosts,
+    blockedPorts,
+    paths4xx,
+    logins: parseLoginResults(logins),
     timeline: parseTimelineEntries(timeline),
   };
 }
@@ -247,6 +299,7 @@ function parseWindowRead(
       (tail[offset]?.[1] as Record<string, string> | null) ?? {},
       (tail[offset + 1]?.[1] as string[] | null) ?? [],
       (tail[offset + 2]?.[1] as string[] | null) ?? [],
+      (tail[offset + 3]?.[1] as string[] | null) ?? [],
     );
     if (bucket) {
       buckets.push(bucket);

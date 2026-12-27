@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { normalizeEvent } from "../ingest/normalizer/parsers.js";
 import { COMPROMISE_MIN_RISK_SCORE, scoreProfileHeuristic } from "./fallback-scorer.js";
-import { isAuthFailure, isAuthSuccess } from "./ip-profile-window.js";
+import { EMPTY_BEHAVIOR, isAuthFailure, isAuthSuccess } from "./ip-profile-window.js";
 import type { IpProfile } from "./ip-profile.types.js";
 
 const FALLBACK_TS = new Date("2026-12-07T14:00:00.000Z");
@@ -39,6 +39,7 @@ function profileFor(counters: { authFailures: number; authSuccesses: number }): 
       sensitiveProbes: 0,
       ...counters,
     },
+    behavior: EMPTY_BEHAVIOR,
     layersTouched: ["linux_auth"],
     targetedPorts: [22],
     targetedPaths: [],

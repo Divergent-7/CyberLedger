@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { NormalizedEventFields } from "../ingest/normalizer/parsers.js";
-import { IpProfileReplayStore } from "./ip-profile-window.js";
+import { EMPTY_BEHAVIOR, IpProfileReplayStore } from "./ip-profile-window.js";
 import type { IpProfile } from "./ip-profile.types.js";
 import { buildFeatureRow, FEATURE_NAMES, featureVector } from "./profile-features.js";
 
@@ -51,6 +51,14 @@ describe("profile features", () => {
       "distinct_usernames",
       "distinct_hosts",
       "sensitive_probes",
+      "blocked_ports",
+      "distinct_4xx_paths",
+      "peak_4xx_5m",
+      "login_attempts",
+      "login_attempts_peak_1m",
+      "fast_login_attempts",
+      "login_attempt_usernames",
+      "login_failure_streak_minutes",
     ]);
     expect(FEATURE_NAMES).not.toContain("ip");
     expect(FEATURE_NAMES).not.toContain("ts");
@@ -110,8 +118,18 @@ describe("profile features", () => {
       distinct_usernames: 1,
       distinct_hosts: 1,
       sensitive_probes: 1,
+      blocked_ports: 1,
+      distinct_4xx_paths: 2,
+      peak_4xx_5m: 2,
+      login_attempts: 1,
+      login_attempts_peak_1m: 1,
+      fast_login_attempts: 0,
+      login_attempt_usernames: 1,
+      login_failure_streak_minutes: 0,
     });
-    expect(featureVector(row)).toEqual([6, 10, 0.6, 1, 4, 2, 1, 1, 0, 0, 0.75, 3, 3, 4, 1, 1, 1]);
+    expect(featureVector(row)).toEqual([
+      6, 10, 0.6, 1, 4, 2, 1, 1, 0, 0, 0.75, 3, 3, 4, 1, 1, 1, 1, 2, 2, 1, 1, 0, 1, 0,
+    ]);
   });
 
   it("clamps minutes_active to one minute and leaves error_ratio at 0 without HTTP traffic", () => {
@@ -131,6 +149,7 @@ describe("profile features", () => {
         appErrors: 0,
         sensitiveProbes: 0,
       },
+      behavior: EMPTY_BEHAVIOR,
       layersTouched: ["firewall"],
       targetedPorts: [22, 80, 443],
       targetedPaths: [],

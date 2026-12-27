@@ -17,6 +17,23 @@ export interface IpProfileCounters {
   readonly sensitiveProbes: number;
 }
 
+/** What the address did, beyond plain totals. Only the models read these (`profile-features.ts`). */
+export interface IpProfileBehavior {
+  readonly blockedPorts: number;
+  /** Different paths that answered 4xx, without their query strings. */
+  readonly distinct4xxPaths: number;
+  /** Most HTTP 4xx responses in one 5-minute bucket. */
+  readonly peak4xxPerBucket: number;
+  /** Failed logins, one per password tried. */
+  readonly loginAttempts: number;
+  readonly loginAttemptsPeakPerMinute: number;
+  /** Failed logins that came less than 1.5 s after the previous one. */
+  readonly fastLoginAttempts: number;
+  readonly loginAttemptUsernames: number;
+  /** Longest run of failed logins without a success in between, first to last, in minutes. */
+  readonly loginFailureStreakMinutes: number;
+}
+
 export interface IpProfile {
   readonly organizationId: string;
   readonly ip: string;
@@ -24,6 +41,7 @@ export interface IpProfile {
   readonly lastSeenAt: string;
   readonly totalEvents: number;
   readonly counters: IpProfileCounters;
+  readonly behavior: IpProfileBehavior;
   readonly layersTouched: LogSourceLayer[];
   readonly targetedPorts: number[];
   readonly targetedPaths: string[];

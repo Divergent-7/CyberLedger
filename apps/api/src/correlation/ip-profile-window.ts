@@ -27,7 +27,13 @@
 import type { LogSourceLayer, TimelineDigestEntry } from "../database/schema.js";
 import type { NormalizedEventFields } from "../ingest/normalizer/parsers.js";
 import { hasSensitiveWebProbe } from "./fallback-scorer.js";
-import type { IpProfile, IpProfileCounters } from "./ip-profile.types.js";
+import type { IpProfile, IpProfileBehavior, IpProfileCounters } from "./ip-profile.types.js";
+import {
+  type LoginResult,
+  loginResultOf,
+  MAX_LOGIN_RESULTS,
+  summarizeLogins,
+} from "./login-attempts.js";
 
 export const IP_PROFILE_WINDOW_MS = 60 * 60_000;
 export const IP_PROFILE_BUCKET_MS = 5 * 60_000;
@@ -74,6 +80,10 @@ export interface IpProfileBucket {
   readonly paths: readonly string[];
   readonly usernames: readonly string[];
   readonly hosts: readonly string[];
+  readonly blockedPorts: readonly number[];
+  readonly paths4xx: readonly string[];
+  /** Same order and cap rules as `timeline`, with `MAX_LOGIN_RESULTS`. */
+  readonly logins: readonly LoginResult[];
   /**
    * Delta: chronological ascending (oldest first), at most `MAX_TIMELINE_ENTRIES`.
    * Stored state: most recently inserted first, at most `MAX_TIMELINE_ENTRIES`
@@ -91,6 +101,17 @@ export const EMPTY_COUNTERS: IpProfileCounters = {
   authSuccesses: 0,
   appErrors: 0,
   sensitiveProbes: 0,
+};
+
+export const EMPTY_BEHAVIOR: IpProfileBehavior = {
+  blockedPorts: 0,
+  distinct4xxPaths: 0,
+  peak4xxPerBucket: 0,
+  loginAttempts: 0,
+  loginAttemptsPeakPerMinute: 0,
+  fastLoginAttempts: 0,
+  loginAttemptUsernames: 0,
+  loginFailureStreakMinutes: 0,
 };
 
 export function bucketStartMs(timeMs: number): number {
@@ -197,6 +218,10 @@ export function isAuthSuccess(event: NormalizedEventFields): boolean {
   return action === "win_logon" || action.includes("login");
 }
 
+function isTcpPort(port: number | null | undefined): port is number {
+  return Number.isInteger(port) && Number(port) >= 0 && Number(port) <= 65_535;
+}
+
 function isAppError(event: NormalizedEventFields): boolean {
   if (event.sourceLayer !== "custom_app") {
     return false;
@@ -237,6 +262,9 @@ interface MutableBucket {
   ports: Set<number>;
   paths: Set<string>;
   usernames: Set<string>;
+  blockedPorts: Set<number>;
+  paths4xx: Set<string>;
+  logins: LoginResult[];
   timeline: TimelineDigestEntry[];
 }
 
@@ -270,6 +298,9 @@ export function buildIpProfileBucketDeltas(
         ports: new Set(),
         paths: new Set(),
         usernames: new Set(),
+        blockedPorts: new Set(),
+        paths4xx: new Set(),
+        logins: [],
         timeline: [],
       };
       buckets.set(start, bucket);
@@ -282,20 +313,31 @@ export function buildIpProfileBucketDeltas(
 
     if (isFirewallBlock(event)) {
       bucket.counters.firewallBlocks += 1;
+      if (isTcpPort(event.dstPort) && bucket.blockedPorts.size < MAX_TRACKED_PORTS) {
+        bucket.blockedPorts.add(event.dstPort);
+      }
     }
     if (event.statusCode !== null && event.statusCode !== undefined) {
       bucket.counters.httpResponses += 1;
       if (event.statusCode >= 400 && event.statusCode < 500) {
         bucket.counters.http4xx += 1;
+        if (event.endpoint && bucket.paths4xx.size < MAX_TRACKED_PATHS) {
+          bucket.paths4xx.add((event.endpoint.split("?", 1)[0] ?? "").slice(0, 200));
+        }
       } else if (event.statusCode >= 500 && event.statusCode < 600) {
         bucket.counters.http5xx += 1;
       }
     }
-    if (isAuthFailure(event)) {
+    const authFailed = isAuthFailure(event);
+    if (authFailed) {
       bucket.counters.authFailures += 1;
     }
-    if (isAuthSuccess(event)) {
+    const authSucceeded = isAuthSuccess(event);
+    if (authSucceeded) {
       bucket.counters.authSuccesses += 1;
+    }
+    if (authFailed || authSucceeded) {
+      bucket.logins.push(loginResultOf(event, timeMs, authFailed));
     }
     if (isAppError(event)) {
       bucket.counters.appErrors += 1;
@@ -304,14 +346,7 @@ export function buildIpProfileBucketDeltas(
       bucket.counters.sensitiveProbes += 1;
     }
 
-    if (
-      event.dstPort !== null &&
-      event.dstPort !== undefined &&
-      Number.isInteger(event.dstPort) &&
-      event.dstPort >= 0 &&
-      event.dstPort <= 65_535 &&
-      bucket.ports.size < MAX_TRACKED_PORTS
-    ) {
+    if (isTcpPort(event.dstPort) && bucket.ports.size < MAX_TRACKED_PORTS) {
       bucket.ports.add(event.dstPort);
     }
     if (event.endpoint && bucket.paths.size < MAX_TRACKED_PATHS) {
@@ -337,6 +372,9 @@ export function buildIpProfileBucketDeltas(
       paths: [...bucket.paths],
       usernames: [...bucket.usernames],
       hosts: [hostId],
+      blockedPorts: [...bucket.blockedPorts],
+      paths4xx: [...bucket.paths4xx],
+      logins: bucket.logins.sort((a, b) => a.timeMs - b.timeMs).slice(-MAX_LOGIN_RESULTS),
       timeline: bucket.timeline
         .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
         .slice(-MAX_TIMELINE_ENTRIES),
@@ -349,15 +387,17 @@ function union<T>(a: readonly T[], b: readonly T[]): T[] {
 
 /**
  * Apply a delta to a stored bucket. Mirrors the Redis commands `IpProfileService` issues:
- * HINCRBY counters, HSET set members, ZADD LT/GT for first/last seen, LPUSH + LTRIM timeline.
+ * HINCRBY counters, HSET set members, ZADD LT/GT for first/last seen, LPUSH + LTRIM timeline
+ * and logins.
  */
 export function mergeIpProfileBucket(
   stored: IpProfileBucket | undefined,
   delta: IpProfileBucket,
 ): IpProfileBucket {
   const pushed = [...delta.timeline].reverse();
+  const pushedLogins = [...delta.logins].reverse();
   if (!stored) {
-    return { ...delta, timeline: pushed.slice(0, MAX_TIMELINE_ENTRIES) };
+    return { ...delta, logins: pushedLogins, timeline: pushed.slice(0, MAX_TIMELINE_ENTRIES) };
   }
   return {
     startMs: stored.startMs,
@@ -379,6 +419,9 @@ export function mergeIpProfileBucket(
     paths: union(stored.paths, delta.paths),
     usernames: union(stored.usernames, delta.usernames),
     hosts: union(stored.hosts, delta.hosts),
+    blockedPorts: union(stored.blockedPorts, delta.blockedPorts),
+    paths4xx: union(stored.paths4xx, delta.paths4xx),
+    logins: [...pushedLogins, ...stored.logins].slice(0, MAX_LOGIN_RESULTS),
     timeline: [...pushed, ...stored.timeline].slice(0, MAX_TIMELINE_ENTRIES),
   };
 }
@@ -412,7 +455,11 @@ export function buildIpProfileFromBuckets(
   const paths = new Set<string>();
   const usernames = new Set<string>();
   const hosts = new Set<string>();
+  const blockedPorts = new Set<number>();
+  const paths4xx = new Set<string>();
+  const logins: LoginResult[] = [];
   const timeline: TimelineDigestEntry[] = [];
+  let peak4xxPerBucket = 0;
 
   for (const bucket of inWindow) {
     firstSeenMs = Math.min(firstSeenMs, bucket.firstSeenMs);
@@ -431,6 +478,10 @@ export function buildIpProfileFromBuckets(
     for (const path of bucket.paths) paths.add(path);
     for (const username of bucket.usernames) usernames.add(username);
     for (const host of bucket.hosts) hosts.add(host);
+    for (const port of bucket.blockedPorts) blockedPorts.add(port);
+    for (const path of bucket.paths4xx) paths4xx.add(path);
+    peak4xxPerBucket = Math.max(peak4xxPerBucket, bucket.counters.http4xx);
+    logins.push(...bucket.logins);
     timeline.push(...bucket.timeline);
   }
 
@@ -441,6 +492,12 @@ export function buildIpProfileFromBuckets(
     lastSeenAt: new Date(lastSeenMs).toISOString(),
     totalEvents,
     counters,
+    behavior: {
+      blockedPorts: Math.min(blockedPorts.size, MAX_TRACKED_PORTS),
+      distinct4xxPaths: Math.min(paths4xx.size, MAX_TRACKED_PATHS),
+      peak4xxPerBucket,
+      ...summarizeLogins(logins),
+    },
     layersTouched: LAYER_ORDER.filter((layer) => layers.has(layer)),
     targetedPorts: [...ports].sort((a, b) => a - b).slice(0, MAX_TRACKED_PORTS),
     targetedPaths: [...paths].sort().slice(0, MAX_TRACKED_PATHS),

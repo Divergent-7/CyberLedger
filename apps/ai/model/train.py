@@ -70,7 +70,9 @@ def session_key(lab: str, row: dict[str, str]) -> str:
     return f"{lab}:{NORMAL}:{row['ip']}" if row["label"] == NORMAL else f"{lab}:{row['session_id']}"
 
 
-def read_tables(sources: Sequence[tuple[str, Path]]) -> Table:
+def read_tables(
+    sources: Sequence[tuple[str, Path]], features: Sequence[str] = tuple(FEATURES)
+) -> Table:
     """One table. The lab name goes in front of ids, because both labs use the same addresses."""
     rows: list[tuple[str, dict[str, str]]] = []
     for lab, path in sources:
@@ -78,7 +80,7 @@ def read_tables(sources: Sequence[tuple[str, Path]]) -> Table:
             rows += [(lab, row) for row in csv.DictReader(file)]
     if not rows:
         raise SystemExit("the tables have no rows")
-    x = np.array([[float(row[name]) for name in FEATURES] for _, row in rows])
+    x = np.array([[float(row[name]) for name in features] for _, row in rows])
     if not np.isfinite(x).all():
         raise SystemExit("a table has a missing or non-finite input")
     return Table(

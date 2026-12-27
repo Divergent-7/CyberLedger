@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { AiTriageService, validateAiServiceUrl } from "./ai-triage.service.js";
 import { INCIDENT_CREATION_THRESHOLD, scoreProfileHeuristic } from "./fallback-scorer.js";
+import { EMPTY_BEHAVIOR } from "./ip-profile-window.js";
 import type { IpProfile } from "./ip-profile.types.js";
 import { buildFeatureRow } from "./profile-features.js";
 
@@ -24,6 +25,7 @@ function makeProfile(overrides: Partial<IpProfile> = {}): IpProfile {
       appErrors: 0,
       sensitiveProbes: 0,
     },
+    behavior: EMPTY_BEHAVIOR,
     layersTouched: ["nginx"],
     targetedPorts: [],
     targetedPaths: [],

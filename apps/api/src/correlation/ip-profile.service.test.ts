@@ -8,6 +8,7 @@ import { scoreProfileHeuristic } from "./fallback-scorer.js";
 import {
   bucketExpiresAtMs,
   bucketStartMs,
+  EMPTY_BEHAVIOR,
   IP_PROFILE_BUCKET_MS,
   IpProfileReplayStore,
 } from "./ip-profile-window.js";
@@ -244,6 +245,15 @@ describe("IpProfileService sliding window", () => {
         // The "/.env" request.
         sensitiveProbes: 1,
       },
+      behavior: {
+        ...EMPTY_BEHAVIOR,
+        blockedPorts: 1,
+        distinct4xxPaths: 1,
+        peak4xxPerBucket: 1,
+        loginAttempts: 1,
+        loginAttemptsPeakPerMinute: 1,
+        loginAttemptUsernames: 1,
+      },
       layersTouched: ["firewall", "nginx", "custom_app", "linux_auth"],
       targetedPorts: [22],
       targetedPaths: ["/.env"],
@@ -258,10 +268,10 @@ describe("IpProfileService sliding window", () => {
       at(8).toISOString(),
     ]);
 
-    // Two buckets were touched (18:05 and 18:10); every key has an absolute expiry.
+    // Two buckets were touched (18:05 and 18:10), one with a login; every key has an absolute expiry.
     const keys = redis.allKeys();
     expect(keys.every((key) => key.startsWith(`${buildIpProfileKey(ORG_ID, IP)}:w:`))).toBe(true);
-    expect(keys).toHaveLength(6);
+    expect(keys).toHaveLength(7);
     const bucket = bucketStartMs(T0 + 8 * MINUTE);
     expect(redis.expiresAt.get(`${buildIpProfileKey(ORG_ID, IP)}:w:${bucket}:c`)).toBe(
       bucketExpiresAtMs(bucket),
