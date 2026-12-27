@@ -98,7 +98,7 @@ class AnalyzeRequest(BaseModel):
 
 
 class ModelResult(BaseModel):
-    """One model's score and the cut-offs the API's score formula needs."""
+    """The anomaly model's score and the cut-offs the API's score formula needs."""
 
     score: float = Field(ge=0, le=1)
     threshold_low: float | None = Field(default=None, ge=0, le=1)
@@ -114,8 +114,6 @@ class AnalyzeResponse(BaseModel):
     remediation_steps: list[str] = Field(default_factory=list, max_length=20)
     analysis_source: AnalysisSource
     model: ModelResult | None = None
-    # From the model that learned only normal traffic.
-    outlier: ModelResult | None = None
 
 
 class HealthResponse(BaseModel):
@@ -125,4 +123,3 @@ class HealthResponse(BaseModel):
     stage2_threshold: int
     llm_enabled: bool
     anomaly_model_loaded: bool
-    outlier_model_loaded: bool

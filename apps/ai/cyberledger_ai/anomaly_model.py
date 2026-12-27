@@ -23,7 +23,7 @@ class ModelMetadata(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     dummy: bool = False
-    # Below this the model is sure the traffic is normal. None: it never lowers a rule score.
+    # Below this the traffic looks normal to the model. None: it never lowers a rule score.
     threshold_low: float | None = Field(default=None, ge=0, le=1)
     threshold: float = Field(ge=0, le=1)
     threshold_high: float = Field(ge=0, le=1)

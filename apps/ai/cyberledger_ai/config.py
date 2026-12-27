@@ -22,7 +22,6 @@ class AiServiceConfig(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     llm_timeout_s: float = 3.0
     anomaly_model_dir: Path = Path(__file__).resolve().parents[1] / "model"
-    outlier_model_dir: Path = Path(__file__).resolve().parents[1] / "model" / "outlier"
     allow_dummy_model: bool = False
 
     @field_validator("internal_token", "llm_api_key", mode="before")
