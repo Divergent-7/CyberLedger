@@ -187,7 +187,11 @@ In a block:
   default route, so it reaches only `192.168.56.0/24`.
 - Before a session runs, the three safety checks run inside its namespace and
   must report its planned address. If a check fails, the session runs nothing
-  and writes no row.
+  and writes no row. Inside a namespace, the reachability check is one ping,
+  not a TCP connection: sshd logs every connection to port 22, so the old check
+  gave every address an SSH line, and the rules scored a second layer for
+  visitors who only browsed. The victim must answer ping, which ufw allows by
+  default.
 - Attacks run in parallel lanes. At most 1 `port_scan`, 4 `slow_brute_force`,
   1 `brute_force`, 1 `sql_injection` and 1 `web_scan` run at the same time.
   After a scan, its lane waits 200 seconds more, in case the victim still has
@@ -220,7 +224,7 @@ section of `config.example.json` holds the sizes, the pool and the timings.
 Prepare Kali once:
 
 ```bash
-sudo apt install -y sshpass
+sudo apt install -y sshpass iputils-ping
 ```
 
 Then set `ssh.valid_password` in `config.json`. The normal users log in as
@@ -293,6 +297,7 @@ sudo ufw status verbose                                # Logging: on (low)
 ### Lab check before the first block (45 minutes)
 
 1. Block-mode source addresses show up in the victim's nginx, SSH and ufw logs.
+   A normal user who only browses has no line in `/var/log/auth.log`.
 2. Every normal user's HTTPS try makes a ufw line, even while a port scan runs.
 3. Every port scan logs at least 10 ufw lines.
 4. An admin login still succeeds with all SSH lanes running.

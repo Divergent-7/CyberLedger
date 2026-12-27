@@ -24,7 +24,7 @@ ROOT_REPORT = SafetyReport(
     interface="eth1",
     attacker_ip="192.168.56.101",
     route_output="192.168.56.102 dev eth1 src 192.168.56.101",
-    reachable_port=22,
+    reached_by="TCP 22",
 )
 TOOLS = {"nmap", "hydra", "sqlmap", *WEB_SCAN_TOOLS}
 
@@ -32,11 +32,14 @@ TOOLS = {"nmap", "hydra", "sqlmap", *WEB_SCAN_TOOLS}
 class FakeLab:
     """Answers the ip commands the runner sends, like a kernel with namespaces."""
 
-    def __init__(self, *, namespaces=(), root_links=(), src=None, default_route=""):
+    def __init__(
+        self, *, namespaces=(), root_links=(), src=None, default_route="", ping_fails=False
+    ):
         self.namespaces = {name: None for name in namespaces}
         self.root_links = {"lo", "eth1", *root_links}
         self.src = src
         self.default_route = default_route
+        self.ping_fails = ping_fails
         self.added = []
         self.deleted = []
         self.calls = []
@@ -94,7 +97,9 @@ class FakeLab:
                 return f"192.168.56.102 dev {link} src {self.src or address} uid 0\n"
             case ["ip", "-4", "route", "show", "default"]:
                 return self.default_route
-            case [_, "-c", code] if "create_connection" in code:
+            case ["ping", "-c", "1", "-W", "3", "192.168.56.102"]:
+                if self.ping_fails:
+                    raise attack_runner.SafetyError("ping: 100% packet loss")
                 return ""
         raise AssertionError(f"unexpected command in {netns}: {inner}")
 
@@ -348,7 +353,14 @@ def test_namespace_safety_runs_inside_the_namespace(block_cfg):
     inside = [argv[4:] for argv in lab.calls if argv[:4] == ["ip", "netns", "exec", "cl-130"]]
     assert ["ip", "route", "get", "192.168.56.102"] in inside
     assert ["ip", "-4", "route", "show", "default"] in inside
-    assert any(a[1:2] == ["-c"] and "('192.168.56.102', 22)" in a[2] for a in inside)
+    assert ["ping", "-c", "1", "-W", "3", "192.168.56.102"] in inside
+
+
+def test_namespace_safety_opens_no_connection_the_victim_logs(block_cfg):
+    code, lab, _, _ = run_block(block_cfg, [user(140)])
+    assert code == 0
+    inside = [argv[4:] for argv in lab.calls if argv[:4] == ["ip", "netns", "exec", "cl-140"]]
+    assert [a[0] for a in inside if a[0] not in ("ip", "ping")] == []
 
 
 @pytest.mark.parametrize(
@@ -356,8 +368,9 @@ def test_namespace_safety_runs_inside_the_namespace(block_cfg):
     [
         FakeLab(src="192.168.56.199"),
         FakeLab(default_route="default via 10.0.2.2 dev eth0\n"),
+        FakeLab(ping_fails=True),
     ],
-    ids=["wrong source address", "default route"],
+    ids=["wrong source address", "default route", "victim does not answer"],
 )
 def test_an_unsafe_namespace_runs_nothing_and_writes_no_row(block_cfg, lab):
     code, lab, tools, logs = run_block(block_cfg, [attack("port_scan", 130), user(140)], lab=lab)

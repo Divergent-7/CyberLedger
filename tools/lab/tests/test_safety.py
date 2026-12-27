@@ -37,7 +37,7 @@ def test_safety_passes_with_lab_address_route_and_reachable_target():
     assert report.interface == "eth1"
     assert report.attacker_ip == "192.168.56.101"
     assert report.target_ip == "192.168.56.102"
-    assert report.reachable_port == 22
+    assert report.reached_by == "TCP 22"
     assert ["ip", "route", "get", "192.168.56.102"] in calls
     assert probes == [("192.168.56.101", 22)]
     # route came before reachability probe
@@ -50,7 +50,7 @@ def test_safety_falls_back_to_tcp_80():
     report = check_safety(
         ip_runner=runner, probe=working_probe(open_port=80, log=probes)
     )
-    assert report.reachable_port == 80
+    assert report.reached_by == "TCP 80"
     assert probes == [("192.168.56.101", 22), ("192.168.56.101", 80)]
 
 

@@ -90,7 +90,7 @@ def test_block_dry_run_skips_addresses_used_in_the_last_70_minutes(config_path, 
     assert "12 missing" in captured.err
 
 
-def test_block_mode_checks_sshpass_curl_and_the_ssh_password(cfg):
+def test_block_mode_checks_its_tools_and_the_ssh_password(cfg):
     from dataclasses import replace
 
     no_password = replace(cfg, ssh=replace(cfg.ssh, valid_password=None))
@@ -101,6 +101,7 @@ def test_block_mode_checks_sshpass_curl_and_the_ssh_password(cfg):
     text = "\n".join(problems)
     assert "sshpass on PATH: sudo apt install -y sshpass" in text
     assert "curl on PATH: sudo apt install -y curl" in text
+    assert "ping on PATH: sudo apt install -y iputils-ping" in text
     assert "ssh.valid_password" in text
     assert validate_environment(no_password, which=lambda tool: tool) == []
 
