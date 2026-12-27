@@ -26,10 +26,9 @@ Private Python FastAPI microservice called by `@cyberledger/api`'s BullMQ worker
 | `AI_LLM_MODEL`        | No          | `gpt-4o-mini`   | Model identifier for Stage-2 synthesis                                           |
 | `AI_LLM_TIMEOUT_S`    | No          | `3.0`           | Hard timeout (seconds) for upstream LLM calls                                    |
 
-These settings control the models:
+Two more settings control the anomaly model:
 
 - `AI_ANOMALY_MODEL_DIR`: the folder with the model files (default: `model/`).
-- `AI_OUTLIER_MODEL_DIR`: the folder with the outlier model files (default: `model/outlier/`).
 - `AI_ALLOW_DUMMY_MODEL`: `true` loads a model marked `"dummy": true`. For local work only (default: `false`).
 
 ## Local Run & Tests
@@ -42,25 +41,17 @@ uv run uvicorn cyberledger_ai.app:app --host 0.0.0.0 --port 8000
 
 ## Anomaly model files
 
-`model/` holds the anomaly model in the format agreed in #50: `model.joblib`, `features.json` (the 14 input names, in order) and `metadata.json`. It is a gradient boosting model trained on both labs' train blocks (#49).
-
-Train real models on `lab export` tables (#51) with the command below. It writes one folder per model type and `results.json`, and compares each model with the rules per session. It never touches `model/`:
+`model/` holds the anomaly model in the format agreed in #50: `model.joblib`, `features.json` (the 10 input names, in order) and `metadata.json`. It is a one-class SVM that learned only what normal traffic looks like, from both labs' train blocks (#49), so it also notices attack types nobody recorded. Train it on `lab export` tables with:
 
 ```bash
-uv --directory apps/ai run python -m model.train --train lab1=/data/lab1-train.csv --out /data/models
+uv --directory apps/ai run python -m model.train --train lab1=/data/lab1-train.csv --train lab2=/data/lab2-train.csv --out /data/model
 ```
 
-Add `--test lab1=/data/lab1-test.csv` only once, at the end: nothing may be tuned on the test block.
+It believes every `normal` row, so **train it on lab recordings only, never on a live server's traffic**. `--check lab1=/data/other.csv` reports on another table and changes nothing.
 
-`model/outlier/` holds a second model in the same format: a one-class SVM that learned only normal traffic. It can raise a score but never lower one, and it catches attack types that nobody recorded. The attack model misses those, and without this second model it could even cancel a correct alert for one. Train it with:
-
-```bash
-uv --directory apps/ai run python -m model.train_outlier --train lab1=/data/lab1-train.csv --out /data/outlier
-```
-
-It believes every `normal` row, so **train it on lab recordings only, never on a live server's traffic**.
+`model.compare_classifiers` trains gradient boosting, logistic regression and an Isolation Forest for comparison. The app does not use them: the first two miss attack types they were not trained on, and the last misses most attacks.
 
 - **Request:** the API sends `features`, the row from `buildFeatureRow` that `lab export` also trains on. Inputs are matched by name.
-- **Response:** `model` is `{score, threshold_low, threshold, threshold_high}`, or `null` when there is no score. `outlier` is the same for the second model. The API uses them to raise or lower the rule score (`combineScores` in `apps/api/src/correlation/model-score.ts`).
-- **No usable model:** a missing or broken file, a dummy, or another scikit-learn version than the installed one. The service logs why and keeps explaining. `/health` shows `anomaly_model_loaded` and `outlier_model_loaded`.
+- **Response:** `model` is `{score, threshold_low, threshold, threshold_high}`, or `null` when there is no score. The API uses it to raise or lower the rule score (`combineScores` in `apps/api/src/correlation/model-score.ts`).
+- **No usable model:** a missing or broken file, a dummy, or another scikit-learn version than the installed one. The service logs why and keeps explaining. `/health` shows `anomaly_model_loaded`.
 - **A new model** replaces all three files with no code changes. If it was trained with another scikit-learn version, change the pin in `pyproject.toml` too.

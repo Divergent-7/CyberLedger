@@ -45,9 +45,11 @@ describe("combineScores", () => {
     [0, 0.99, 40, "medium", true],
     [0, null, 0, "low", false],
   ] as const)("rule %p and model %p give risk %p", (rule, score, risk, severity, flagged) => {
-    const combined = combineScores(rules(rule, ["auth_failures", "http_404_burst"]), context, {
-      attack: score === null ? null : model(score),
-    });
+    const combined = combineScores(
+      rules(rule, ["auth_failures", "http_404_burst"]),
+      context,
+      score === null ? null : model(score),
+    );
     expect(combined).toMatchObject({
       riskScore: risk,
       severity,
@@ -60,8 +62,7 @@ describe("combineScores", () => {
 
 describe("what the model may not lower", () => {
   const risk = (signals: string[], changes: Partial<ScoreContext> = {}, low: number | null = 0.2) =>
-    combineScores(rules(50, signals), { ...context, ...changes }, { attack: model(0, low) })
-      .riskScore;
+    combineScores(rules(50, signals), { ...context, ...changes }, model(0, low)).riskScore;
 
   it("lowers a score made only of signals it learned", () => {
     expect(risk(["high_velocity", "firewall_blocks"])).toBe(39);
@@ -92,38 +93,6 @@ describe("what the model may not lower", () => {
   it("never lowers anything with a model that has no low threshold", () => {
     expect(risk([], {}, null)).toBe(50);
   });
-});
-
-describe("the outlier model", () => {
-  const outlier = (score: number) => model(score, null);
-  const combine = (rule: number, attackScore: number | null, outlierScore: number) =>
-    combineScores(rules(rule, ["port_scan"]), context, {
-      attack: attackScore === null ? null : model(attackScore),
-      outlier: outlier(outlierScore),
-    });
-
-  it.each([
-    // [rule score, attack model, outlier model, risk score, flagged, shown model score]
-    [20, 0.01, 0.99, 40, true, 0.99],
-    [20, 0.01, 0.98, 20, false, 0.01],
-    [50, 0.5, 0.95, 65, true, 0.95],
-    // Both models flag it: the points are added once.
-    [50, 0.96, 0.99, 65, true, 0.96],
-    // The attack model alone would have lowered these to 39.
-    [50, 0.01, 0.95, 65, true, 0.95],
-    [50, 0.01, 0.94, 39, false, 0.01],
-    [50, null, 0, 50, false, null],
-  ] as const)(
-    "rule %p, attack model %p and outlier model %p give risk %p",
-    (rule, attackScore, outlierScore, riskScore, modelFlagged, modelScore) => {
-      expect(combine(rule, attackScore, outlierScore)).toMatchObject({
-        riskScore,
-        modelFlagged,
-        modelScore,
-        ruleScore: rule,
-      });
-    },
-  );
 });
 
 describe("incidentFlaggedBy", () => {

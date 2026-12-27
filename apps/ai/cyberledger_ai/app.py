@@ -24,9 +24,6 @@ def create_app(config: AiServiceConfig | None = None) -> FastAPI:
     anomaly_model = load_anomaly_model(
         resolved_config.anomaly_model_dir, allow_dummy=resolved_config.allow_dummy_model
     )
-    outlier_model = load_anomaly_model(
-        resolved_config.outlier_model_dir, allow_dummy=resolved_config.allow_dummy_model
-    )
 
     if not resolved_config.internal_token:
         logger.warning(
@@ -65,7 +62,6 @@ def create_app(config: AiServiceConfig | None = None) -> FastAPI:
             stage2_threshold=resolved_config.stage2_threshold,
             llm_enabled=resolved_config.llm_enabled,
             anomaly_model_loaded=anomaly_model is not None,
-            outlier_model_loaded=outlier_model is not None,
         )
 
     @application.post(
@@ -75,11 +71,8 @@ def create_app(config: AiServiceConfig | None = None) -> FastAPI:
     )
     async def analyze(payload: AnalyzeRequest) -> AnalyzeResponse:
         response = await explain(payload)
-        if payload.features is not None:
-            if anomaly_model is not None:
-                response.model = anomaly_model.score(payload.features)
-            if outlier_model is not None:
-                response.outlier = outlier_model.score(payload.features)
+        if anomaly_model is not None and payload.features is not None:
+            response.model = anomaly_model.score(payload.features)
         return response
 
     async def explain(payload: AnalyzeRequest) -> AnalyzeResponse:

@@ -137,52 +137,21 @@ def test_the_committed_model_loads() -> None:
     assert model.score(dict.fromkeys(model.features, 0.0)) is not None
 
 
-def test_the_committed_model_knows_a_visitor_from_an_attacker() -> None:
+def test_the_committed_model_knows_normal_users_from_attackers() -> None:
     model = load_anomaly_model(AiServiceConfig().anomaly_model_dir)
-    idle = dict.fromkeys(model.features, 0.0)
-    visitor = idle | {
-        "total_events": 150, "minutes_active": 40, "events_per_min": 3.75, "http_responses": 150,
-        "http_4xx": 7, "error_ratio": 7 / 150, "distinct_layers": 1, "distinct_ports": 1,
-        "distinct_paths": 25,
+    visitor = dict.fromkeys(model.features, 0.0) | {
+        "distinct_ports": 1, "distinct_4xx_paths": 2, "peak_4xx_5m": 2,
     }  # fmt: skip
-    attacker = idle | {
-        "total_events": 200, "minutes_active": 10, "events_per_min": 20, "auth_failures": 100,
-        "distinct_layers": 1, "distinct_ports": 1, "distinct_usernames": 3,
-    }  # fmt: skip
-    assert model.score(visitor).score < model.metadata.threshold_low
-    assert model.score(attacker).score >= model.metadata.threshold_high
-
-
-def test_the_outlier_model_scores_next_to_the_attack_model(model_dir: Path) -> None:
-    client = TestClient(create_app(AiServiceConfig(outlier_model_dir=model_dir)))
-    row = dict.fromkeys(load_anomaly_model(AiServiceConfig().anomaly_model_dir).features, 0.0)
-
-    assert client.get("/health").json()["outlier_model_loaded"] is True
-    body = client.post("/ai/v1/analyze", json=analyze_payload(features=row | ATTACK)).json()
-    assert body["outlier"]["score"] == 1
-    assert body["model"] is not None
-
-
-def test_a_broken_outlier_model_leaves_the_attack_model_working(tmp_path: Path) -> None:
-    client = TestClient(create_app(AiServiceConfig(outlier_model_dir=tmp_path)))
-    health = client.get("/health").json()
-    assert health["outlier_model_loaded"] is False
-    assert health["anomaly_model_loaded"] is True
-
-
-def test_the_committed_outlier_model_flags_what_normal_users_never_do() -> None:
-    model = load_anomaly_model(AiServiceConfig().outlier_model_dir)
-    assert model.metadata.threshold_low is None  # it must never lower a score
-    visitor = dict.fromkeys(model.features, 0.0) | {"distinct_ports": 1, "distinct_4xx_paths": 2, "peak_4xx_5m": 2}
     typo = visitor | {
         "login_attempts": 1, "login_attempts_peak_1m": 1, "login_attempt_usernames": 1,
     }  # fmt: skip
-    assert model.score(visitor).score < model.metadata.threshold
-    assert model.score(typo).score < model.metadata.threshold
+    assert model.score(visitor).score < model.metadata.threshold_low
+    assert model.score(typo).score < model.metadata.threshold_low
     for attack in (
         {"sensitive_probes": 20},
         {"distinct_ports": 30, "blocked_ports": 30},
         {"distinct_4xx_paths": 50, "peak_4xx_5m": 400},
+        {"login_attempts": 100, "login_attempts_peak_1m": 30, "login_failure_streak_minutes": 5},
     ):
         assert model.score(visitor | attack).score >= model.metadata.threshold_high
 

@@ -1,16 +1,12 @@
 [
-  "total_events",
-  "minutes_active",
-  "events_per_min",
-  "firewall_blocks",
-  "http_responses",
-  "http_4xx",
-  "auth_failures",
-  "auth_successes",
-  "error_ratio",
-  "distinct_layers",
   "distinct_ports",
-  "distinct_paths",
-  "distinct_usernames",
-  "sensitive_probes"
+  "sensitive_probes",
+  "blocked_ports",
+  "distinct_4xx_paths",
+  "peak_4xx_5m",
+  "login_attempts",
+  "login_attempts_peak_1m",
+  "fast_login_attempts",
+  "login_attempt_usernames",
+  "login_failure_streak_minutes"
 ]
