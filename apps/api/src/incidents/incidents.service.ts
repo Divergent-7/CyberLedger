@@ -1,8 +1,12 @@
 import { ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
-import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
-import { severityFromRiskScore, type ThreatAssessment } from "../correlation/fallback-scorer.js";
+import {
+  type RuleAssessment,
+  severityFromRiskScore,
+  type ThreatAssessment,
+} from "../correlation/fallback-scorer.js";
 import { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { IpProfile } from "../correlation/ip-profile.types.js";
 import { type CombinedAssessment, incidentFlaggedBy } from "../correlation/model-score.js";
@@ -31,11 +35,16 @@ export interface IncidentDetailResponse {
   readonly ipProfile: IpProfile | null;
 }
 
+export interface NarrativeRequest {
+  /** Whether the AI service was asked for an LLM narrative (`needsLlmNarrative`). */
+  readonly narrativeRequested: boolean;
+}
+
 export interface CorrelateIncidentInput {
   readonly organizationId: string;
   readonly attackerIp: string;
   readonly profile: IpProfile;
-  readonly assessment: CombinedAssessment;
+  readonly assessment: CombinedAssessment & NarrativeRequest;
   readonly logIds: readonly string[];
   readonly batchEventCount: number;
 }
@@ -75,18 +84,18 @@ function higherScore(a: number | null, b: number | null): number | null {
  * current narrative. `analysis_source` follows the narrative, so it always names who
  * wrote what the analyst sees. `flagged_by` names what scored the incident.
  *
- * An LLM-written narrative (`ai_stage2`) is only displaced by another LLM narrative or by a
- * template narrative that reports a strictly higher risk score.
+ * An LLM-written narrative (`ai_stage2`) is only displaced by another LLM narrative, or by a
+ * template when a new one was requested and the LLM failed. The next batch then asks again.
  */
 export function shouldReplaceIncidentNarrative(
   existing: Pick<IncidentRow, "aiStoryline" | "analysisSource" | "riskScore">,
-  assessment: Pick<ThreatAssessment, "analysisSource" | "riskScore">,
+  assessment: Pick<ThreatAssessment, "analysisSource" | "riskScore"> & NarrativeRequest,
 ): boolean {
   if (!existing.aiStoryline || assessment.analysisSource === "ai_stage2") {
     return true;
   }
   if (existing.analysisSource === "ai_stage2") {
-    return assessment.riskScore > existing.riskScore;
+    return assessment.narrativeRequested;
   }
   return (
     assessment.analysisSource !== "heuristic_fallback" || assessment.riskScore >= existing.riskScore
@@ -96,6 +105,26 @@ export function shouldReplaceIncidentNarrative(
 /** Before #53 the rules were the whole risk score. */
 export function incidentRuleScore(incident: Pick<IncidentRow, "ruleScore" | "riskScore">): number {
   return incident.ruleScore ?? incident.riskScore;
+}
+
+/**
+ * LLM calls are limited per day, and a busy attacker updates its incident hundreds of times. So
+ * ask only when the incident has no LLM narrative yet, or when that one is out of date: the rules
+ * reached a higher severity, or found a technique the incident doesn't list, such as a login
+ * after a brute force.
+ */
+export function needsLlmNarrative(
+  existing: IncidentRow | undefined,
+  rules: Pick<RuleAssessment, "severity" | "mitreTechniques">,
+): boolean {
+  if (existing?.analysisSource !== "ai_stage2") {
+    return true;
+  }
+  const rise =
+    SEVERITY_RANK[rules.severity] -
+    SEVERITY_RANK[severityFromRiskScore(incidentRuleScore(existing))];
+  const newTechnique = rules.mitreTechniques.some((id) => !existing.mitreTechniques.includes(id));
+  return rise > 0 || (rise === 0 && newTechnique);
 }
 
 function parseIsoOrNow(raw: string): Date {
@@ -241,6 +270,28 @@ export class IncidentsService {
     });
 
     return { incident, created };
+  }
+
+  /** The incident that the next batch of each address would update. */
+  async findActiveByIp(
+    organizationId: string,
+    attackerIps: readonly string[],
+  ): Promise<Map<string, IncidentRow>> {
+    if (attackerIps.length === 0) {
+      return new Map();
+    }
+    const rows = await this.database.db
+      .select()
+      .from(incidents)
+      .where(
+        and(
+          eq(incidents.organizationId, organizationId),
+          inArray(incidents.attackerIp, [...attackerIps]),
+          inArray(incidents.status, [...ACTIVE_INCIDENT_STATUSES]),
+        ),
+      )
+      .orderBy(asc(incidents.lastSeenAt));
+    return new Map(rows.map((row) => [row.attackerIp, row]));
   }
 
   async list(organizationId: string, filter: ListIncidentsFilter): Promise<IncidentRow[]> {

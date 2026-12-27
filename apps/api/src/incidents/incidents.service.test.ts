@@ -1,19 +1,24 @@
 import { describe, expect, it } from "bun:test";
 
 import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
+import { getTableColumns } from "drizzle-orm";
 
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
 import { EMPTY_BEHAVIOR } from "../correlation/ip-profile-window.js";
 import type { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { IpProfile } from "../correlation/ip-profile.types.js";
-import type { CombinedAssessment } from "../correlation/model-score.js";
-import type * as schema from "../database/schema.js";
+import * as schema from "../database/schema.js";
 import { createTestDatabaseService } from "../database/test-bun-sql.js";
 import { LogsService } from "../logs/logs.service.js";
 import type { RealtimeBusService } from "../realtime/realtime-bus.service.js";
 import type { RealtimeEvent } from "../realtime/realtime.events.js";
 import { IncidentsController } from "./incidents.controller.js";
-import { IncidentsService, shouldReplaceIncidentNarrative } from "./incidents.service.js";
+import {
+  type CorrelateIncidentInput,
+  IncidentsService,
+  needsLlmNarrative,
+  shouldReplaceIncidentNarrative,
+} from "./incidents.service.js";
 
 const ORG_ID = "22222222-2222-4222-8222-222222222222";
 const USER_ID = "33333333-3333-4333-8333-333333333333";
@@ -109,7 +114,9 @@ function makeProfile(): IpProfile {
   };
 }
 
-function makeAssessment(overrides: Partial<CombinedAssessment> = {}): CombinedAssessment {
+function makeAssessment(
+  overrides: Partial<CorrelateIncidentInput["assessment"]> = {},
+): CorrelateIncidentInput["assessment"] {
   return {
     riskScore: 88,
     severity: "critical",
@@ -122,6 +129,7 @@ function makeAssessment(overrides: Partial<CombinedAssessment> = {}): CombinedAs
     ruleScore: 88,
     modelScore: null,
     modelFlagged: false,
+    narrativeRequested: true,
     ...overrides,
   };
 }
@@ -306,7 +314,7 @@ describe("IncidentsService & IncidentsController", () => {
     expect(queries[1]?.values).toContain("ai_stage2_rag");
   });
 
-  it("keeps an LLM-written narrative and its analysis_source when a lower-scoring RAG-only assessment arrives", async () => {
+  it("keeps an LLM-written narrative and its analysis_source when no new one was requested, even at a higher score", async () => {
     const { service, queries } = createIncidentsHarness({
       existingIncident: makeIncidentTuple({
         riskScore: 90,
@@ -321,7 +329,8 @@ describe("IncidentsService & IncidentsController", () => {
       attackerIp: "203.0.113.45",
       profile: makeProfile(),
       assessment: makeAssessment({
-        riskScore: 80,
+        riskScore: 95,
+        narrativeRequested: false,
         title: "RAG title",
         aiStoryline: "RAG storyline",
         analysisSource: "ai_stage2_rag",
@@ -399,7 +408,7 @@ describe("IncidentsService & IncidentsController", () => {
     },
   );
 
-  it("decides narrative replacement by analysis source and risk score", () => {
+  it("decides narrative replacement by analysis source, request and risk score", () => {
     const llm = { aiStoryline: "x", analysisSource: "ai_stage2", riskScore: 70 } as const;
     const rag = { aiStoryline: "x", analysisSource: "ai_stage2_rag", riskScore: 70 } as const;
     const legacy = { aiStoryline: "x", analysisSource: null, riskScore: 70 } as const;
@@ -410,33 +419,76 @@ describe("IncidentsService & IncidentsController", () => {
         {
           analysisSource: "heuristic_fallback",
           riskScore: 10,
+          narrativeRequested: false,
         },
       ),
     ).toBe(true);
     expect(
-      shouldReplaceIncidentNarrative(rag, { analysisSource: "ai_stage2", riskScore: 10 }),
+      shouldReplaceIncidentNarrative(rag, {
+        analysisSource: "ai_stage2",
+        riskScore: 10,
+        narrativeRequested: true,
+      }),
     ).toBe(true);
     expect(
-      shouldReplaceIncidentNarrative(llm, { analysisSource: "ai_stage2_rag", riskScore: 70 }),
+      shouldReplaceIncidentNarrative(llm, {
+        analysisSource: "ai_stage2_rag",
+        riskScore: 100,
+        narrativeRequested: false,
+      }),
     ).toBe(false);
     expect(
-      shouldReplaceIncidentNarrative(llm, { analysisSource: "heuristic_fallback", riskScore: 71 }),
+      shouldReplaceIncidentNarrative(llm, {
+        analysisSource: "heuristic_fallback",
+        riskScore: 70,
+        narrativeRequested: true,
+      }),
     ).toBe(true);
     expect(
-      shouldReplaceIncidentNarrative(rag, { analysisSource: "ai_stage1", riskScore: 10 }),
+      shouldReplaceIncidentNarrative(rag, {
+        analysisSource: "ai_stage1",
+        riskScore: 10,
+        narrativeRequested: true,
+      }),
     ).toBe(true);
     expect(
       shouldReplaceIncidentNarrative(legacy, {
         analysisSource: "heuristic_fallback",
         riskScore: 69,
+        narrativeRequested: true,
       }),
     ).toBe(false);
     expect(
       shouldReplaceIncidentNarrative(legacy, {
         analysisSource: "heuristic_fallback",
         riskScore: 70,
+        narrativeRequested: true,
       }),
     ).toBe(true);
+  });
+
+  it("asks for an LLM narrative only when the incident has none or it is out of date", () => {
+    const row = (overrides: Partial<schema.IncidentRow>): schema.IncidentRow => {
+      const values = makeIncidentTuple(overrides);
+      const columns = Object.keys(getTableColumns(schema.incidents));
+      return Object.fromEntries(columns.map((key, index) => [key, values[index]])) as never;
+    };
+    const written = row({ analysisSource: "ai_stage2", ruleScore: 78, riskScore: 93 });
+    const rules = { severity: "high", mitreTechniques: ["T1110"] } as const;
+    const ask = (
+      existing: schema.IncidentRow | undefined,
+      now: { severity: schema.IncidentSeverity; mitreTechniques: readonly string[] } = rules,
+    ) => needsLlmNarrative(existing, { ...now, mitreTechniques: [...now.mitreTechniques] });
+
+    expect(ask(undefined)).toBe(true);
+    expect(ask(row({ analysisSource: "ai_stage2_rag" }))).toBe(true);
+    expect(ask(written)).toBe(false);
+    // The model's points had already made the incident critical. The rules had not.
+    expect(ask(written, { ...rules, severity: "critical" })).toBe(true);
+    // The attacker got in.
+    expect(ask(written, { ...rules, mitreTechniques: ["T1110", "T1078"] })).toBe(true);
+    // Later, quieter traffic from the same address.
+    expect(ask(written, { severity: "medium", mitreTechniques: ["T1595"] })).toBe(false);
   });
 
   it("lists incidents filtered by org, status, severity, and attacker_ip ordered by risk_score DESC", async () => {

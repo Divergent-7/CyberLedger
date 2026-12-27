@@ -117,6 +117,10 @@ export class IngestProcessorService {
       );
       correlatedIps = profiles.size;
 
+      const activeIncidents = await this.incidents.findActiveByIp(jobData.organizationId, [
+        ...profiles.keys(),
+      ]);
+
       for (const [ip, profile] of profiles) {
         const ipEvents = eventsByIp.get(ip) ?? [];
         const assessment = await this.aiTriage.analyzeIp(
@@ -125,6 +129,7 @@ export class IngestProcessorService {
           profile,
           ipEvents,
           settings.autoBlockEnabled ? settings.autoBlockThreshold : null,
+          activeIncidents.get(ip),
         );
 
         if (assessment.riskScore >= INCIDENT_CREATION_THRESHOLD) {

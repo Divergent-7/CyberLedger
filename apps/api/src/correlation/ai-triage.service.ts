@@ -2,6 +2,8 @@ import { IncidentAnalysisSourceSchema } from "@cyberledger/contracts";
 import { Injectable, Logger } from "@nestjs/common";
 import { z } from "zod";
 
+import type { IncidentRow } from "../database/schema.js";
+import { type NarrativeRequest, needsLlmNarrative } from "../incidents/incidents.service.js";
 import type { NormalizedEventFields } from "../ingest/normalizer/parsers.js";
 import { scoreProfileHeuristic } from "./fallback-scorer.js";
 import type { IpProfile } from "./ip-profile.types.js";
@@ -87,6 +89,7 @@ export class AiTriageService {
    * Scores with the TypeScript rules, then asks `apps/ai` to explain the result and to score the
    * same profile with the anomaly model. An outage costs the explanation and the model's opinion:
    * the rule score then stands. `autoBlockFrom` is the rule score that auto-block acts on, or null.
+   * `existing` is the address's active incident, if it has one.
    */
   async analyzeIp(
     organizationId: string,
@@ -94,11 +97,14 @@ export class AiTriageService {
     profile: IpProfile,
     batchEvents: readonly NormalizedEventFields[],
     autoBlockFrom: number | null = null,
-  ): Promise<CombinedAssessment> {
+    existing?: IncidentRow,
+  ): Promise<CombinedAssessment & NarrativeRequest> {
     const rules = scoreProfileHeuristic(profile, batchEvents);
     const context: ScoreContext = { layersTouched: profile.layersTouched, autoBlockFrom };
+    const narrativeRequested = needsLlmNarrative(existing, rules);
+    const withoutAi = () => ({ ...combineScores(rules, context), narrativeRequested });
     if (!this.baseUrl) {
-      return combineScores(rules, context);
+      return withoutAi();
     }
 
     const headers: Record<string, string> = {
@@ -121,6 +127,7 @@ export class AiTriageService {
         mitre_techniques: rules.mitreTechniques,
       },
       features: buildFeatureRow(profile),
+      write_narrative: narrativeRequested,
       events: batchEvents.slice(-MAX_EVENTS_FOR_AI).map((event) => ({
         timestamp: event.timestamp.toISOString(),
         source_layer: event.sourceLayer,
@@ -149,7 +156,7 @@ export class AiTriageService {
         this.logger.warn(
           `AI service returned HTTP ${response.status} for ${attackerIp}; using the rule-based explanation`,
         );
-        return combineScores(rules, context);
+        return withoutAi();
       }
 
       const json: unknown = await response.json();
@@ -158,7 +165,7 @@ export class AiTriageService {
         this.logger.warn(
           `AI service returned invalid response payload for ${attackerIp}; using the rule-based explanation`,
         );
-        return combineScores(rules, context);
+        return withoutAi();
       }
 
       const combined = combineScores(rules, context, parsed.data.model);
@@ -169,6 +176,7 @@ export class AiTriageService {
       }
       return {
         ...combined,
+        narrativeRequested,
         title: parsed.data.title,
         mitreTactics: parsed.data.mitre_tactics,
         mitreTechniques: parsed.data.mitre_techniques,
@@ -180,7 +188,7 @@ export class AiTriageService {
       this.logger.warn(
         `AI triage request failed for ${attackerIp}, using the rule-based explanation: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return combineScores(rules, context);
+      return withoutAi();
     }
   }
 }

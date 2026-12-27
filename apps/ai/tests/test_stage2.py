@@ -109,6 +109,24 @@ def test_stage2_uses_openai_compatible_llm_when_configured() -> None:
     asyncio.run(_run())
 
 
+def test_stage2_does_not_call_the_llm_when_the_api_already_has_a_narrative() -> None:
+    req = _make_high_risk_request().model_copy(update={"write_narrative": False})
+    config = AiServiceConfig(llm_base_url="https://llm.example.test/v1", llm_api_key="test-llm-key")
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(503)
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            result = await synthesize_stage2(config, req, _explain(req), http_client=client)
+            assert result.analysis_source == "ai_stage2_rag"
+
+    asyncio.run(_run())
+    assert calls == []
+
+
 def test_stage2_falls_back_to_rag_narrative_when_llm_fails() -> None:
     req = _make_high_risk_request()
     explanation = _explain(req)
