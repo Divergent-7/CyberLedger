@@ -192,30 +192,38 @@ logs:
 
 ### Columns
 
-| Column               | Meaning                                                                         | Model input? |
-| -------------------- | ------------------------------------------------------------------------------- | ------------ |
-| `ip`                 | Source IP of the snapshot                                                       | **No**       |
-| `ts`                 | Snapshot time: the batch's `ingested_at`, UTC with microseconds                 | **No**       |
-| `session_id`         | Attack: a stable hash of its notes row. Normal: one per row per day (in `--tz`) | **No**       |
-| `label`              | The notes `label` (`normal`, `brute_force`, `port_scan`, …), lower-cased        | Target       |
-| `rule_score`         | 0–100 rule score of the snapshot, for comparison with the model (see below)     | **No**       |
-| `total_events`       | Events from the IP in the window                                                | Yes          |
-| `minutes_active`     | `max(1, (last seen − first seen) / 60 s)`                                       | Yes          |
-| `events_per_min`     | `total_events / minutes_active`                                                 | Yes          |
-| `firewall_blocks`    | Firewall block/deny/drop events                                                 | Yes          |
-| `http_responses`     | Events with an HTTP status code                                                 | Yes          |
-| `http_4xx`           | HTTP 4xx responses                                                              | Yes          |
-| `http_5xx`           | HTTP 5xx responses                                                              | Yes          |
-| `auth_failures`      | Failed logins (SSH `Failed …` / `Invalid user`, app auth failures)              | Yes          |
-| `auth_successes`     | Successful logins                                                               | Yes          |
-| `app_errors`         | Custom-app failures or high/critical events                                     | Yes          |
-| `error_ratio`        | `(http_4xx + http_5xx) / http_responses`, or 0 without HTTP traffic             | Yes          |
-| `distinct_layers`    | Distinct log layers (firewall, nginx, custom_app, linux_auth)                   | Yes          |
-| `distinct_ports`     | Distinct destination ports (capped at 50)                                       | Yes          |
-| `distinct_paths`     | Distinct HTTP paths (capped at 50)                                              | Yes          |
-| `distinct_usernames` | Distinct usernames tried (capped at 30)                                         | Yes          |
-| `distinct_hosts`     | Distinct monitored hosts that saw the IP (capped at 20)                         | Yes          |
-| `sensitive_probes`   | Requests with an attack payload or a sensitive path (`/.env`, SQL injection, …) | Yes          |
+| Column                         | Meaning                                                                         | Model input? |
+| ------------------------------ | ------------------------------------------------------------------------------- | ------------ |
+| `ip`                           | Source IP of the snapshot                                                       | **No**       |
+| `ts`                           | Snapshot time: the batch's `ingested_at`, UTC with microseconds                 | **No**       |
+| `session_id`                   | Attack: a stable hash of its notes row. Normal: one per row per day (in `--tz`) | **No**       |
+| `label`                        | The notes `label` (`normal`, `brute_force`, `port_scan`, …), lower-cased        | Target       |
+| `rule_score`                   | 0–100 rule score of the snapshot, for comparison with the model (see below)     | **No**       |
+| `total_events`                 | Events from the IP in the window                                                | Yes          |
+| `minutes_active`               | `max(1, (last seen − first seen) / 60 s)`                                       | Yes          |
+| `events_per_min`               | `total_events / minutes_active`                                                 | Yes          |
+| `firewall_blocks`              | Firewall block/deny/drop events                                                 | Yes          |
+| `http_responses`               | Events with an HTTP status code                                                 | Yes          |
+| `http_4xx`                     | HTTP 4xx responses                                                              | Yes          |
+| `http_5xx`                     | HTTP 5xx responses                                                              | Yes          |
+| `auth_failures`                | Failed logins (SSH `Failed …` / `Invalid user`, app auth failures)              | Yes          |
+| `auth_successes`               | Successful logins                                                               | Yes          |
+| `app_errors`                   | Custom-app failures or high/critical events                                     | Yes          |
+| `error_ratio`                  | `(http_4xx + http_5xx) / http_responses`, or 0 without HTTP traffic             | Yes          |
+| `distinct_layers`              | Distinct log layers (firewall, nginx, custom_app, linux_auth)                   | Yes          |
+| `distinct_ports`               | Distinct destination ports (capped at 50)                                       | Yes          |
+| `distinct_paths`               | Distinct HTTP paths (capped at 50)                                              | Yes          |
+| `distinct_usernames`           | Distinct usernames tried (capped at 30)                                         | Yes          |
+| `distinct_hosts`               | Distinct monitored hosts that saw the IP (capped at 20)                         | Yes          |
+| `sensitive_probes`             | Requests with an attack payload or a sensitive path (`/.env`, SQL injection, …) | Yes          |
+| `blocked_ports`                | Different ports the firewall blocked (capped at 50)                             | Yes          |
+| `distinct_4xx_paths`           | Different paths that answered 4xx (capped at 50)                                | Yes          |
+| `peak_4xx_5m`                  | Most 4xx responses in one 5-minute bucket                                       | Yes          |
+| `login_attempts`               | Failed logins, one per password tried                                           | Yes          |
+| `login_attempts_peak_1m`       | Most failed logins within 60 seconds                                            | Yes          |
+| `fast_login_attempts`          | Failed logins under 1.5 s after the previous one                                | Yes          |
+| `login_attempt_usernames`      | Usernames in the failed logins                                                  | Yes          |
+| `login_failure_streak_minutes` | Longest run of failures without a success                                       | Yes          |
 
 `features.json` lists the feature columns in model input order. The API builds them with
 `buildFeatureRow` in `apps/api/src/correlation/profile-features.ts`, the module live model

@@ -5,6 +5,7 @@ import {
   COMPROMISE_MIN_RISK_SCORE,
   scoreProfileHeuristic,
 } from "./fallback-scorer.js";
+import { EMPTY_BEHAVIOR } from "./ip-profile-window.js";
 import type { IpProfile, IpProfileCounters } from "./ip-profile.types.js";
 
 function makeProfile(
@@ -28,6 +29,7 @@ function makeProfile(
       sensitiveProbes: 0,
       ...counters,
     },
+    behavior: EMPTY_BEHAVIOR,
     layersTouched: ["linux_auth"],
     targetedPorts: [22],
     targetedPaths: [],

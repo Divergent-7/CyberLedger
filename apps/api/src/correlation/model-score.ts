@@ -7,7 +7,7 @@ import {
   type ThreatAssessment,
 } from "./fallback-scorer.js";
 
-/** Points added when the model finds an address unusual. */
+/** Points added, once, when the attack model or the outlier model flags an address. */
 export const MODEL_POINTS = 15;
 
 /** The model may only lower a "medium" rule score. From here up, the rules decide alone. */
@@ -36,13 +36,18 @@ const LEARNED_SIGNALS: ReadonlySet<string> = new Set([
 ]);
 const LEARNED_LAYERS: ReadonlySet<LogSourceLayer> = new Set(["firewall", "nginx", "linux_auth"]);
 
-/** What `apps/ai` returns when it has a model. The thresholds come from `metadata.json`. */
+/** What `apps/ai` returns for each model it has. The thresholds come from `metadata.json`. */
 export interface ModelResult {
   readonly score: number;
   /** Below this the model is sure the traffic is normal. Null: this model never lowers a score. */
   readonly thresholdLow: number | null;
   readonly threshold: number;
   readonly thresholdHigh: number;
+}
+
+export interface ModelResults {
+  readonly attack?: ModelResult | null;
+  readonly outlier?: ModelResult | null;
 }
 
 export interface ScoreContext {
@@ -68,24 +73,32 @@ function modelMayLower(rules: RuleAssessment, context: ScoreContext): boolean {
 }
 
 /**
- * - `score >= threshold`: the model adds `MODEL_POINTS`. When the rules alone would not open an
- *   incident, it needs `thresholdHigh`, and then it always opens one.
- * - `score < thresholdLow`: the model keeps a medium rule score from opening an incident, if
- *   `modelMayLower`.
- * - Otherwise, and without a model, the rule score stands.
+ * `attack` learned what the lab attacks look like. `outlier` learned only normal traffic, so it
+ * also notices attacks of a kind nobody recorded. It can raise a score but never lower one.
+ *
+ * - Either model reaches `threshold`: the score gets `MODEL_POINTS`. When the rules alone would not
+ *   open an incident, a model needs `thresholdHigh`, and then it always opens one.
+ * - `attack` is below `thresholdLow`: it keeps a medium rule score from opening an incident, if
+ *   `modelMayLower` and `outlier` does not object by reaching its `threshold`.
+ * - Otherwise, and without models, the rule score stands.
  */
 export function combineScores(
   rules: RuleAssessment,
   context: ScoreContext,
-  model: ModelResult | null = null,
+  { attack = null, outlier = null }: ModelResults = {},
 ): CombinedAssessment {
   const { signals: _signals, findings: _findings, ...assessment } = rules;
   const ruleScore = rules.riskScore;
   const rulesFlagged = ruleScore >= INCIDENT_CREATION_THRESHOLD;
-  const modelFlagged =
+  const flags = (model: ModelResult | null) =>
     model !== null && model.score >= (rulesFlagged ? model.threshold : model.thresholdHigh);
+  const attackFlagged = flags(attack);
+  const modelFlagged = attackFlagged || flags(outlier);
   const sureItIsNormal =
-    model !== null && model.thresholdLow !== null && model.score < model.thresholdLow;
+    attack !== null &&
+    attack.thresholdLow !== null &&
+    attack.score < attack.thresholdLow &&
+    !(outlier !== null && outlier.score >= outlier.threshold);
   let riskScore = ruleScore;
   if (modelFlagged) {
     riskScore = Math.min(100, Math.max(ruleScore + MODEL_POINTS, INCIDENT_CREATION_THRESHOLD));
@@ -98,7 +111,8 @@ export function combineScores(
     riskScore,
     severity: severityFromRiskScore(riskScore),
     ruleScore,
-    modelScore: model?.score ?? null,
+    // The score of the model that flagged the address, so an incident shows why it was opened.
+    modelScore: (modelFlagged && !attackFlagged ? outlier : attack)?.score ?? null,
     modelFlagged,
   };
 }

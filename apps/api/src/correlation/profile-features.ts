@@ -29,6 +29,14 @@ export const FEATURE_NAMES = [
   "distinct_usernames",
   "distinct_hosts",
   "sensitive_probes",
+  "blocked_ports",
+  "distinct_4xx_paths",
+  "peak_4xx_5m",
+  "login_attempts",
+  "login_attempts_peak_1m",
+  "fast_login_attempts",
+  "login_attempt_usernames",
+  "login_failure_streak_minutes",
 ] as const;
 
 export type FeatureName = (typeof FEATURE_NAMES)[number];
@@ -44,7 +52,7 @@ export function minutesActive(profile: Pick<IpProfile, "firstSeenAt" | "lastSeen
 
 /** One feature row, with keys in `FEATURE_NAMES` order. */
 export function buildFeatureRow(profile: IpProfile): FeatureRow {
-  const { counters } = profile;
+  const { behavior, counters } = profile;
   const minutes = minutesActive(profile);
   const httpErrors = counters.http4xx + counters.http5xx;
   return {
@@ -65,6 +73,14 @@ export function buildFeatureRow(profile: IpProfile): FeatureRow {
     distinct_usernames: profile.targetedUsernames.length,
     distinct_hosts: profile.targetedHosts.length,
     sensitive_probes: counters.sensitiveProbes,
+    blocked_ports: behavior.blockedPorts,
+    distinct_4xx_paths: behavior.distinct4xxPaths,
+    peak_4xx_5m: behavior.peak4xxPerBucket,
+    login_attempts: behavior.loginAttempts,
+    login_attempts_peak_1m: behavior.loginAttemptsPeakPerMinute,
+    fast_login_attempts: behavior.fastLoginAttempts,
+    login_attempt_usernames: behavior.loginAttemptUsernames,
+    login_failure_streak_minutes: behavior.loginFailureStreakMinutes,
   };
 }
 

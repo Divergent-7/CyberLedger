@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
 
 import type { VerifiedUserAuth } from "../auth/auth.types.js";
+import { EMPTY_BEHAVIOR } from "../correlation/ip-profile-window.js";
 import type { IpProfileService } from "../correlation/ip-profile.service.js";
 import type { IpProfile } from "../correlation/ip-profile.types.js";
 import type { CombinedAssessment } from "../correlation/model-score.js";
@@ -98,6 +99,7 @@ function makeProfile(): IpProfile {
       appErrors: 0,
       sensitiveProbes: 0,
     },
+    behavior: EMPTY_BEHAVIOR,
     layersTouched: ["firewall", "linux_auth"],
     targetedPorts: [22, 80, 443],
     targetedPaths: [],
