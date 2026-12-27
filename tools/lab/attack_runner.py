@@ -676,7 +676,7 @@ class SafetyReport:
     interface: str
     attacker_ip: str
     route_output: str
-    reachable_port: int
+    reached_by: str
     target_ip: str = TARGET_IP
 
 
@@ -754,21 +754,13 @@ def _probe_tcp(source_ip: str, port: int) -> bool:
         return False
 
 
-def check_safety(
-    *,
-    ip_runner: Callable[[Sequence[str]], str] | None = None,
-    probe: Callable[[str, int], bool] | None = None,
-) -> SafetyReport:
-    """Refuse to run unless the attacker and target are isolated in the lab.
+def check_lab_route(runner: Callable[[Sequence[str]], str]) -> tuple[str, str, str]:
+    """(interface, attacker address, route output) of the isolated route to the target.
 
     1. The machine has an IPv4 address inside 192.168.56.0/24.
     2. ``ip route get 192.168.56.102`` leaves through that host-only
        interface (and not through a gateway or the default-route interface).
-    3. The target answers on TCP 22 or 80 over that lab interface.
     """
-    runner = ip_runner or _run_ip
-    prober = probe or _probe_tcp
-
     interfaces = parse_ipv4_interfaces(
         runner(["ip", "-o", "-4", "addr", "show"])
     )
@@ -819,23 +811,32 @@ def check_safety(
         attacker_ip = route_src
     else:
         attacker_ip = str(lab_by_name[route_dev].address)
+    return route_dev, attacker_ip, route_output.strip()
 
-    reachable_port: int | None = None
+
+def check_safety(
+    *,
+    ip_runner: Callable[[Sequence[str]], str] | None = None,
+    probe: Callable[[str, int], bool] | None = None,
+) -> SafetyReport:
+    """Refuse to run unless the attacker and target are isolated in the lab.
+
+    Checks the route with ``check_lab_route``, then that the target answers on
+    TCP 22 or 80 over that lab interface.
+    """
+    prober = probe or _probe_tcp
+    interface, attacker_ip, route_output = check_lab_route(ip_runner or _run_ip)
     for port in (22, 80):
         if prober(attacker_ip, port):
-            reachable_port = port
-            break
-    if reachable_port is None:
-        raise SafetyError(
-            f"target {TARGET_IP} did not answer on TCP 22 or 80 via "
-            f"{attacker_ip}; is the victim VM up?"
-        )
-
-    return SafetyReport(
-        interface=route_dev,
-        attacker_ip=attacker_ip,
-        route_output=route_output.strip(),
-        reachable_port=reachable_port,
+            return SafetyReport(
+                interface=interface,
+                attacker_ip=attacker_ip,
+                route_output=route_output,
+                reached_by=f"TCP {port}",
+            )
+    raise SafetyError(
+        f"target {TARGET_IP} did not answer on TCP 22 or 80 via "
+        f"{attacker_ip}; is the victim VM up?"
     )
 
 
@@ -1461,7 +1462,12 @@ def validate_environment(
     elif path.stat().st_size == 0:
         problems.append(f"wordlist is empty (ssh.wordlist): {path}")
     if block:
-        packages = {"ip": "iproute2", "curl": "curl", "sshpass": "sshpass"}
+        packages = {
+            "ip": "iproute2",
+            "ping": "iputils-ping",
+            "curl": "curl",
+            "sshpass": "sshpass",
+        }
         for tool, package in packages.items():
             if lookup(tool) is None:
                 problems.append(
@@ -2282,18 +2288,16 @@ def check_netns_safety(
     *,
     ip_runner: Callable[[Sequence[str]], str] = _run_ip,
 ) -> SafetyReport:
-    """check_safety inside netns, plus no default route and the planned address."""
+    """check_lab_route inside netns, plus no default route, the planned address,
+    and a ping to the target.
+
+    A ping, not a TCP connection like check_safety: sshd logs every connection
+    to port 22, which put an SSH line from every session's address in the
+    victim's logs, and the rules scored it as a second layer touched.
+    """
 
     def run(argv: Sequence[str]) -> str:
         return ip_runner(["ip", "netns", "exec", netns, *argv])
-
-    def probe(_source_ip: str, port: int) -> bool:
-        code = f"import socket; socket.create_connection(({TARGET_IP!r}, {port}), 3)"
-        try:
-            run([sys.executable, "-c", code])
-        except SafetyError:
-            return False
-        return True
 
     default_route = run(["ip", "-4", "route", "show", "default"]).strip()
     if default_route:
@@ -2301,13 +2305,25 @@ def check_netns_safety(
             f"namespace {netns} has a default route ({default_route!r}); "
             f"it must reach only {LAB_SUBNET}"
         )
-    report = check_safety(ip_runner=run, probe=probe)
-    if report.attacker_ip != address:
+    interface, attacker_ip, route_output = check_lab_route(run)
+    if attacker_ip != address:
         raise SafetyError(
-            f"namespace {netns} sends from {report.attacker_ip}, not its planned "
+            f"namespace {netns} sends from {attacker_ip}, not its planned "
             f"address {address}"
         )
-    return report
+    try:
+        run(["ping", "-c", "1", "-W", "3", TARGET_IP])
+    except SafetyError as exc:
+        raise SafetyError(
+            f"target {TARGET_IP} did not answer a ping from {address}; "
+            f"is the victim VM up? ({exc})"
+        ) from exc
+    return SafetyReport(
+        interface=interface,
+        attacker_ip=attacker_ip,
+        route_output=route_output,
+        reached_by="ping",
+    )
 
 
 def click_argv(url: str, *, max_time: int = 20) -> list[str]:

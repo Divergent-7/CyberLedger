@@ -25,7 +25,7 @@ REPORT = SafetyReport(
     interface="eth1",
     attacker_ip="192.168.56.101",
     route_output="192.168.56.102 dev eth1 src 192.168.56.101",
-    reachable_port=22,
+    reached_by="TCP 22",
 )
 
 
